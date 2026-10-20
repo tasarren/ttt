@@ -85,7 +85,8 @@ function glossary(site: Site, add: (page: Page, line: number, rule: string, mess
   const allowed = terms.length ? new RegExp(`\\b(?:${terms.map(escape).join("|")})\\b`, "gi") : undefined
   const words = banned.map(({ word, term }) => ({ word, term, pattern: new RegExp(`\\b${escape(word)}\\b`, "i") }))
   for (const page of site.pages) {
-    if (page.path === "GLOSSARY.md") continue
+    // Historical records keep their original words: history pages and pages marked preserved.
+    if (page.path === "GLOSSARY.md" || page.type === "history" || page.front["preserved"] === true) continue
     let quote = 0
     for (const token of page.tokens) {
       if (token.type === "blockquote_open") quote++
@@ -93,7 +94,10 @@ function glossary(site: Site, add: (page: Page, line: number, rule: string, mess
       if (token.type !== "inline" || quote > 0) continue
       const text = prose(token).replace(allowed ?? /$^/, " ")
       for (const { word, term, pattern } of words) {
-        if (pattern.test(text)) add(page, lineOf(page, token), "glossary", `"${word}" is listed as Do not use; write "${term}"`)
+        if (!pattern.test(text)) continue
+        // Report the line inside a multi-line paragraph, not only where the paragraph starts.
+        const offset = Math.max(0, token.content.split("\n").findIndex((line) => pattern.test(line.replace(allowed ?? /$^/, " "))))
+        add(page, lineOf(page, token) + offset, "glossary", `"${word}" is listed as Do not use; write "${term}"`)
       }
     }
   }

@@ -94,6 +94,8 @@
   .prose table { font-size: 14px; }
   .prose :where(th, td) { padding: 8px 10px; vertical-align: top; }
   .prose tr:target { background: var(--color-accent-soft); }
+  /* The first column holds IDs; keep "DEC-01" on one line. */
+  .prose td:first-child { white-space: nowrap; }
   .footer, footer { margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--color-border); font-size: 13px; color: var(--color-muted); }
   .pager { display: flex; justify-content: space-between; margin-top: 24px; }
   .muted { color: var(--color-muted); font-size: 12px; }
@@ -126,7 +128,32 @@
   .card .counters, .card .depends { color: var(--color-muted); font-size: 13px; }
 
   .id { font-family: var(--font-mono); font-size: .92em; white-space: nowrap; }
-  .term { color: inherit; text-decoration: underline dotted var(--color-muted); }
+  .term { color: inherit; text-decoration: underline dotted var(--color-muted); text-underline-offset: 4px; }
+  .stage[data-tip-title] { cursor: help; border-radius: 4px; }
+
+  /* Shared tooltip: one element, filled from the trigger's data-tip-* attributes by client.js. */
+  #tip {
+    position: absolute; z-index: 40; max-width: min(360px, calc(100vw - 16px)); padding: 10px 12px;
+    background: var(--color-panel); color: var(--color-text); border: 1px solid var(--color-border);
+    border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / .28); font-size: 13px; line-height: 1.45;
+    pointer-events: none; animation: tip-in .12s ease-out;
+  }
+  #tip[hidden] { display: none; }
+  #tip::before {
+    content: ""; position: absolute; left: var(--arrow, 50%); width: 10px; height: 10px; translate: -50% 0; rotate: 45deg;
+    background: var(--color-panel); border: 1px solid var(--color-border);
+  }
+  #tip[data-side="below"]::before { top: -6px; border-right: 0; border-bottom: 0; }
+  #tip[data-side="above"]::before { bottom: -6px; border-left: 0; border-top: 0; }
+  #tip p { margin: 0; }
+  #tip .tip-kind { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--color-muted); }
+  #tip .tip-title { font-weight: 600; margin-top: 2px; }
+  /* Table-row definitions can carry a whole paragraph as their title; show the start only. */
+  #tip .tip-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+  #tip .tip-title .badge { margin-left: 6px; vertical-align: 1px; }
+  #tip .tip-body { margin-top: 6px; white-space: pre-line; }
+  #tip .tip-meta { margin-top: 6px; color: var(--color-muted); font-family: var(--font-mono); font-size: 12px; }
+  @keyframes tip-in { from { opacity: 0; translate: 0 2px; } }
 
   .callout { border-left: 4px solid var(--callout); background: color-mix(in oklab, var(--callout) 8%, transparent); padding: 4px 16px; font-style: normal; }
   .callout p::before, .callout p::after { content: none; }

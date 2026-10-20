@@ -8,7 +8,7 @@ the `0.2.0` date records local release preparation, pending publication.
 ## [0.2.0] - 2026-10-16
 
 Prepared locally; not yet published. Release evidence and remaining maintainer steps:
-[roadmap](.orchestrator/plans/v.0.2.0/README.md).
+[roadmap](.orchestrator/plans/v0.2.0/README.md).
 
 ### Added
 
@@ -98,7 +98,7 @@ Prepared locally; not yet published. Release evidence and remaining maintainer s
   (`GHSA-hp3w-g68c-fv3c`, moderate). Neither enters the published CLI bundle. Story glob patterns
   are repository-controlled; the affected `sprintf-js` path belongs to js-yaml's CLI rather than
   Histoire's YAML library calls. Audit remains nonzero; see
-  [reachability and follow-up](.orchestrator/plans/v.0.2.0/verification.md#dependency-triage-after-implementation).
+  [reachability and follow-up](.orchestrator/plans/v0.2.0/verification.md#dependency-triage-after-implementation).
 
 ### Experimental checkout-only webapp
 

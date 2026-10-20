@@ -95,8 +95,13 @@ title: Daemon ownership   # optional; default is the first H1
 status: proposed          # required on core files except AGENTS.md and GLOSSARY.md
 type: research            # required on non-core pages only
 superseded_by: DEC-07     # required when status is superseded; an ID or a relative page path
+preserved: true           # optional; a dated record whose wording stays unchanged
 ---
 ```
+
+Mark a page `preserved: true` when it records dated evidence, an original requirement text or user
+quotes. `check` does not apply glossary rules to it, and it keeps its old IDs. Pages with `type: history`
+are treated the same way. Links on preserved pages are still checked.
 
 The folder card is in `STATUS.md`, or in `SPEC.md` for a milestone:
 
@@ -160,7 +165,7 @@ Rules:
 4. Each ID has exactly one definition:
    - A heading that starts with the ID: `## TASK-03 — Create the widget table`.
    - A table row whose first cell is only the ID: `| DEC-02 | Store widgets in SQLite | approved |`.
-5. Every other mention is a reference. The viewer links it to the definition and shows its title on hover.
+5. Every other mention is a reference. The viewer links it to the definition and shows a tooltip with its type, title, status, defining page and old ID on hover or keyboard focus.
 6. These are never IDs: text in code spans, code blocks and block quotes, and the text of a link.
 7. A heading definition reads fields from the paragraph or bullet list directly below it:
    `Status: done`, `Old ID: D01`, `Superseded by: DEC-09`.
@@ -172,10 +177,10 @@ Rules:
 `GLOSSARY.md` has one table with the columns Term, Meaning and Do not use. Separate words in "Do not use"
 with commas. Write `—` when a term has none.
 
-- The viewer links the first use of each term on a page to its definition, with a hover meaning.
+- The viewer links the first use of each term on a page to its definition, with a tooltip that shows the meaning on hover or keyboard focus.
 - `check` fails when a page uses a "Do not use" word in prose.
 - Code spans, code blocks and block quotes are not checked. Keep quotations and historical evidence in
-  block quotes.
+  block quotes. Whole pages with `preserved: true` or `type: history` are not checked.
 - A word inside a longer term does not count. If "harness chat" is a term, "chat" in "harness chat" passes.
 - List only true synonyms under "Do not use". A word with a different meaning needs its own term row.
 

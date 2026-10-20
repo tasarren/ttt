@@ -121,6 +121,19 @@ test("glossary terms, code and quotes do not trigger forbidden words", () => {
   assert.deepEqual(rules(root).filter((line) => line.includes("glossary")), [])
 })
 
+test("preserved and history pages keep their original words", () => {
+  const root = variant({
+    "v1.1/notes.md": "---\ntype: research\npreserved: true\n---\n\n# Notes\n\nThe user said gadget.\n",
+    "history/2026-10.md": (text) => `${text}\nEach gadget was a thing.\n`,
+  })
+  assert.deepEqual(rules(root).filter((line) => line.includes("glossary")), [])
+})
+
+test("glossary problems point at the line inside a paragraph", () => {
+  const root = variant({ "v1.1/DRAFT.md": (text) => `${text}\nFirst line.\nSecond line names a gadget.\n` })
+  assert.ok(rules(root).includes("v1.1/DRAFT.md:13 glossary"), JSON.stringify(rules(root)))
+})
+
 test("IDs in code, links and quotes are not definitions", () => {
   const root = variant({
     "v1.1/DRAFT.md": (text) => `${text}\n\`REQ-77\` is code.\n\n> REQ-78 is quoted history.\n\n## [REQ-01](../v1.0/SPEC.md#req-01) — link\n`,

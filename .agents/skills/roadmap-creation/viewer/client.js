@@ -153,6 +153,87 @@ function setupSearch() {
   document.addEventListener("click", (event) => { if (!popup.contains(event.target) && event.target !== box) popup.hidden = true })
 }
 
+// One shared tooltip for IDs, glossary terms and stage bars. Triggers carry data-tip-* attributes.
+// Shows on hover (after a short delay) and on keyboard focus; Escape hides it; it stays inside the viewport.
+function setupTooltips() {
+  const tip = document.createElement("div")
+  tip.id = "tip"
+  tip.setAttribute("role", "tooltip")
+  tip.hidden = true
+  document.body.append(tip)
+  let current
+  let timer
+
+  const fill = (trigger) => {
+    const { tipKind, tipTitle, tipBody, tipStatus, tipMeta } = trigger.dataset
+    const parts = []
+    if (tipKind) parts.push(Object.assign(document.createElement("p"), { className: "tip-kind", textContent: tipKind }))
+    const title = Object.assign(document.createElement("p"), { className: "tip-title", textContent: tipTitle ?? "" })
+    if (tipStatus) {
+      const badge = Object.assign(document.createElement("span"), { className: "badge", textContent: tipStatus })
+      badge.dataset.status = tipStatus
+      title.append(" ", badge)
+    }
+    parts.push(title)
+    if (tipBody) parts.push(Object.assign(document.createElement("p"), { className: "tip-body", textContent: tipBody }))
+    if (tipMeta) parts.push(Object.assign(document.createElement("p"), { className: "tip-meta", textContent: tipMeta }))
+    tip.replaceChildren(...parts)
+  }
+
+  const place = (trigger) => {
+    const box = trigger.getBoundingClientRect()
+    const margin = 8
+    tip.style.left = "0px"
+    tip.style.top = "0px"
+    const width = tip.offsetWidth
+    const height = tip.offsetHeight
+    const left = Math.min(Math.max(margin, box.left + box.width / 2 - width / 2), innerWidth - width - margin)
+    const below = box.bottom + margin + height <= innerHeight
+    tip.dataset.side = below ? "below" : "above"
+    tip.style.left = `${left + scrollX}px`
+    tip.style.top = `${(below ? box.bottom + margin : box.top - margin - height) + scrollY}px`
+    tip.style.setProperty("--arrow", `${Math.min(Math.max(12, box.left + box.width / 2 - left), width - 12)}px`)
+  }
+
+  const show = (trigger) => {
+    clearTimeout(timer)
+    current?.removeAttribute("aria-describedby")
+    current = trigger
+    fill(trigger)
+    tip.hidden = false
+    place(trigger)
+    trigger.setAttribute("aria-describedby", "tip")
+  }
+  const hide = () => {
+    clearTimeout(timer)
+    tip.hidden = true
+    current?.removeAttribute("aria-describedby")
+    current = undefined
+  }
+  const triggerOf = (target) => target instanceof Element ? target.closest("[data-tip-title]") : null
+
+  document.addEventListener("pointerover", (event) => {
+    const trigger = triggerOf(event.target)
+    if (!trigger || trigger === current) return
+    clearTimeout(timer)
+    timer = setTimeout(() => show(trigger), current ? 0 : 250)
+  })
+  document.addEventListener("pointerout", (event) => {
+    const trigger = triggerOf(event.target)
+    if (!trigger || trigger.contains(event.relatedTarget)) return
+    clearTimeout(timer)
+    timer = setTimeout(hide, 100)
+  })
+  document.addEventListener("focusin", (event) => {
+    const trigger = triggerOf(event.target)
+    if (trigger) show(trigger)
+  })
+  document.addEventListener("focusout", (event) => { if (triggerOf(event.target) === current) hide() })
+  document.addEventListener("keydown", (event) => { if (event.key === "Escape" && current) hide() })
+  addEventListener("scroll", () => { if (current) place(current) }, { passive: true })
+  addEventListener("resize", hide)
+}
+
 function setupLiveReload() {
   if (!script?.hasAttribute("data-live")) return
   const events = new EventSource(new URL("../__events", assets))
@@ -166,5 +247,6 @@ document.getElementById("theme")?.addEventListener("click", () => {
 })
 setupDialog()
 setupSearch()
+setupTooltips()
 setupLiveReload()
 void renderDiagrams()

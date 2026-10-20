@@ -38,8 +38,9 @@ function badge(status: Status | undefined): string {
 function stageBar(stage: Stage | undefined): string {
   if (!stage) return ""
   const at = Stage.indexOf(stage)
-  const steps = Stage.map((name, index) => `<li class="${index <= at ? "on" : ""}" title="${STAGE_LABEL[name]}"></li>`).join("")
-  return `<span class="stage" aria-label="Stage: ${STAGE_LABEL[stage]}"><ol>${steps}</ol>${STAGE_LABEL[stage]}</span>`
+  const steps = Stage.map((_name, index) => `<li class="${index <= at ? "on" : ""}"></li>`).join("")
+  const tip = Stage.map((name, index) => `${index < at ? "✓" : index === at ? "●" : "○"} ${STAGE_LABEL[name]}`).join("\n")
+  return `<span class="stage" tabindex="0" role="img" aria-label="Stage ${at + 1} of ${Stage.length}: ${STAGE_LABEL[stage]}" data-tip-kind="Stage" data-tip-title="${STAGE_LABEL[stage]}" data-tip-body="${escape(tip)}"><ol aria-hidden="true">${steps}</ol>${STAGE_LABEL[stage]}</span>`
 }
 
 function counters(folder: Folder): string {
@@ -80,7 +81,7 @@ rules["text"] = (tokens, index, _options, raw) => {
   const defines = (token.meta as { defines?: string } | null)?.defines
   let html = escape(token.content).replace(env.ids, (id) => {
     const definition = env.site.definitions.get(id)
-    return definition && id !== defines ? idLink(definition, env.from) : id
+    return definition && id !== defines ? idLink(env.site, definition, env.from) : id
   })
   if (env.terms) {
     // Hover definition on the first use of each term per page. Text inside an ID link stays unchanged.
@@ -89,7 +90,7 @@ rules["text"] = (tokens, index, _options, raw) => {
       const term = env.site.glossary.find((candidate) => candidate.term.toLowerCase() === word.toLowerCase())
       if (!term || env.seenTerms.has(term.term)) return word
       env.seenTerms.add(term.term)
-      return `<a class="term" href="${href(env.from, "GLOSSARY.html")}#${term.anchor}" title="${escape(term.meaning)}">${word}</a>`
+      return `<a class="term" href="${href(env.from, "GLOSSARY.html")}#${term.anchor}" data-tip-kind="Glossary" data-tip-title="${escape(term.term)}" data-tip-body="${escape(term.meaning)}">${word}</a>`
     })).join("")
   }
   return html
@@ -150,10 +151,19 @@ function renderMarkdown(site: Site, page: Page, from: string): string {
   return renderer.render(page.tokens, markdown.options, env)
 }
 
-function idLink(definition: Definition, from: string): string {
+// Each ID link carries its tooltip data; client.js renders one shared tooltip from it.
+function idLink(site: Site, definition: Definition, from: string): string {
   const target = definition.prefix === "M" ? folderHome(definition.page.folder) : `${htmlPath(definition.page.path)}#${definition.anchor}`
-  const title = [definition.title, definition.status].filter(Boolean).join(" · ")
-  return `<a class="id" href="${href(from, target.split("#")[0]!)}${target.includes("#") ? `#${target.split("#")[1]!}` : ""}" title="${escape(title)}">${definition.id}</a>`
+  const [path, hash] = target.split("#")
+  const kind = definition.prefix === "M" ? "Milestone" : site.prefixes.find((prefix) => prefix.code === definition.prefix)?.meaning ?? definition.prefix
+  const status = definition.prefix === "M" ? definition.page.folder.status : definition.status
+  const tip = [
+    `data-tip-kind="${escape(`${kind} · ${definition.id}`)}"`,
+    `data-tip-title="${escape(definition.title || definition.id)}"`,
+    status ? `data-tip-status="${status}"` : "",
+    `data-tip-meta="${escape(definition.oldId ? `${definition.page.path} · old ID ${definition.oldId}` : definition.page.path)}"`,
+  ].filter(Boolean).join(" ")
+  return `<a class="id" href="${href(from, path!)}${hash ? `#${hash}` : ""}" ${tip}>${definition.id}</a>`
 }
 
 function folderCard(folder: Folder, from: string): string {
@@ -208,7 +218,7 @@ function views(site: Site): View[] {
     .sort((a, b) => a.prefix.localeCompare(b.prefix) || a.id.localeCompare(b.id, "en", { numeric: true }))
   const rows = ids.map((definition) => {
     const referenced = [...new Set(site.references.filter((reference) => reference.id === definition.id).map((reference) => reference.page))]
-    return `<tr id="${definition.id.toLowerCase()}"><td>${idLink(definition, "ids.html")}</td><td>${escape(site.prefixes.find((prefix) => prefix.code === definition.prefix)?.meaning ?? "")}</td><td>${escape(definition.title)}</td><td>${badge(definition.status)}</td><td>${escape(definition.oldId ?? "")}</td><td><a href="${htmlPath(definition.page.path)}">${escape(definition.page.path)}</a></td><td>${referenced.map((page) => `<a href="${htmlPath(page.path)}">${escape(page.path)}</a>`).join(", ")}</td></tr>`
+    return `<tr id="${definition.id.toLowerCase()}"><td>${idLink(site, definition, "ids.html")}</td><td>${escape(site.prefixes.find((prefix) => prefix.code === definition.prefix)?.meaning ?? "")}</td><td>${escape(definition.title)}</td><td>${badge(definition.status)}</td><td>${escape(definition.oldId ?? "")}</td><td><a href="${htmlPath(definition.page.path)}">${escape(definition.page.path)}</a></td><td>${referenced.map((page) => `<a href="${htmlPath(page.path)}">${escape(page.path)}</a>`).join(", ")}</td></tr>`
   })
   result.push({
     path: "ids.html", title: "ID index", page: undefined, folder: undefined,
@@ -323,8 +333,9 @@ export function compileCss(site: Site): string {
   const input = readFileSync(join(SKILL_DIR, "viewer", "viewer.css"), "utf8")
   const theme = site.theme && existsSync(site.theme) ? `\n@import "${site.theme.replace(/\\/g, "/")}";\n` : ""
   const cli = join(dirname(require.resolve("@tailwindcss/cli/package.json")), "dist", "index.mjs")
-  return execFileSync(process.execPath, [cli, "-i", "-", "-o", "-", "--minify", "--cwd", join(SKILL_DIR, "viewer")], {
-    input: input + theme, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024,
+  // Tailwind resolves "tailwindcss" and plugins from the process folder, so run it inside the skill.
+  return execFileSync(process.execPath, [cli, "-i", "-", "-o", "-", "--minify"], {
+    cwd: join(SKILL_DIR, "viewer"), input: input + theme, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024,
   })
 }
 

@@ -11,8 +11,9 @@ const valid = join(import.meta.dirname, "fixtures", "valid")
 const scratch = mkdtempSync(join(tmpdir(), "roadmap-creation-check-"))
 after(() => { rmSync(scratch, { recursive: true, force: true }) })
 
+// The CLI runs from a scratch folder, as it does from a project root, never from the skill folder.
 function run(args: string[], env: Record<string, string> = {}): { code: number | null, out: string } {
-  const result = spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", env: { ...process.env, ...env }, timeout: 120000 })
+  const result = spawnSync(process.execPath, [cli, ...args], { cwd: scratch, encoding: "utf8", env: { ...process.env, ...env }, timeout: 120000 })
   return { code: result.status, out: result.stdout + result.stderr }
 }
 
