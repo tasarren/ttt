@@ -683,7 +683,7 @@ test("tmux setup creates a normalized session, the hook normalizes new windows, 
 
     const report = await outside("--session", "team", "tmux", "doctor")
     assert.match(report, /^ok {3}setup: profile agents, recorded /m)
-    assert.match(report, /^(ok {3}|warn) skill[ :]/m, "doctor reports installed or missing skills, read-only")
+    assert.match(report, /^(ok {2}|warn) skill[ :]/m, "doctor reports installed or missing skills, read-only")
     assert.match(report, /^warn clients: no client attached/m)
     if (firstHistory < 10_000) assert.match(report, new RegExp(`keeps only ${firstHistory} lines of history`))
     assert.match(report, /^ok {3}window HUMAN: unregistered: pane 1 receives until something there runs ttt$/m)
