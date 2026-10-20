@@ -1,0 +1,7 @@
+# Own workspace root: installs here never join a host project's pnpm workspace.
+packages: []
+allowBuilds:
+  # Prebuilt binary ships as an optional dependency; serve watches files itself, not Tailwind --watch.
+  '@parcel/watcher': false
+  # Same as the TTT workspace: postinstall only verifies the prebuilt native binding.
+  unrs-resolver: true
