@@ -23,6 +23,12 @@ Ownership rules:
 - Badges live in the CLI (`packages/cli/src/badges.ts`), the only place holding both board and tmux.
 - `@ttt/migrations` orchestrates `@ttt/board` over a session root and owns the version ledger
   (`state/schema.json`). Steps are idempotent; unknown newer versions are a hard error, never a fallback.
+- Planned Foundation transition (not yet implemented; the installed product uses the JSON board above):
+  `@ttt/board` adds `src/schema.ts`, `src/database.ts`, `src/operations/` and generated `migrations/`
+  for `TTT_HOME/ttt.sqlite`, exported beside the JSON `Board`. Existing consumers keep the JSON exports
+  until their assigned task switches them; TASK-30 removes the JSON board, `store.ts` and the migration
+  steps in one change. `@ttt/migrations` becomes the offline JSON importer and calls Board; Board never
+  imports it. No build writes both stores. Contract: `.orchestrator/plans/v0.2.1/SPEC.md`.
 - `@ttt/tmux` never reads settings or the board. It takes `TmuxOptions` and an injectable command
   runner — the only injection point. Every failure surfaces as a typed `TmuxError` over the closed
   `TmuxFailure` vocabulary (`no_server`, `no_session`, `no_target`, `pane_dead`, `bad_option`,

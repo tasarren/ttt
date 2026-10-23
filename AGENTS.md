@@ -7,6 +7,10 @@ before changing a package.
 
 - `@ttt/tmux` owns talking to tmux. `@ttt/board` owns the message board on disk and never imports tmux.
   `@tasarren/ttt` owns settings, argument parsing, commands, output, and the only bin.
+- Foundation transition (planned, not yet implemented): `@ttt/board` also owns the SQLite schema,
+  initialization and store operations, added beside the JSON board until TASK-30 retires it.
+  `@ttt/migrations` becomes the offline JSON importer and uses Board; Board never imports it.
+  See `.orchestrator/plans/v0.2.1/SPEC.md#implementation-ownership`.
 - Application `process.env` reads live only in `packages/cli/src/settings.ts`; application code
   receives typed options. Tests and verification scripts may set isolated child-process environments.
 - One operation, one file. Split only on unrelated reasons to change; length is not a reason.
