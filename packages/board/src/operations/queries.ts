@@ -1,0 +1,245 @@
+import { sql } from "drizzle-orm"
+import type { SQL } from "drizzle-orm"
+import type { BoardTransaction } from "../database.ts"
+import { ReceiptState } from "../model.ts"
+import {
+  OperationCode, REQUEST_LIMIT, RESULT_LIMIT, actorRef, array, boolean, canonicalJson, choice, fail,
+  messageId, nullable, parseJson, parseObject, sequence, stamp, unique, uuid,
+} from "./boundary.ts"
+import type { ActorRef, IdentityViewV1, MessageHeaderV1, MessageViewV1, PageKeyV1, ReceiptViewV1 } from "./boundary.ts"
+import { fitResult, fitsResult, identity, messageView, receiptView } from "./views.ts"
+
+export const QueryName = { Peek: "peek", Inbox: "inbox", Status: "status", Thread: "thread" } as const
+export type QueryName = (typeof QueryName)[keyof typeof QueryName]
+type QueryInput =
+  | { op: "peek"; input: { actor: ActorRef; max: number; latest: boolean; only: string[] | null; from: ActorRef | null; headersOnly: boolean; after: PageKeyV1 | null } }
+  | { op: "inbox"; input: { actor: ActorRef } }
+  | { op: "status"; input: { messageId: string; max: number; afterPosition: number | null } }
+  | { op: "thread"; input: { messageId: string; max: number; headersOnly: boolean; after: PageKeyV1 | null } }
+export type QueryV1 = QueryInput & { v: 1; queryVersion: 1; callId: string; incarnation: string }
+type PeekItem = { message: MessageViewV1 | MessageHeaderV1; receipt: ReceiptViewV1 }
+type StatusItem = { position: number; recipient: IdentityViewV1; receipt: ReceiptViewV1 | null }
+type ObservedData =
+  | { op: "peek"; data: { actor: IdentityViewV1; items: PeekItem[]; unread: number; matching: number; remaining: number; cancelled: number; next: PageKeyV1 | null } }
+  | { op: "inbox"; data: { actor: IdentityViewV1; counts: Record<ReceiptState, number>; eligibleUnread: number } }
+  | { op: "status"; data: { message: MessageHeaderV1; receipts: StatusItem[]; remaining: number; nextPosition: number | null } }
+  | { op: "thread"; data: { threadId: string; creatorSessionId: string | null; messages: (MessageViewV1 | MessageHeaderV1)[]; remaining: number; next: PageKeyV1 | null } }
+export type ObservedResultV1 = ObservedData & { queryVersion: 1; kind: "snapshot" | "body-refs" }
+type OrderedMessage = { id: string; created_at: string; seq: number; body_bytes: number }
+
+function pageKey(value: unknown): PageKeyV1 {
+  const key = parseObject(value, ["timestamp", "seq", "messageId"])
+  return { timestamp: stamp(key["timestamp"]), seq: sequence(key["seq"], Number.MIN_SAFE_INTEGER), messageId: messageId(key["messageId"]) }
+}
+
+export function parseQuery(value: unknown): QueryV1 {
+  if (typeof value === "string" && Buffer.byteLength(value) + 1 > REQUEST_LIMIT) fail(OperationCode.FrameTooLarge)
+  const o = parseObject(parseJson(value), ["v", "queryVersion", "callId", "incarnation", "op", "input"])
+  if (o["v"] !== 1 || o["queryVersion"] !== 1) fail(OperationCode.UnsupportedVersion)
+  const common = { v: 1, queryVersion: 1, callId: uuid(o["callId"]), incarnation: uuid(o["incarnation"]) } as const
+  const op = choice(o["op"], Object.values(QueryName))
+  let query: QueryV1
+  switch (op) {
+    case QueryName.Peek: {
+      const i = parseObject(o["input"], ["actor", "max", "latest", "only", "from", "headersOnly", "after"])
+      query = { ...common, op, input: { actor: actorRef(i["actor"]), max: sequence(i["max"], 1, 1000), latest: boolean(i["latest"]),
+        only: nullable(i["only"], (ids) => unique(array(ids, messageId), (id) => id)), from: nullable(i["from"], actorRef),
+        headersOnly: boolean(i["headersOnly"]), after: nullable(i["after"], pageKey) } }
+      break
+    }
+    case QueryName.Inbox: {
+      const i = parseObject(o["input"], ["actor"])
+      query = { ...common, op, input: { actor: actorRef(i["actor"]) } }
+      break
+    }
+    case QueryName.Status: {
+      const i = parseObject(o["input"], ["messageId", "max", "afterPosition"])
+      query = { ...common, op, input: { messageId: messageId(i["messageId"]), max: sequence(i["max"], 1, 1000), afterPosition: nullable(i["afterPosition"], sequence) } }
+      break
+    }
+    case QueryName.Thread: {
+      const i = parseObject(o["input"], ["messageId", "max", "headersOnly", "after"])
+      const after = nullable(i["after"], pageKey)
+      if (after !== null && after.seq !== 0) fail(OperationCode.InvalidRequest, "thread cursor sequence must be zero")
+      query = { ...common, op, input: { messageId: messageId(i["messageId"]), max: sequence(i["max"], 1, 1000), headersOnly: boolean(i["headersOnly"]), after } }
+      break
+    }
+  }
+  if (Buffer.byteLength(canonicalJson(query)) + 1 > REQUEST_LIMIT) fail(OperationCode.FrameTooLarge)
+  return query
+}
+
+/** One caller-owned read transaction supplies both page content and exact snapshot counts. */
+export function querySnapshot(tx: BoardTransaction, query: QueryV1, now: string): ObservedResultV1 {
+  stamp(now)
+  switch (query.op) {
+    case QueryName.Peek: return peek(tx, query, now)
+    case QueryName.Inbox: return inbox(tx, query, now)
+    case QueryName.Status: return status(tx, query)
+    case QueryName.Thread: return thread(tx, query)
+  }
+}
+
+function count(tx: BoardTransaction, query: SQL): number {
+  const row = tx.get<{ total: number }>(query)
+  if (row === undefined) fail(OperationCode.IncompatibleResult, "count query returned no row")
+  return sequence(row.total)
+}
+
+function keyOf(row: OrderedMessage): PageKeyV1 {
+  return { timestamp: stamp(row.created_at), seq: sequence(row.seq, Number.MIN_SAFE_INTEGER), messageId: messageId(row.id) }
+}
+
+function afterKey(key: PageKeyV1 | null, latest: boolean, receiptSequence: boolean): SQL {
+  if (key === null) return sql`1`
+  const direction = latest ? sql`<` : sql`>`
+  const seq = receiptSequence ? sql`coalesce(r.mailbox_seq, 0)` : sql`0`
+  return sql`(m.created_at, ${seq}, m.id) ${direction} (${key.timestamp}, ${key.seq}, ${key.messageId})`
+}
+
+function project(tx: BoardTransaction, row: OrderedMessage, headersOnly: boolean, reference = false): MessageViewV1 | MessageHeaderV1 {
+  return headersOnly ? messageView(tx, row.id, { header: true })
+    : messageView(tx, row.id, { reference: reference || row.body_bytes > RESULT_LIMIT })
+}
+
+function hasReference(message: MessageViewV1 | MessageHeaderV1): boolean {
+  return "body" in message && message.body.kind === "reference"
+}
+
+function peek(tx: BoardTransaction, query: Extract<QueryV1, { op: "peek" }>, now: string): ObservedResultV1 {
+  const input = query.input
+  const actor = identity(tx, input.actor)
+  if (input.from !== null) identity(tx, input.from)
+  const eligible = sql`r.recipient_id = ${actor.teammateId} and r.state = 'unread'
+    and (m.expires_at is null or m.expires_at > ${now})`
+  const filter = sql`${eligible} and ${input.from === null ? sql`1` : sql`m.sender_id = ${input.from.teammateId}`}
+    and ${input.only === null ? sql`1` : sql`m.id in (select value from json_each(${JSON.stringify(input.only)}))`}`
+  if (input.after !== null) {
+    const cursor = tx.get<{ created_at: string; seq: number; sender_id: string }>(sql`select m.created_at,
+      coalesce(r.mailbox_seq, 0) as seq, m.sender_id from receipts r join messages m on m.id = r.message_id
+      where r.recipient_id = ${actor.teammateId} and m.id = ${input.after.messageId}`)
+    if (cursor === undefined || cursor.created_at !== input.after.timestamp || cursor.seq !== input.after.seq
+      || input.from !== null && cursor.sender_id !== input.from.teammateId
+      || input.only !== null && !input.only.includes(input.after.messageId)) fail(OperationCode.InvalidRequest, "cursor does not match mailbox selection")
+  }
+  const traversal = afterKey(input.after, input.latest, true)
+  const source = sql`from receipts r join messages m on m.id = r.message_id`
+  const unread = count(tx, sql`select count(*) as total ${source} where ${eligible}`)
+  const matching = count(tx, sql`select count(*) as total ${source} where ${filter}`)
+  const total = count(tx, sql`select count(*) as total ${source} where ${filter} and ${traversal}`)
+  const cancelled = count(tx, sql`select count(*) as total from receipts where recipient_id = ${actor.teammateId} and state = 'cancelled'`)
+  const order = input.latest ? sql`desc` : sql`asc`
+  const rows = tx.all<OrderedMessage>(sql`select m.id, m.created_at, coalesce(r.mailbox_seq, 0) as seq, m.body_bytes
+    ${source} where ${filter} and ${traversal} order by m.created_at ${order}, coalesce(r.mailbox_seq, 0) ${order}, m.id ${order} limit ${input.max}`)
+  const items: PeekItem[] = []
+  let last: PageKeyV1 | null = null
+  const result = (): ObservedResultV1 => ({ queryVersion: 1, op: QueryName.Peek,
+    kind: items.some((item) => hasReference(item.message)) ? "body-refs" : "snapshot",
+    data: { actor, items: input.latest ? items.toReversed() : [...items], unread, matching,
+      remaining: total - items.length, cancelled, next: total > items.length ? last : null } })
+  for (const row of rows) {
+    const receipt = receiptView(tx, row.id, actor.teammateId)
+    if (receipt === null) fail(OperationCode.IncompatibleResult, "selected receipt is missing")
+    const oldLast = last
+    const item = { message: project(tx, row, input.headersOnly), receipt }
+    if (items.length > 0 && hasReference(item.message)) break
+    items.push(item)
+    last = keyOf(row)
+    if (fitsResult(result(), query.incarnation, null)) continue
+    if (items.length === 1 && !input.headersOnly) {
+      item.message = project(tx, row, false, true)
+      fitResult(result(), query.incarnation, null)
+      continue
+    }
+    items.pop()
+    last = oldLast
+    if (items.length === 0) fail(OperationCode.ResultTooLarge)
+    break
+  }
+  const output = result()
+  fitResult(output, query.incarnation, null)
+  return output
+}
+
+function inbox(tx: BoardTransaction, query: Extract<QueryV1, { op: "inbox" }>, now: string): ObservedResultV1 {
+  const actor = identity(tx, query.input.actor)
+  const counts: Record<ReceiptState, number> = { unread: 0, read: 0, acked: 0, cancelled: 0, superseded: 0 }
+  const rows = tx.all<{ state: string; total: number }>(sql`select state, count(*) as total from receipts
+    where recipient_id = ${actor.teammateId} group by state`)
+  for (const row of rows) counts[choice(row.state, Object.values(ReceiptState))] = sequence(row.total)
+  const eligibleUnread = count(tx, sql`select count(*) as total from receipts r join messages m on m.id = r.message_id
+    where r.recipient_id = ${actor.teammateId} and r.state = 'unread' and (m.expires_at is null or m.expires_at > ${now})`)
+  const output: ObservedResultV1 = { queryVersion: 1, op: QueryName.Inbox, kind: "snapshot", data: { actor, counts, eligibleUnread } }
+  fitResult(output, query.incarnation, null)
+  return output
+}
+
+function status(tx: BoardTransaction, query: Extract<QueryV1, { op: "status" }>): ObservedResultV1 {
+  const input = query.input
+  const message = messageView(tx, input.messageId, { header: true })
+  if (input.afterPosition !== null && tx.get(sql`select position from message_recipients
+    where message_id = ${input.messageId} and position = ${input.afterPosition}`) === undefined) {
+    fail(OperationCode.InvalidRequest, "cursor does not match message audience")
+  }
+  const filter = sql`a.message_id = ${input.messageId} and ${input.afterPosition === null ? sql`1` : sql`a.position > ${input.afterPosition}`}`
+  const total = count(tx, sql`select count(*) as total from message_recipients a where ${filter}`)
+  const rows = tx.all<{ position: number; teammate_id: string; session_id: string }>(sql`select a.position, a.teammate_id, t.session_id
+    from message_recipients a join teammates t on t.id = a.teammate_id where ${filter} order by a.position limit ${input.max}`)
+  const receipts: StatusItem[] = []
+  const result = (): ObservedResultV1 => ({ queryVersion: 1, op: QueryName.Status, kind: "snapshot", data: {
+    message, receipts: [...receipts], remaining: total - receipts.length,
+    nextPosition: total > receipts.length ? receipts.at(-1)?.position ?? null : null,
+  } })
+  for (const row of rows) {
+    receipts.push({ position: sequence(row.position), recipient: identity(tx, { sessionId: row.session_id, teammateId: row.teammate_id }),
+      receipt: receiptView(tx, input.messageId, row.teammate_id) })
+    if (fitsResult(result(), query.incarnation, null)) continue
+    receipts.pop()
+    if (receipts.length === 0) fail(OperationCode.ResultTooLarge)
+    break
+  }
+  const output = result()
+  fitResult(output, query.incarnation, null)
+  return output
+}
+
+function thread(tx: BoardTransaction, query: Extract<QueryV1, { op: "thread" }>): ObservedResultV1 {
+  const input = query.input
+  const root = tx.get<{ id: string; creator_session_id: string | null }>(sql`select id, creator_session_id from threads
+    where id = coalesce((select thread_id from messages where id = ${input.messageId}), ${input.messageId})`)
+  if (root === undefined) fail(OperationCode.UnknownMessage)
+  if (input.after !== null && tx.get(sql`select id from messages where id = ${input.after.messageId}
+    and thread_id = ${root.id} and created_at = ${input.after.timestamp}`) === undefined) {
+    fail(OperationCode.InvalidRequest, "cursor does not match thread")
+  }
+  const filter = sql`m.thread_id = ${root.id} and ${afterKey(input.after, false, false)}`
+  const total = count(tx, sql`select count(*) as total from messages m where ${filter}`)
+  const rows = tx.all<OrderedMessage>(sql`select m.id, m.created_at, 0 as seq, m.body_bytes from messages m
+    where ${filter} order by m.created_at, m.id limit ${input.max}`)
+  const messages: (MessageViewV1 | MessageHeaderV1)[] = []
+  let last: PageKeyV1 | null = null
+  const result = (): ObservedResultV1 => ({ queryVersion: 1, op: QueryName.Thread,
+    kind: messages.some(hasReference) ? "body-refs" : "snapshot", data: { threadId: root.id,
+      creatorSessionId: root.creator_session_id, messages: [...messages], remaining: total - messages.length,
+      next: total > messages.length ? last : null } })
+  for (const row of rows) {
+    const oldLast = last
+    const message = project(tx, row, input.headersOnly)
+    if (messages.length > 0 && hasReference(message)) break
+    messages.push(message)
+    last = keyOf(row)
+    if (fitsResult(result(), query.incarnation, null)) continue
+    if (messages.length === 1 && !input.headersOnly) {
+      messages[0] = project(tx, row, false, true)
+      fitResult(result(), query.incarnation, null)
+      continue
+    }
+    messages.pop()
+    last = oldLast
+    if (messages.length === 0) fail(OperationCode.ResultTooLarge)
+    break
+  }
+  const output = result()
+  fitResult(output, query.incarnation, null)
+  return output
+}

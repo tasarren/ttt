@@ -1,0 +1,244 @@
+import { MessageKind, MessagePriority, ReceiptState } from "../model.ts"
+
+export const OperationCode = {
+  UnsupportedVersion: "UNSUPPORTED_VERSION", UnknownField: "UNKNOWN_FIELD", InvalidRequest: "INVALID_REQUEST",
+  InvalidUtf8: "INVALID_UTF8", FrameTooLarge: "FRAME_TOO_LARGE", BodyTooLarge: "BODY_TOO_LARGE",
+  UnknownActor: "UNKNOWN_ACTOR", UnknownTarget: "UNKNOWN_TARGET", UnknownMessage: "UNKNOWN_MESSAGE",
+  StaleTarget: "STALE_TARGET", NotRecipient: "NOT_RECIPIENT", NotSender: "NOT_SENDER",
+  MessageExpired: "MESSAGE_EXPIRED", ReceiptTerminal: "RECEIPT_TERMINAL", RequestKeyConflict: "REQUEST_KEY_CONFLICT",
+  IncarnationMismatch: "STORE_INCARNATION_MISMATCH", ConfigMismatch: "CONFIG_REVISION_MISMATCH",
+  ResultTooLarge: "RESULT_TOO_LARGE", IncompatibleResult: "INCOMPATIBLE_RESULT",
+  InvalidContinuation: "INVALID_CONTINUATION", ContinuationConflict: "CONTINUATION_CONFLICT", Busy: "BUSY",
+} as const
+export type OperationCode = (typeof OperationCode)[keyof typeof OperationCode]
+
+export class OperationError extends Error {
+  readonly code: OperationCode
+  constructor(code: OperationCode, message: string = code, options?: ErrorOptions) {
+    super(`${code}: ${message}`, options)
+    this.name = "OperationError"
+    this.code = code
+  }
+}
+
+export const BODY_LIMIT = 1_048_576
+export const REQUEST_LIMIT = 6 * BODY_LIMIT + 65_536
+export const RESULT_LIMIT = 8 * BODY_LIMIT
+export const FRAME_UUID = "00000000-0000-4000-8000-000000000000"
+export const CHUNK_LIMIT = 65_536
+export const BULK_LIMIT = 100
+
+export type ActorRef = { sessionId: string; teammateId: string }
+export type AuditV1 = { session: string; window: string } | null
+export type IdentityViewV1 = ActorRef & { session: string; teammate: string }
+export type BodyReferenceV1 = { kind: "reference"; messageId: string; bytes: number; sha256: string }
+export type BodyV1 = { kind: "inline"; text: string } | BodyReferenceV1
+export type MessageViewV1 = {
+  messageId: string; threadId: string; creatorSessionId: string | null; sender: IdentityViewV1
+  recipients: IdentityViewV1[]; timestamp: string; kind: MessageKind; priority: MessagePriority
+  replyExpected: boolean; inReplyTo: string | null; subject: string | null; replaceKey: string | null
+  expiresAt: string | null; body: BodyV1
+}
+export type MessageHeaderV1 = Omit<MessageViewV1, "body"> & { preview: string; previewTruncated: boolean }
+export type ReceiptViewV1 = {
+  messageId: string; recipientId: string; seq: number | null; state: ReceiptState; enqueuedAt: string
+  notifiedAt: string | null; readAt: string | null; readBy: AuditV1; ackedAt: string | null; ackedBy: AuditV1
+  ackNote: string | null; cancelledAt: string | null; cancelledBy: AuditV1; supersededAt: string | null
+  supersededBy: string | null
+}
+export type PageKeyV1 = { timestamp: string; seq: number; messageId: string }
+type MessageOptions = {
+  actor: ActorRef; targets: ActorRef[]; body: string; priority: MessagePriority; replyExpected: boolean
+  replaceKey: string | null; ttlSeconds: number | null; audit: AuditV1
+}
+type RequestInput =
+  | { op: "send"; input: MessageOptions & { subject: string | null } }
+  | { op: "broadcast"; input: MessageOptions & { subject: string | null; audience: "explicit" } }
+  | { op: "reply"; input: MessageOptions & { inReplyTo: string; audience: "sender" | "receiver" | "both" | "thread" } }
+  | { op: "read"; input: { actor: ActorRef; max: number; latest: boolean; only: string[] | null; audit: AuditV1 } }
+  | { op: "ack"; input: { actor: ActorRef; messageId: string; note: string | null; audit: AuditV1 } }
+  | { op: "ack-all"; input: { actor: ActorRef; note: string | null; audit: AuditV1; previousRequestId: string | null } }
+  | { op: "cancel"; input: { actor: ActorRef; selection: { kind: "ids"; messageIds: string[] } | { kind: "replace"; replaceKey: string }; audit: AuditV1; previousRequestId: string | null } }
+export type RequestV1 = RequestInput & {
+  v: 1; inputVersion: 1; resultVersion: 1; requestId: string; incarnation: string
+  configRevision: string; caller: { mode: "explicit" }
+}
+export type BulkCursorV1<A = number | { storeSeq: number; position: number }> = { rootRequestId: string; upper: number; after: A }
+type ResultData =
+  | { op: "send" | "reply" | "broadcast"; data: { message: MessageViewV1; receipts: ReceiptViewV1[]; replaced: { messageId: string; recipientId: string }[] } }
+  | { op: "read"; data: { actor: IdentityViewV1; items: { message: MessageViewV1; receipt: ReceiptViewV1 }[]; empty: boolean; remaining: number; cancelled: number; selection: "oldest" | "latest" } }
+  | { op: "ack"; data: { receipt: ReceiptViewV1 } }
+  | { op: "ack-all"; data: { actor: IdentityViewV1; receipts: ReceiptViewV1[]; cursor: BulkCursorV1<number> | null } }
+  | { op: "cancel"; data: { actor: IdentityViewV1; items: { messageId: string; recipientId: string; state: "cancelled" | "read" | "acked" | "superseded" | "missing"; changed: boolean }[]; cursor: BulkCursorV1<{ storeSeq: number; position: number }> | null } }
+export type RetainedResultV1 = ResultData & { resultVersion: 1; kind: "snapshot" | "body-refs" }
+export type OperationReply = { outcome: "committed" | "replay"; result: RetainedResultV1; resultText: string; nextRequestId: string | null }
+export type ResultLookup = Omit<OperationReply, "outcome"> | null
+
+export function fail(code: OperationCode, message?: string): never {
+  throw new OperationError(code, message)
+}
+
+export function parseJson(value: unknown): unknown {
+  if (typeof value !== "string") return value
+  try {
+    return JSON.parse(value) as unknown
+  } catch(error) {
+    throw new OperationError(OperationCode.InvalidRequest, "invalid JSON", { cause: error })
+  }
+}
+
+export function parseObject(value: unknown, keys: readonly string[]): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) fail(OperationCode.InvalidRequest, "expected object")
+  const object = value as Record<string, unknown>
+  if (Object.keys(object).some((key) => !keys.includes(key))) fail(OperationCode.UnknownField)
+  if (keys.some((key) => !Object.hasOwn(object, key))) fail(OperationCode.InvalidRequest, "missing field")
+  return object
+}
+
+export function text(value: unknown): string {
+  if (typeof value !== "string") fail(OperationCode.InvalidRequest, "expected text")
+  if (!value.isWellFormed()) fail(OperationCode.InvalidUtf8)
+  return value
+}
+export function uuid(value: unknown): string {
+  const result = text(value)
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(result)) fail(OperationCode.InvalidRequest, "invalid UUID")
+  return result
+}
+export function messageId(value: unknown): string {
+  const result = text(value)
+  if (!/^ttt-\d{8}-\d{6}-[0-9a-f]{8}$/.test(result)) fail(OperationCode.InvalidRequest, "invalid message ID")
+  return result
+}
+export function stamp(value: unknown): string {
+  const result = text(value)
+  const date = new Date(result)
+  if (!/^\d{4}-/.test(result) || Number.isNaN(date.getTime()) || date.toISOString() !== result) fail(OperationCode.InvalidRequest, "invalid timestamp")
+  return result
+}
+export function sequence(value: unknown, min = 0, max = Number.MAX_SAFE_INTEGER): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) fail(OperationCode.InvalidRequest, "invalid integer")
+  return value
+}
+export function boolean(value: unknown): boolean {
+  if (typeof value !== "boolean") fail(OperationCode.InvalidRequest, "expected boolean")
+  return value
+}
+export function choice<const T extends readonly string[]>(value: unknown, choices: T): T[number] {
+  const result = text(value)
+  if (!choices.includes(result)) fail(OperationCode.InvalidRequest, "unknown variant")
+  return result
+}
+export function nullable<T>(value: unknown, decode: (item: unknown) => T): T | null {
+  return value === null ? null : decode(value)
+}
+export function array<T>(value: unknown, decode: (item: unknown) => T): T[] {
+  if (!Array.isArray(value)) fail(OperationCode.InvalidRequest, "expected array")
+  return value.map((item: unknown) => decode(item))
+}
+export function unique<T>(items: T[], key: (item: T) => string): T[] {
+  if (new Set(items.map(key)).size !== items.length) fail(OperationCode.InvalidRequest, "duplicate reference")
+  return items
+}
+export function actorRef(value: unknown): ActorRef {
+  const o = parseObject(value, ["sessionId", "teammateId"])
+  return { sessionId: uuid(o["sessionId"]), teammateId: uuid(o["teammateId"]) }
+}
+export function audit(value: unknown): AuditV1 {
+  if (value === null) return null
+  const o = parseObject(value, ["session", "window"])
+  return { session: text(o["session"]), window: text(o["window"]) }
+}
+export function digest(value: unknown): string {
+  const result = text(value)
+  if (!/^[0-9a-f]{64}$/.test(result)) fail(OperationCode.InvalidRequest, "invalid digest")
+  return result
+}
+
+/** Encode validated JSON values without invoking user-defined toJSON or changing array order. */
+export function canonicalJson(value: unknown): string {
+  const seen = new Set<object>()
+  const encode = (item: unknown): string => {
+    if (item === null) return "null"
+    if (typeof item === "string") return JSON.stringify(text(item))
+    if (typeof item === "boolean") return item ? "true" : "false"
+    if (typeof item === "number") return JSON.stringify(sequence(item, Number.MIN_SAFE_INTEGER))
+    if (typeof item !== "object" || seen.has(item)) fail(OperationCode.InvalidRequest, "not an acyclic JSON value")
+    seen.add(item)
+    let result: string
+    if (Array.isArray(item)) result = `[${Array.from(item, (entry: unknown) => encode(entry)).join(",")}]`
+    else {
+      const proto: unknown = Object.getPrototypeOf(item)
+      if (proto !== Object.prototype && proto !== null) fail(OperationCode.InvalidRequest, "not a JSON object")
+      const object = item as Record<string, unknown>
+      result = `{${Object.keys(object).sort().map((key) => `${JSON.stringify(text(key))}:${encode(object[key])}`).join(",")}}`
+    }
+    seen.delete(item)
+    return result
+  }
+  return encode(value)
+}
+
+function normalized(value: unknown, mode: "body" | "trim" | "key"): string {
+  const result = text(value)
+  if (result.trim() === "" || mode === "trim" && result.trim() !== result || mode === "body" && result.trimEnd() !== result) fail(OperationCode.InvalidRequest, "text was not normalized before publication")
+  if (mode === "body" && Buffer.byteLength(result) > BODY_LIMIT) fail(OperationCode.BodyTooLarge)
+  return result
+}
+
+export function parseRequest(value: unknown): RequestV1 {
+  if (typeof value === "string" && Buffer.byteLength(value) + 1 > REQUEST_LIMIT) fail(OperationCode.FrameTooLarge)
+  const parsed = parseJson(value)
+  const o = parseObject(parsed, ["v", "inputVersion", "resultVersion", "requestId", "incarnation", "configRevision", "caller", "op", "input"])
+  if (o["v"] !== 1 || o["inputVersion"] !== 1 || o["resultVersion"] !== 1) fail(OperationCode.UnsupportedVersion)
+  const caller = parseObject(o["caller"], ["mode"])
+  if (caller["mode"] !== "explicit") fail(OperationCode.InvalidRequest, "unsupported caller")
+  const common = { v: 1, inputVersion: 1, resultVersion: 1, requestId: uuid(o["requestId"]), incarnation: uuid(o["incarnation"]), configRevision: digest(o["configRevision"]), caller: { mode: "explicit" } } as const
+  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel"])
+  let request: RequestV1
+  switch (op) {
+    case "send": case "reply": case "broadcast": {
+      const fields = ["actor", "targets", "body", "priority", "replyExpected", "replaceKey", "ttlSeconds", "audit"]
+      const i = parseObject(o["input"], [...fields, ...(op === "reply" ? ["inReplyTo", "audience"] : op === "broadcast" ? ["subject", "audience"] : ["subject"])])
+      const options: MessageOptions = {
+        actor: actorRef(i["actor"]), targets: unique(array(i["targets"], actorRef), (target) => target.teammateId),
+        body: normalized(i["body"], "body"), priority: choice(i["priority"], Object.values(MessagePriority)), replyExpected: boolean(i["replyExpected"]),
+        replaceKey: nullable(i["replaceKey"], (key) => normalized(key, "key")), ttlSeconds: nullable(i["ttlSeconds"], (ttl) => sequence(ttl, 1, 2_592_000)), audit: audit(i["audit"]),
+      }
+      if (options.targets.length === 0 || options.targets.some((target) => target.teammateId === options.actor.teammateId)) fail(OperationCode.InvalidRequest, "empty or self audience")
+      if (op === "reply") request = { ...common, op, input: { ...options, inReplyTo: messageId(i["inReplyTo"]), audience: choice(i["audience"], ["sender", "receiver", "both", "thread"]) } }
+      else {
+        const subject = nullable(i["subject"], (item) => normalized(item, "trim"))
+        if (op === "broadcast") request = { ...common, op, input: { ...options, subject, audience: choice(i["audience"], ["explicit"]) } }
+        else request = { ...common, op, input: { ...options, subject } }
+      }
+      break
+    }
+    case "read": {
+      const i = parseObject(o["input"], ["actor", "max", "latest", "only", "audit"])
+      request = { ...common, op, input: { actor: actorRef(i["actor"]), max: sequence(i["max"], 1, 1000), latest: boolean(i["latest"]), only: nullable(i["only"], (ids) => unique(array(ids, messageId), (id) => id)), audit: audit(i["audit"]) } }
+      break
+    }
+    case "ack": case "ack-all": {
+      const i = parseObject(o["input"], ["actor", "note", "audit", op === "ack" ? "messageId" : "previousRequestId"])
+      const input = { actor: actorRef(i["actor"]), note: nullable(i["note"], (item) => normalized(item, "trim")), audit: audit(i["audit"]) }
+      request = op === "ack" ? { ...common, op, input: { ...input, messageId: messageId(i["messageId"]) } } : { ...common, op, input: { ...input, previousRequestId: nullable(i["previousRequestId"], uuid) } }
+      break
+    }
+    case "cancel": {
+      const i = parseObject(o["input"], ["actor", "selection", "audit", "previousRequestId"])
+      const raw = i["selection"]
+      if (typeof raw !== "object" || raw === null) fail(OperationCode.InvalidRequest)
+      const selection = raw as Record<string, unknown>
+      const kind = choice(selection["kind"], ["ids", "replace"])
+      parseObject(selection, ["kind", kind === "ids" ? "messageIds" : "replaceKey"])
+      const selected = kind === "ids" ? { kind, messageIds: unique(array(selection["messageIds"], messageId), (id) => id) } : { kind, replaceKey: normalized(selection["replaceKey"], "key") }
+      if (selected.kind === "ids" && selected.messageIds.length === 0) fail(OperationCode.InvalidRequest)
+      request = { ...common, op, input: { actor: actorRef(i["actor"]), selection: selected, audit: audit(i["audit"]), previousRequestId: nullable(i["previousRequestId"], uuid) } }
+      break
+    }
+  }
+  const wireBytes = Buffer.byteLength(canonicalJson({ ...request, callId: FRAME_UUID })) + 1
+  if (wireBytes > REQUEST_LIMIT) fail(OperationCode.FrameTooLarge)
+  return request
+}

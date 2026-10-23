@@ -30,7 +30,12 @@ Ownership rules:
   `{value, changed}` to update the newer-write counter atomically; `read` callbacks enforce `query_only`.
   Transaction handles must not escape callbacks. `pnpm --filter @ttt/board run db:generate` regenerates the
   unpublished initial migration inside the assigned verification container; update `SCHEMA_DIGEST` with it.
-  Mailbox operations and the daemon/CLI cutover remain assigned work. Existing consumers keep JSON exports
+  `MailboxOperations` holds that database and a validated config revision. Its `execute` validates immutable
+  requests, commits mailbox effects with exact retained results, and replays without fresh effects. `query`
+  supplies receipt-neutral peek/inbox/status/thread pages. `lookup` observes retained results only;
+  `bodyChunk` returns bounded immutable bytes for oversized history. `settleExpired` separately changes at most
+  100 overdue unread receipts. Request/result declarations and decoders live in `src/operations/`.
+  Daemon integration and the CLI cutover remain assigned work. Existing consumers keep JSON exports
   until switched; TASK-30 removes unused old paths. Future offline import belongs to `@ttt/migrations`,
   which calls Board. No build writes both stores. Contract: `.orchestrator/plans/v0.2.1/SPEC.md`.
 - `@ttt/tmux` never reads settings or the board. It takes `TmuxOptions` and an injectable command

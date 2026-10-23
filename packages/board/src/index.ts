@@ -32,3 +32,7 @@ export type { Actor, BoardMessage, MessageReceipt, NotificationMarker, Presence,
 export type { LockOptions } from "./store.ts"
 export { isErrno } from "./store.ts"
 export { withDirectoryLock } from "./store.ts"
+export { MailboxOperations } from "./operations/mailbox.ts"
+export { OperationCode, OperationError, canonicalJson } from "./operations/boundary.ts"
+export type { ActorRef, AuditV1, BodyReferenceV1, IdentityViewV1, MessageHeaderV1, MessageViewV1, OperationReply, PageKeyV1, ReceiptViewV1, RequestV1, ResultLookup, RetainedResultV1 } from "./operations/boundary.ts"
+export type { QueryV1, ObservedResultV1 } from "./operations/queries.ts"

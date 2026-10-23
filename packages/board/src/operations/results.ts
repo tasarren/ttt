@@ -1,0 +1,172 @@
+import { MessageKind, MessagePriority, ReceiptState } from "../model.ts"
+import {
+  BULK_LIMIT, OperationCode, OperationError, actorRef, array, audit, boolean, canonicalJson, choice, digest, fail,
+  messageId, nullable, parseJson, parseObject, sequence, stamp, text, unique, uuid,
+} from "./boundary.ts"
+import type { BodyV1, BulkCursorV1, IdentityViewV1, MessageViewV1, ReceiptViewV1, RequestV1, RetainedResultV1 } from "./boundary.ts"
+import { bodyReferences } from "./views.ts"
+
+function identityView(value: unknown): IdentityViewV1 {
+  const o = parseObject(value, ["sessionId", "teammateId", "session", "teammate"])
+  const ref = actorRef({ sessionId: o["sessionId"], teammateId: o["teammateId"] })
+  return { ...ref, session: text(o["session"]), teammate: text(o["teammate"]) }
+}
+
+function bodyView(value: unknown): BodyV1 {
+  if (typeof value !== "object" || value === null) fail(OperationCode.InvalidRequest)
+  const kind = (value as Record<string, unknown>)["kind"]
+  if (kind === "inline") {
+    const o = parseObject(value, ["kind", "text"])
+    return { kind, text: text(o["text"]) }
+  }
+  const o = parseObject(value, ["kind", "messageId", "bytes", "sha256"])
+  if (kind !== "reference") fail(OperationCode.InvalidRequest)
+  return { kind, messageId: messageId(o["messageId"]), bytes: sequence(o["bytes"]), sha256: digest(o["sha256"]) }
+}
+
+function message(value: unknown): MessageViewV1 {
+  const o = parseObject(value, ["messageId", "threadId", "creatorSessionId", "sender", "recipients", "timestamp", "kind", "priority", "replyExpected", "inReplyTo", "subject", "replaceKey", "expiresAt", "body"])
+  const result: MessageViewV1 = {
+    messageId: messageId(o["messageId"]), threadId: messageId(o["threadId"]), creatorSessionId: nullable(o["creatorSessionId"], uuid),
+    sender: identityView(o["sender"]), recipients: unique(array(o["recipients"], identityView), (i) => i.teammateId), timestamp: stamp(o["timestamp"]),
+    kind: choice(o["kind"], Object.values(MessageKind)), priority: choice(o["priority"], Object.values(MessagePriority)), replyExpected: boolean(o["replyExpected"]),
+    inReplyTo: nullable(o["inReplyTo"], text), subject: nullable(o["subject"], text), replaceKey: nullable(o["replaceKey"], text),
+    expiresAt: nullable(o["expiresAt"], stamp), body: bodyView(o["body"]),
+  }
+  if (result.body.kind === "reference" && result.body.messageId !== result.messageId) fail(OperationCode.InvalidRequest)
+  return result
+}
+
+function receipt(value: unknown): ReceiptViewV1 {
+  const o = parseObject(value, ["messageId", "recipientId", "seq", "state", "enqueuedAt", "notifiedAt", "readAt", "readBy", "ackedAt", "ackedBy", "ackNote", "cancelledAt", "cancelledBy", "supersededAt", "supersededBy"])
+  return {
+    messageId: messageId(o["messageId"]), recipientId: uuid(o["recipientId"]), seq: nullable(o["seq"], (v) => sequence(v, Number.MIN_SAFE_INTEGER)),
+    state: choice(o["state"], Object.values(ReceiptState)), enqueuedAt: stamp(o["enqueuedAt"]), notifiedAt: nullable(o["notifiedAt"], stamp),
+    readAt: nullable(o["readAt"], stamp), readBy: audit(o["readBy"]), ackedAt: nullable(o["ackedAt"], stamp), ackedBy: audit(o["ackedBy"]),
+    ackNote: nullable(o["ackNote"], text), cancelledAt: nullable(o["cancelledAt"], stamp), cancelledBy: audit(o["cancelledBy"]),
+    supersededAt: nullable(o["supersededAt"], stamp), supersededBy: nullable(o["supersededBy"], text),
+  }
+}
+
+function cursor(value: unknown, cancel: false): BulkCursorV1<number> | null
+function cursor(value: unknown, cancel: true): BulkCursorV1<{ storeSeq: number; position: number }> | null
+function cursor(value: unknown, cancel: boolean): BulkCursorV1 | null {
+  if (value === null) return null
+  const o = parseObject(value, ["rootRequestId", "upper", "after"])
+  const upper = sequence(o["upper"])
+  if (!cancel) return { rootRequestId: uuid(o["rootRequestId"]), upper, after: sequence(o["after"], 1, upper) }
+  const after = parseObject(o["after"], ["storeSeq", "position"])
+  return { rootRequestId: uuid(o["rootRequestId"]), upper, after: { storeSeq: sequence(after["storeSeq"], 1, upper), position: sequence(after["position"]) } }
+}
+
+function decode(value: unknown): RetainedResultV1 {
+  const o = parseObject(parseJson(value), ["resultVersion", "op", "kind", "data"])
+  if (o["resultVersion"] !== 1) fail(OperationCode.UnsupportedVersion)
+  const kind = choice(o["kind"], ["snapshot", "body-refs"])
+  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel"])
+  switch (op) {
+    case "send": case "reply": case "broadcast": {
+      const d = parseObject(o["data"], ["message", "receipts", "replaced"])
+      const msg = message(d["message"])
+      const list = unique(array(d["receipts"], receipt), (r) => r.recipientId)
+      if (msg.kind !== (op === "send" ? "message" : op) || list.length !== msg.recipients.length || list.some((r, i) => r.messageId !== msg.messageId || r.recipientId !== msg.recipients[i]?.teammateId || r.state !== "unread")) fail(OperationCode.InvalidRequest)
+      const replaced = unique(array(d["replaced"], (v) => {
+        const ref = parseObject(v, ["messageId", "recipientId"])
+        return { messageId: messageId(ref["messageId"]), recipientId: uuid(ref["recipientId"]) }
+      }), (r) => `${r.messageId}/${r.recipientId}`)
+      return { resultVersion: 1, op, kind, data: { message: msg, receipts: list, replaced } }
+    }
+    case "read": {
+      const d = parseObject(o["data"], ["actor", "items", "empty", "remaining", "cancelled", "selection"])
+      const actor = identityView(d["actor"])
+      const items = unique(array(d["items"], (v) => {
+        const item = parseObject(v, ["message", "receipt"])
+        const msg = message(item["message"])
+        const r = receipt(item["receipt"])
+        if (r.messageId !== msg.messageId || r.recipientId !== actor.teammateId || r.state !== "read" || r.readAt === null || !msg.recipients.some((recipient) => recipient.teammateId === actor.teammateId)) fail(OperationCode.InvalidRequest)
+        return { message: msg, receipt: r }
+      }), (item) => item.message.messageId)
+      const empty = boolean(d["empty"])
+      if (empty !== (items.length === 0)) fail(OperationCode.InvalidRequest)
+      return { resultVersion: 1, op, kind, data: { actor, items, empty, remaining: sequence(d["remaining"]), cancelled: sequence(d["cancelled"]), selection: choice(d["selection"], ["oldest", "latest"]) } }
+    }
+    case "ack": {
+      const d = parseObject(o["data"], ["receipt"])
+      const r = receipt(d["receipt"])
+      if (r.state !== "acked") fail(OperationCode.InvalidRequest)
+      return { resultVersion: 1, op, kind, data: { receipt: r } }
+    }
+    case "ack-all": {
+      const d = parseObject(o["data"], ["actor", "receipts", "cursor"])
+      const actor = identityView(d["actor"])
+      const list = unique(array(d["receipts"], receipt), (r) => r.messageId)
+      if (list.length > BULK_LIMIT || list.some((r) => r.recipientId !== actor.teammateId || r.state !== "acked")) fail(OperationCode.InvalidRequest)
+      return { resultVersion: 1, op, kind, data: { actor, receipts: list, cursor: cursor(d["cursor"], false) } }
+    }
+    case "cancel": {
+      const d = parseObject(o["data"], ["actor", "items", "cursor"])
+      const items = unique(array(d["items"], (v) => {
+        const item = parseObject(v, ["messageId", "recipientId", "state", "changed"])
+        const state = choice(item["state"], ["cancelled", "read", "acked", "superseded", "missing"])
+        const changed = boolean(item["changed"])
+        if (changed && state !== "cancelled") fail(OperationCode.InvalidRequest)
+        return { messageId: messageId(item["messageId"]), recipientId: uuid(item["recipientId"]), state, changed }
+      }), (r) => `${r.messageId}/${r.recipientId}`)
+      if (items.length > BULK_LIMIT) fail(OperationCode.InvalidRequest)
+      return { resultVersion: 1, op, kind, data: { actor: identityView(d["actor"]), items, cursor: cursor(d["cursor"], true) } }
+    }
+  }
+}
+
+/** Decode retained historical data; never reapply fresh-write timestamp rules to imported ACK facts. */
+export function decodeResult(value: unknown, request: RequestV1, committedAt: string): RetainedResultV1 {
+  try {
+    const result = decode(value)
+    if (result.op !== request.op) fail(OperationCode.InvalidRequest)
+    const references = bodyReferences(result)
+    if (result.kind === "body-refs" ? result.op !== "read" || references.length === 0 : references.length !== 0) fail(OperationCode.InvalidRequest)
+    const actor = request.input.actor
+    const sameActor = (view: IdentityViewV1): boolean => view.teammateId === actor.teammateId && view.sessionId === actor.sessionId
+    switch (result.op) {
+      case "send": case "reply": case "broadcast": {
+        if (request.op !== "send" && request.op !== "reply" && request.op !== "broadcast") fail(OperationCode.InvalidRequest)
+        const msg = result.data.message
+        if (!sameActor(msg.sender) || canonicalJson(msg.recipients.map(({ sessionId, teammateId }) => ({ sessionId, teammateId }))) !== canonicalJson(request.input.targets)
+          || msg.body.kind !== "inline" || msg.body.text !== request.input.body || msg.priority !== request.input.priority || msg.replyExpected !== request.input.replyExpected || msg.replaceKey !== request.input.replaceKey) fail(OperationCode.InvalidRequest)
+        const expires = request.input.ttlSeconds === null ? null : new Date(new Date(committedAt).getTime() + request.input.ttlSeconds * 1000).toISOString()
+        if (msg.timestamp !== committedAt || msg.expiresAt !== expires || result.data.receipts.some((r) => r.enqueuedAt !== committedAt || r.seq === null || r.seq < 1
+          || r.readAt !== null || r.readBy !== null || r.ackedAt !== null || r.ackedBy !== null || r.ackNote !== null || r.cancelledAt !== null || r.cancelledBy !== null
+          || r.supersededAt !== null || r.supersededBy !== null || r.notifiedAt !== null)) fail(OperationCode.InvalidRequest)
+        if (request.op === "reply") { if (msg.inReplyTo !== request.input.inReplyTo) fail(OperationCode.InvalidRequest) }
+        else if (msg.threadId !== msg.messageId || msg.subject !== request.input.subject || msg.creatorSessionId !== actor.sessionId || msg.inReplyTo !== null) fail(OperationCode.InvalidRequest)
+        break
+      }
+      case "read": {
+        if (request.op !== "read" || !sameActor(result.data.actor) || result.data.items.length > request.input.max || result.data.selection !== (request.input.latest ? "latest" : "oldest")
+          || request.input.only !== null && result.data.items.some((item) => !request.input.only!.includes(item.message.messageId))) fail(OperationCode.InvalidRequest)
+        for (const [index, item] of result.data.items.entries()) {
+          if (item.receipt.readAt !== committedAt || canonicalJson(item.receipt.readBy) !== canonicalJson(request.input.audit)
+            || item.message.expiresAt !== null && item.message.expiresAt <= committedAt) fail(OperationCode.InvalidRequest)
+          const previous = result.data.items[index - 1]
+          if (previous !== undefined) {
+            const a = previous.message, b = item.message
+            const seqA = previous.receipt.seq ?? 0, seqB = item.receipt.seq ?? 0
+            if (a.timestamp > b.timestamp || a.timestamp === b.timestamp && (seqA > seqB || seqA === seqB && a.messageId >= b.messageId)) fail(OperationCode.InvalidRequest)
+          }
+        }
+        break
+      }
+      case "ack":
+        if (request.op !== "ack" || result.data.receipt.messageId !== request.input.messageId || result.data.receipt.recipientId !== actor.teammateId) fail(OperationCode.InvalidRequest)
+        break
+      case "ack-all": case "cancel":
+        if (!sameActor(result.data.actor)) fail(OperationCode.InvalidRequest)
+        if (result.data.cursor !== null && request.op === result.op && request.input.previousRequestId === null && result.data.cursor.rootRequestId !== request.requestId) fail(OperationCode.InvalidRequest)
+        break
+    }
+    return result
+  } catch(error) {
+    if (error instanceof OperationError && error.code === OperationCode.IncompatibleResult) throw error
+    throw new OperationError(OperationCode.IncompatibleResult, "invalid retained result", { cause: error })
+  }
+}
