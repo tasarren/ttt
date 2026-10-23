@@ -23,12 +23,16 @@ Ownership rules:
 - Badges live in the CLI (`packages/cli/src/badges.ts`), the only place holding both board and tmux.
 - `@ttt/migrations` orchestrates `@ttt/board` over a session root and owns the version ledger
   (`state/schema.json`). Steps are idempotent; unknown newer versions are a hard error, never a fallback.
-- Planned Foundation transition (not yet implemented; the installed product uses the JSON board above):
-  `@ttt/board` adds `src/schema.ts`, `src/database.ts`, `src/operations/` and generated `migrations/`
-  for `TTT_HOME/ttt.sqlite`, exported beside the JSON `Board`. Existing consumers keep the JSON exports
-  until their assigned task switches them; TASK-30 removes the JSON board, `store.ts` and the migration
-  steps in one change. `@ttt/migrations` becomes the offline JSON importer and calls Board; Board never
-  imports it. No build writes both stores. Contract: `.orchestrator/plans/v0.2.1/SPEC.md`.
+- Foundation store: `@ttt/board` owns `src/schema.ts`, `src/database.ts` and generated `migrations/`,
+  exported beside the JSON `Board`. `openWriter` initializes the ten-table schema and metadata in one
+  immediate Drizzle transaction; `openReader` cannot create or initialize a store. Callers hold home ownership.
+  Both validate the packaged SQL digest and refuse incompatible stores. Synchronous `write` callbacks return
+  `{value, changed}` to update the newer-write counter atomically; `read` callbacks enforce `query_only`.
+  Transaction handles must not escape callbacks. `pnpm --filter @ttt/board run db:generate` regenerates the
+  unpublished initial migration inside the assigned verification container; update `SCHEMA_DIGEST` with it.
+  Mailbox operations and the daemon/CLI cutover remain assigned work. Existing consumers keep JSON exports
+  until switched; TASK-30 removes unused old paths. Future offline import belongs to `@ttt/migrations`,
+  which calls Board. No build writes both stores. Contract: `.orchestrator/plans/v0.2.1/SPEC.md`.
 - `@ttt/tmux` never reads settings or the board. It takes `TmuxOptions` and an injectable command
   runner — the only injection point. Every failure surfaces as a typed `TmuxError` over the closed
   `TmuxFailure` vocabulary (`no_server`, `no_session`, `no_target`, `pane_dead`, `bad_option`,
@@ -95,8 +99,8 @@ pnpm web:start       # localhost host with built client/SSR output
 Reusable maintenance and verification scripts live in `.orchestrator/scripts/`. Scratch files,
 audit logs, downloads, and disposable checkouts belong in the ignored `.orchestrator/tmp/` directory.
 Release roadmaps live in `.orchestrator/plans/`. Record user-facing changes in root `CHANGELOG.md`.
-CI uses the same multi-stage Docker verification as local release checks: Node `24.11.0`, pnpm
-`11.24.0`, and a tmux matrix covering `3.2` (supported minimum), `3.4` (Ubuntu runner baseline),
+CI uses the same multi-stage Docker verification as local release checks: Node `26.12.1`, pnpm
+`12.15.0`, and a tmux matrix covering `3.2` (supported minimum), `3.4` (Ubuntu runner baseline),
 and `3.8` (current upstream release). Each version runs the full workspace check and packed tests.
 
 ```sh
@@ -106,7 +110,7 @@ TMUX_VERSION=3.4 docker compose build verify       # build without running check
 TMUX_VERSION=3.4 docker compose run --build --rm verify # build + check one version
 ```
 
-`Dockerfile` has `base`, `tmux-build`, `dependencies`, and `verify` stages. Tmux release archives
+`Dockerfile` has `base`, `tmux-build`, `dependencies`, `verification-inputs`, and `verify` stages. Tmux release archives
 are SHA-256 checked using `.orchestrator/scripts/tmux-checksums.sha256`; pnpm installs the frozen
 lockfile; the Node base image is digest-pinned. Add new tmux versions to that checksum file and the
 CI matrix together. Checks run with `LC_ALL=C` to catch locale-dependent machine-output bugs. The script builds
@@ -117,6 +121,12 @@ User config, `.git`, host dependencies, and build/scratch output are excluded by
 All generated files and private tmux servers stay in disposable containers; Docker retains images
 and build cache for subsequent runs. CI runs the same script; release verification reuses that workflow.
 The required `check` job aggregates the matrix and succeeds only when every version passes.
+
+The product stage bootstraps the checksum-verified pnpm release because Node 26 does not bundle Corepack.
+The separate historical-fixture stage retains Node 24.11.0, explicit Corepack pnpm 11.24.0 and each fixture's
+frozen lockfile. It prepares dependencies and generated imports without running experiments. Offline test
+execution sets `PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=false` after the online frozen build; build-time checks
+remain enabled. The exact tsdown 0.23.2 release-age exception is recorded in `pnpm-workspace.yaml`.
 
 For checks on an already configured development host:
 `verify-candidate.mjs [NODE]` checks a fresh snapshot of current tracked/unignored files;
@@ -129,8 +139,10 @@ The package `bin` points at `src/ttt.ts`, so `pnpm add -g .` in `packages/cli` p
 that runs the current source. Edit, save, run: no build. `publishConfig.bin` swaps to `dist/ttt.mjs` for
 `pnpm pack` and publishing.
 
-`pnpm build` bundles the workspace packages plus `jsonc-parser` into one file with tsdown
-(`packages/cli/tsdown.config.ts`, `deps.alwaysBundle`).
+`pnpm build` uses tsdown (`packages/cli/tsdown.config.ts`) for the single public CLI and the internal store
+module. Store code bundles Drizzle. Generated Board SQL/snapshot assets ship under the package's
+`migrations/` directory and resolve relative to the module, not the caller's working directory. Packed
+verification checks the exact asset inventory and opens the actual store outside the checkout.
 
 Verify inside your own session with `ttt`, not with ad-hoc tmux servers: `.orchestrator/scripts/`
 holds `verify-wait.sh`, `verify-seats.sh`, `verify-create.sh`, `verify-teammate-flow.sh`, and

@@ -23,7 +23,8 @@ ttt send CODER -- Review task AE2-001 and reply when done.
 
 ## Install
 
-Prerequisites: Node.js 24.11 or newer, tmux.
+Prerequisites for this checkout: Node.js 26.12.1 or newer, tmux. The 0.2.0 package retains its
+Node.js 24.11 minimum; the next release raises it for the bundled SQLite runtime.
 
 From the registry (no checkout needed):
 
@@ -52,14 +53,18 @@ under `packages/*/src` take effect on the next invocation with no build. Verify 
 `ttt windows` from outside the checkout (inside any tmux session). Re-run `pnpm add -g .` only if the
 `bin` entry itself changes. Never point the link at `dist/` for development.
 
-Portable single file, for machines without the checkout:
+Build the package for machines without the checkout:
 
 ```sh
-pnpm build                 # writes packages/cli/dist/ttt.mjs, self-contained
+pnpm build                 # writes the CLI, internal store module and schema assets
 node packages/cli/dist/ttt.mjs --help
 ```
 
-`pnpm pack` in `packages/cli` produces a tarball whose `bin` points at that file.
+`pnpm pack` in `packages/cli` produces a tarball with one `ttt` bin at `dist/ttt.mjs`, an internal
+`dist/database.mjs` module, shared `dist/model.mjs` code and generated SQL/snapshot files under `migrations/`. Keep the complete package
+directory together; copying only `ttt.mjs` does not include the store resources. The internal module is
+not a second command. This development checkpoint still uses the existing JSON CLI; the daemon/SQLite
+command cutover is not complete.
 
 See [CHANGELOG.md](https://github.com/tasarren/ttt/blob/main/CHANGELOG.md) for release history,
 unreleased changes, and upgrade notes.

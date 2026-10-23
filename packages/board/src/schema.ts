@@ -1,0 +1,214 @@
+import { sql } from "drizzle-orm"
+import type { SQL } from "drizzle-orm"
+import { check, foreignKey, index, integer, primaryKey, sqliteTable, text, unique } from "drizzle-orm/sqlite-core"
+import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core"
+import { MessageKind, MessagePriority, ReceiptState } from "./model.ts"
+
+// Exact M01 declarations: .orchestrator/plans/v0.2.1/SPEC.md#exact-m01-declarations.
+// `pnpm --filter @ttt/board run db:generate` regenerates migrations/ from this file; never edit the SQL by hand.
+
+export const TeammateOrigin = {
+  Tmux: "tmux",
+  Native: "native",
+  Imported: "imported",
+} as const
+export type TeammateOrigin = (typeof TeammateOrigin)[keyof typeof TeammateOrigin]
+
+export const OperationName = {
+  Send: "send",
+  Reply: "reply",
+  Broadcast: "broadcast",
+  Read: "read",
+  Ack: "ack",
+  AckAll: "ack-all",
+  Cancel: "cancel",
+} as const
+export type OperationName = (typeof OperationName)[keyof typeof OperationName]
+
+const STAMP_GLOB = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z"
+
+const oneOf = (column: AnySQLiteColumn, vocabulary: Record<string, string>): SQL =>
+  sql`${column} in (${sql.raw(Object.values(vocabulary).map((value) => `'${value}'`).join(", "))})`
+const stamp = (column: AnySQLiteColumn): SQL => sql`${column} glob ${sql.raw(`'${STAMP_GLOB}'`)}`
+const sha256 = (column: AnySQLiteColumn): SQL => sql`length(${column}) = 64 and ${column} not glob '*[^0-9a-f]*'`
+const name = (column: AnySQLiteColumn): SQL => sql`${column} <> '' and ${column} not glob '*[^A-Za-z0-9_-]*'`
+// Kit omits NOT NULL on a primary key, and SQLite admits NULL in a non-integer one.
+const present = (column: AnySQLiteColumn): SQL => sql`${column} is not null`
+const pair = (a: AnySQLiteColumn, b: AnySQLiteColumn): SQL => sql`(${a} is null) = (${b} is null)`
+
+export const storeMeta = sqliteTable("store_meta", {
+  id: integer("id").primaryKey(),
+  schemaVersion: integer("schema_version").notNull(),
+  minReaderVersion: integer("min_reader_version").notNull(),
+  schemaDigest: text("schema_digest").notNull(),
+  incarnation: text("incarnation").notNull(),
+  createdAt: text("created_at").notNull(),
+  writeCount: integer("write_count").notNull(),
+}, (t) => [
+  check("store_meta_singleton", sql`${t.id} = 1`),
+  check("store_meta_schema_digest", sha256(t.schemaDigest)),
+  check("store_meta_created_at", stamp(t.createdAt)),
+  check("store_meta_write_count", sql`${t.writeCount} >= 0`),
+])
+
+export const sessions = sqliteTable("sessions", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  nameKey: text("name_key").notNull().unique(),
+  createdAt: text("created_at").notNull(),
+}, (t) => [
+  check("sessions_key", present(t.id)),
+  check("sessions_name", name(t.name)),
+  check("sessions_name_key", sql`${t.nameKey} = lower(${t.name})`),
+  check("sessions_created_at", stamp(t.createdAt)),
+])
+
+export const teammates = sqliteTable("teammates", {
+  id: text("id").primaryKey(),
+  sessionId: text("session_id").notNull().references(() => sessions.id),
+  name: text("name").notNull(),
+  nameKey: text("name_key").notNull(),
+  origin: text("origin").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (t) => [
+  unique("teammates_session_name_key").on(t.sessionId, t.nameKey),
+  check("teammates_key", present(t.id)),
+  check("teammates_name", name(t.name)),
+  check("teammates_name_key", sql`${t.nameKey} = lower(${t.name})`),
+  check("teammates_origin", oneOf(t.origin, TeammateOrigin)),
+  check("teammates_created_at", stamp(t.createdAt)),
+])
+
+/** `id` equals the root message ID, which may be absent after a legacy prune: no FK to messages. */
+export const threads = sqliteTable("threads", {
+  id: text("id").primaryKey(),
+  creatorSessionId: text("creator_session_id").references(() => sessions.id),
+  subject: text("subject"),
+  createdAt: text("created_at").notNull(),
+}, (t) => [
+  check("threads_key", present(t.id)),
+  check("threads_created_at", stamp(t.createdAt)),
+])
+
+export const messages = sqliteTable("messages", {
+  storeSeq: integer("store_seq").primaryKey({ autoIncrement: true }),
+  id: text("id").notNull().unique(),
+  threadId: text("thread_id").notNull().references(() => threads.id),
+  senderId: text("sender_id").notNull().references(() => teammates.id),
+  createdAt: text("created_at").notNull(),
+  kind: text("kind").notNull(),
+  priority: text("priority").notNull(),
+  replyExpected: integer("reply_expected", { mode: "boolean" }).notNull(),
+  inReplyTo: text("in_reply_to"),
+  subject: text("subject"),
+  replaceKey: text("replace_key"),
+  expiresAt: text("expires_at"),
+  body: text("body").notNull(),
+  bodyBytes: integer("body_bytes").notNull(),
+  bodySha256: text("body_sha256").notNull(),
+  sourceMeta: text("source_meta"),
+}, (t) => [
+  check("messages_kind", oneOf(t.kind, MessageKind)),
+  check("messages_priority", oneOf(t.priority, MessagePriority)),
+  check("messages_reply_expected", sql`${t.replyExpected} in (0, 1)`),
+  check("messages_replace_key", sql`${t.replaceKey} <> ''`),
+  check("messages_created_at", stamp(t.createdAt)),
+  check("messages_expires_at", stamp(t.expiresAt)),
+  check("messages_body_bytes", sql`${t.bodyBytes} >= 0`),
+  check("messages_body_sha256", sha256(t.bodySha256)),
+  index("messages_thread_order").on(t.threadId, t.createdAt, t.id),
+  index("messages_replacement").on(t.senderId, t.replaceKey, t.storeSeq).where(sql`${t.replaceKey} is not null`),
+  index("messages_expiry").on(t.expiresAt).where(sql`${t.expiresAt} is not null`),
+])
+
+export const messageRecipients = sqliteTable("message_recipients", {
+  messageId: text("message_id").notNull().references(() => messages.id),
+  position: integer("position").notNull(),
+  teammateId: text("teammate_id").notNull().references(() => teammates.id),
+}, (t) => [
+  primaryKey({ columns: [t.messageId, t.position] }),
+  unique("message_recipients_teammate").on(t.messageId, t.teammateId),
+  check("message_recipients_position", sql`${t.position} >= 0`),
+])
+
+export const receipts = sqliteTable("receipts", {
+  messageId: text("message_id").notNull(),
+  recipientId: text("recipient_id").notNull(),
+  state: text("state").notNull(),
+  mailboxSeq: integer("mailbox_seq"),
+  enqueuedAt: text("enqueued_at").notNull(),
+  notifiedAt: text("notified_at"),
+  readAt: text("read_at"),
+  ackedAt: text("acked_at"),
+  cancelledAt: text("cancelled_at"),
+  supersededAt: text("superseded_at"),
+  ackNote: text("ack_note"),
+  supersededBy: text("superseded_by"),
+  readBySession: text("read_by_session"),
+  readByWindow: text("read_by_window"),
+  ackedBySession: text("acked_by_session"),
+  ackedByWindow: text("acked_by_window"),
+  cancelledBySession: text("cancelled_by_session"),
+  cancelledByWindow: text("cancelled_by_window"),
+  sourceRecord: text("source_record"),
+}, (t) => [
+  primaryKey({ columns: [t.messageId, t.recipientId] }),
+  foreignKey({
+    name: "receipts_recipient_fk",
+    columns: [t.messageId, t.recipientId],
+    foreignColumns: [messageRecipients.messageId, messageRecipients.teammateId],
+  }),
+  check("receipts_state", oneOf(t.state, ReceiptState)),
+  check("receipts_mailbox_seq", sql`${t.sourceRecord} is not null or (${t.mailboxSeq} is not null and ${t.mailboxSeq} > 0)`),
+  check("receipts_enqueued_at", stamp(t.enqueuedAt)),
+  check("receipts_notified_at", stamp(t.notifiedAt)),
+  check("receipts_read_at", stamp(t.readAt)),
+  check("receipts_acked_at", stamp(t.ackedAt)),
+  check("receipts_cancelled_at", stamp(t.cancelledAt)),
+  check("receipts_superseded_at", stamp(t.supersededAt)),
+  check("receipts_read_by", pair(t.readBySession, t.readByWindow)),
+  check("receipts_acked_by", pair(t.ackedBySession, t.ackedByWindow)),
+  check("receipts_cancelled_by", pair(t.cancelledBySession, t.cancelledByWindow)),
+  check("receipts_state_facts", sql`${t.sourceRecord} is not null or case ${t.state}
+    when 'read' then ${t.readAt} is not null
+    when 'acked' then ${t.ackedAt} is not null
+    when 'cancelled' then ${t.cancelledAt} is not null
+    when 'superseded' then ${t.supersededAt} is not null
+    else 1 end`),
+  index("receipts_mailbox").on(t.recipientId, t.state),
+])
+
+export const mailboxSequences = sqliteTable("mailbox_sequences", {
+  teammateId: text("teammate_id").primaryKey().references(() => teammates.id),
+  nextSeq: integer("next_seq").notNull(),
+}, (t) => [
+  check("mailbox_sequences_key", present(t.teammateId)),
+  check("mailbox_sequences_next_seq", sql`${t.nextSeq} > 0`),
+])
+
+export const operationResults = sqliteTable("operation_results", {
+  requestId: text("request_id").primaryKey(),
+  incarnation: text("incarnation").notNull(),
+  op: text("op").notNull(),
+  actorId: text("actor_id").notNull().references(() => teammates.id),
+  inputVersion: integer("input_version").notNull(),
+  resultVersion: integer("result_version").notNull(),
+  request: text("request").notNull(),
+  result: text("result").notNull(),
+  previousRequestId: text("previous_request_id").unique().references((): AnySQLiteColumn => operationResults.requestId),
+  committedAt: text("committed_at").notNull(),
+}, (t) => [
+  check("operation_results_key", present(t.requestId)),
+  check("operation_results_op", oneOf(t.op, OperationName)),
+  check("operation_results_committed_at", stamp(t.committedAt)),
+])
+
+export const operationResultBodies = sqliteTable("operation_result_bodies", {
+  requestId: text("request_id").notNull().references(() => operationResults.requestId),
+  position: integer("position").notNull(),
+  messageId: text("message_id").notNull().references(() => messages.id),
+}, (t) => [
+  primaryKey({ columns: [t.requestId, t.position] }),
+  check("operation_result_bodies_position", sql`${t.position} >= 0`),
+  index("operation_result_bodies_message").on(t.messageId),
+])

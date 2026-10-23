@@ -20,3 +20,4 @@ packages/cli/LICENSE
 packages/tmux/README.md
 packages/tmux/LICENSE
 packages/cli/skills/
+packages/cli/migrations/

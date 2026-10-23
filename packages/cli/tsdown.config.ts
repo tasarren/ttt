@@ -1,15 +1,17 @@
 import { defineConfig } from "tsdown"
 
-// One self-contained file: the workspace packages and jsonc-parser are inlined.
+// Internal store entry and future workers share the package-relative ../migrations/ lookup.
 export default defineConfig({
-  entry: ["src/ttt.ts"],
+  entry: { ttt: "src/ttt.ts", database: "../board/src/database.ts" },
   format: "esm",
   platform: "node",
-  target: "node24",
+  target: "node26",
   outDir: "dist",
-  clean: true,
+  clean: ["dist", "migrations"],
   dts: false,
-  deps: { alwaysBundle: [/^@ttt\//, "jsonc-parser"], onlyBundle: false },
+  outputOptions: { chunkFileNames: "[name].mjs" },
+  deps: { alwaysBundle: [/^@ttt\//, /^drizzle-orm(?:\/|$)/, "jsonc-parser"], onlyBundle: false },
   // jsonc-parser ships a UMD `main` whose inner requires cannot be inlined; its `module` build can.
   inputOptions: { resolve: { mainFields: ["module", "main"] } },
+  copy: { from: "../board/migrations", to: "." },
 })

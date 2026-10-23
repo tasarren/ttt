@@ -1,4 +1,6 @@
 export { Board } from "./board.ts"
+export { BoardDatabase, READER_VERSION, SCHEMA_DIGEST, SCHEMA_VERSION, StoreError, StoreErrorCode, openReader, openWriter } from "./database.ts"
+export type { BoardTransaction, WriteResult } from "./database.ts"
 export type {
   BoardOptions,
   BoardObservation,

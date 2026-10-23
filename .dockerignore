@@ -32,5 +32,6 @@
 packages/cli/README.md
 packages/cli/LICENSE
 packages/cli/skills
+packages/cli/migrations
 packages/tmux/README.md
 packages/tmux/LICENSE

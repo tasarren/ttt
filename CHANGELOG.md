@@ -5,6 +5,12 @@ the `0.2.0` date records local release preparation, pending publication.
 
 ## [Unreleased]
 
+### Changed
+
+- Raise the Node.js minimum to 26.12.1 for the Foundation SQLite runtime.
+- Package internal store code and generated schema resources alongside the single `ttt` executable;
+  portable installations retain the complete package directory.
+
 ## [0.2.0] - 2026-10-16
 
 Prepared locally; not yet published. Release evidence and remaining maintainer steps:
