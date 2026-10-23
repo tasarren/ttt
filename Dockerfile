@@ -28,6 +28,7 @@ COPY packages/ packages/
 COPY docs/ docs/
 COPY skills/ skills/
 COPY .orchestrator/scripts/ .orchestrator/scripts/
+RUN node .orchestrator/scripts/prepare-verification.mjs
 ENV TMPDIR=/workspace/.orchestrator/tmp
 RUN mkdir -p "$TMPDIR"
 CMD ["sh", ".orchestrator/scripts/check-container.sh"]
