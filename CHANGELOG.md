@@ -5,6 +5,13 @@ the `0.2.0` date records local release preparation, pending publication.
 
 ## [Unreleased]
 
+### Added
+
+- Shared SQLite-owner lifecycle commands: `daemon start`, `status`, `stop`, `restart`, and foreground
+  `--daemon`. Startup uses canonical-home ownership and a temporary guardian; instance-targeted control
+  remains available when the application store cannot be opened. Existing message commands remain on
+  their JSON implementation until the separate command cutover.
+
 ### Changed
 
 - Raise the Node.js minimum to 26.12.1 for the Foundation SQLite runtime.

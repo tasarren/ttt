@@ -35,9 +35,17 @@ Ownership rules:
   supplies receipt-neutral peek/inbox/status/thread pages. `lookup` observes retained results only;
   `bodyChunk` returns bounded immutable bytes for oversized history. `settleExpired` separately changes at most
   100 overdue unread receipts. Request/result declarations and decoders live in `src/operations/`.
-  Daemon integration and the CLI cutover remain assigned work. Existing consumers keep JSON exports
+  Existing consumers keep JSON exports
   until switched; TASK-30 removes unused old paths. Future offline import belongs to `@ttt/migrations`,
   which calls Board. No build writes both stores. Contract: `.orchestrator/plans/v0.2.1/SPEC.md`.
+- Daemon lifecycle lives in CLI `daemon/`: `ownership.ts` retains the separate SQLite lifetime lock;
+  `start.ts` performs client control/election; `guardian.ts` supervises candidate activation; `serve.ts`
+  owns sockets and one writer/two reader workers. Application SQL stays in `worker.ts`. Control protocol
+  compatibility is independent of application schema readability. The owner releases its lock only after
+  worker exits, client closure, listener closure and owned socket cleanup. Only separate clients may probe
+  `owner.db`; opening/closing it elsewhere in the owning process can release POSIX locks.
+  Application dispatch and durable client recovery remain their next tasks. Status/stop bypass settings
+  parsing; start/restart retain a semantic effective-settings revision from the sole environment boundary.
 - `@ttt/tmux` never reads settings or the board. It takes `TmuxOptions` and an injectable command
   runner — the only injection point. Every failure surfaces as a typed `TmuxError` over the closed
   `TmuxFailure` vocabulary (`no_server`, `no_session`, `no_target`, `pane_dead`, `bad_option`,
@@ -144,10 +152,12 @@ The package `bin` points at `src/ttt.ts`, so `pnpm add -g .` in `packages/cli` p
 that runs the current source. Edit, save, run: no build. `publishConfig.bin` swaps to `dist/ttt.mjs` for
 `pnpm pack` and publishing.
 
-`pnpm build` uses tsdown (`packages/cli/tsdown.config.ts`) for the single public CLI and the internal store
-module. Store code bundles Drizzle. Generated Board SQL/snapshot assets ship under the package's
+`pnpm build` uses tsdown (`packages/cli/tsdown.config.ts`) for the single public CLI, the internal store
+module and the daemon worker (`dist/daemon-worker.mjs`, a separate build beside `dist/ttt.mjs`). Store
+and worker code bundle Drizzle. Generated Board SQL/snapshot assets ship under the package's
 `migrations/` directory and resolve relative to the module, not the caller's working directory. Packed
-verification checks the exact asset inventory and opens the actual store outside the checkout.
+verification checks the exact asset inventory, opens the actual store and starts/stops the packed daemon outside the
+checkout.
 
 Verify inside your own session with `ttt`, not with ad-hoc tmux servers: `.orchestrator/scripts/`
 holds `verify-wait.sh`, `verify-seats.sh`, `verify-create.sh`, `verify-teammate-flow.sh`, and

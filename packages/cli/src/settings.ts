@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -6,7 +7,7 @@ import { parse, printParseErrorCode } from "jsonc-parser"
 import type { ParseError } from "jsonc-parser"
 import { DEFAULT_TMUX_OPTIONS } from "@ttt/tmux"
 import type { TmuxOptions } from "@ttt/tmux"
-import { assertName, isErrno } from "@ttt/board"
+import { assertName, canonicalJson, isErrno } from "@ttt/board"
 import type { LockOptions } from "@ttt/board"
 
 import { CliError } from "./cli-error.ts"
@@ -42,6 +43,22 @@ export interface Settings {
 }
 
 export const SETTINGS_FILES = ["settings.jsonc", "settings.json"] as const
+
+/** Control/status can select a home without parsing configuration or discovering a teammate. */
+export function daemonHome(env: NodeJS.ProcessEnv = process.env): string {
+  return env["TTT_HOME"] ?? join(homedir(), ".ttt")
+}
+
+export async function daemonSettings(): Promise<{ home: string; configRevision: string }> {
+  const settings = await resolveSettings()
+  const declared = Object.fromEntries(Object.entries(settings.harnesses.declared).map(([name, preset]) => [name,
+    { bin: preset.bin, ready: { source: preset.ready.source, flags: preset.ready.flags },
+      limited: preset.limited ? { source: preset.limited.source, flags: preset.limited.flags } : null }]))
+  const effective = { notifySeconds: settings.notifySeconds, notifyOverrides: settings.notifyOverrides,
+    readMax: settings.readMax, wait: settings.wait, capture: settings.capture, tmux: settings.tmux,
+    harnesses: { declared, defaultName: settings.harnesses.defaultName ?? null } }
+  return { home: settings.home, configRevision: createHash("sha256").update(canonicalJson(effective)).digest("hex") }
+}
 
 export function defaultSettings(home: string): Settings {
   return {

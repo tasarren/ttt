@@ -69,6 +69,8 @@ usage:
   ttt whoami
   ttt prune --days N [--dry-run]
   ttt migrate [--dry-run] [--all]
+  ttt daemon start|status|stop|restart           shared SQLite owner lifecycle
+  ttt --daemon                                  run the owner in the foreground
 
 ${TMUX_USAGE}
 

@@ -41,6 +41,7 @@
     "@ttt/board": "workspace:*",
     "@ttt/migrations": "workspace:*",
     "@ttt/tmux": "workspace:*",
+    "drizzle-orm": "catalog:runtime",
     "jsonc-parser": "catalog:runtime",
     "hono": "catalog:web",
     "@hono/node-server": "catalog:web",

@@ -61,10 +61,23 @@ node packages/cli/dist/ttt.mjs --help
 ```
 
 `pnpm pack` in `packages/cli` produces a tarball with one `ttt` bin at `dist/ttt.mjs`, an internal
-`dist/database.mjs` module, shared `dist/model.mjs` code and generated SQL/snapshot files under `migrations/`. Keep the complete package
+`dist/database.mjs` module, the daemon worker `dist/daemon-worker.mjs`, shared `dist/model.mjs` code and
+generated SQL/snapshot files under `migrations/`. Keep the complete package
 directory together; copying only `ttt.mjs` does not include the store resources. The internal module is
-not a second command. This development checkpoint still uses the existing JSON CLI; the daemon/SQLite
-command cutover is not complete.
+not a second command. This development checkpoint still uses the existing JSON message commands; the
+daemon/SQLite command cutover is not complete.
+
+### Daemon lifecycle
+
+`ttt daemon start`, `status`, `stop` and `restart` manage the shared SQLite owner for the selected
+`TTT_HOME`. `ttt --daemon` runs it in the foreground. Status and stop never start it or require tmux.
+Start and restart load settings; the daemon retains that effective revision until restart. A pending
+DB restore, nonempty legacy boards without an initialized store, or an unsupported store leaves a
+control-only owner with an explicit unavailable reason. Startup does not import or change legacy boards.
+
+Stop targets the observed daemon instance and waits for positive ownership-release confirmation. An
+unreachable or incompatible owner is reported, never replaced or killed from a PID file. A startup or
+shutdown timeout does not prove the owner stopped. The daemon log lives at `TTT_HOME/logs/daemon.log`.
 
 See [CHANGELOG.md](https://github.com/tasarren/ttt/blob/main/CHANGELOG.md) for release history,
 unreleased changes, and upgrade notes.

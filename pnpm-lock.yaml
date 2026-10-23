@@ -173,6 +173,9 @@ importers:
       ajv:
         specifier: catalog:ui
         version: 8.20.0
+      drizzle-orm:
+        specifier: catalog:runtime
+        version: 1.0.0-rc.5
       hono:
         specifier: catalog:web
         version: 4.13.9
