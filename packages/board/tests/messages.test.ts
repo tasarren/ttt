@@ -54,7 +54,7 @@ function sent(reply: OperationReply): string {
   return reply.result.data.message.messageId
 }
 function snapshot(db: BoardDatabase): unknown {
-  return db.read((tx) => Object.fromEntries(["threads", "messages", "message_recipients", "receipts", "mailbox_sequences", "operation_results", "operation_result_bodies", "store_meta"]
+  return db.read((tx) => Object.fromEntries(["sessions", "teammates", "threads", "messages", "message_recipients", "receipts", "mailbox_sequences", "operation_results", "operation_result_bodies", "store_meta", "sqlite_sequence"]
     .map((table) => [table, tx.all(sql.raw(`select * from ${table} order by rowid`))])))
 }
 function refuses(action: () => unknown, code: string): void {
@@ -292,3 +292,190 @@ test("reply thread audience deduplicates history in first-occurrence order", LIM
   assert.ok(second.result.op === "reply")
   assert.deepEqual(second.result.data.message.recipients.map((actor) => actor.teammateId), [ALICE.teammateId, BOB.teammateId])
 })
+
+for (const first of ["read", "cancel"] as const) test(`${first}-first arbitration preserves both legal receipt outcomes`, LIMIT, async(t) => {
+  const { db, mail } = await fixture(t)
+  const id = sent(mail.execute(send(db, "race", [BOB, CAROL]), NOW))
+  const reader = read(db)
+  reader.input.audit = { session: "Beta", window: "Bob" }
+  const cancel: RequestV1 = { ...common(db), op: "cancel", input: { actor: ALICE, selection: { kind: "ids", messageIds: [id] },
+    audit: { session: "Alpha", window: "Alice" }, previousRequestId: null } }
+  const a = mail.execute(first === "read" ? reader : cancel, NOW)
+  const b = mail.execute(first === "read" ? cancel : reader, EXPIRED)
+  const readResult = a.result.op === "read" ? a.result : b.result
+  const cancelResult = a.result.op === "cancel" ? a.result : b.result
+  assert.ok(readResult.op === "read" && cancelResult.op === "cancel")
+  assert.equal(readResult.data.items.length, first === "read" ? 1 : 0)
+  assert.equal(readResult.data.cancelled, first === "cancel" ? 1 : 0)
+  assert.deepEqual(cancelResult.data.items.map((item) => [item.recipientId, item.state, item.changed]), [
+    [BOB.teammateId, first === "read" ? "read" : "cancelled", first === "cancel"], [CAROL.teammateId, "cancelled", true],
+  ])
+  const facts = db.read((tx) => tx.get(sql`select state,read_at,read_by_window,cancelled_at,cancelled_by_window from receipts
+    where message_id=${id} and recipient_id=${BOB.teammateId}`))
+  assert.deepEqual(facts, first === "read"
+    ? { state: "read", read_at: NOW, read_by_window: "Bob", cancelled_at: null, cancelled_by_window: null }
+    : { state: "cancelled", read_at: null, read_by_window: null, cancelled_at: NOW, cancelled_by_window: "Alice" })
+  const before = snapshot(db)
+  assert.equal(mail.execute(reader, EXPIRED).resultText, readResult === a.result ? a.resultText : b.resultText)
+  assert.equal(mail.execute(cancel, EXPIRED).resultText, cancelResult === a.result ? a.resultText : b.resultText)
+  assert.deepEqual(snapshot(db), before)
+})
+
+for (const delta of [-1, 0, 1]) test(`TTL boundary ${delta}ms preserves observation and first transition facts`, LIMIT, async(t) => {
+  const { db, mail } = await fixture(t)
+  const request = send(db, "TTL boundary", [BOB, CAROL])
+  request.input.ttlSeconds = 1
+  const id = sent(mail.execute(request, NOW))
+  const time = new Date(new Date(EXPIRED).getTime() + delta).toISOString()
+  const before = snapshot(db)
+  const inbox = mail.query({ ...query(db), op: "inbox", input: { actor: BOB } }, time)
+  assert.ok(inbox.op === "inbox")
+  assert.equal(inbox.data.counts.unread, 1)
+  assert.equal(inbox.data.eligibleUnread, delta < 0 ? 1 : 0)
+  const peek = mail.query({ ...query(db), op: "peek", input: { actor: BOB, max: 10, latest: false, only: null,
+    from: null, headersOnly: false, after: null } }, time)
+  assert.ok(peek.op === "peek")
+  assert.equal(peek.data.items.length, delta < 0 ? 1 : 0)
+  assert.deepEqual(snapshot(db), before)
+  const result = mail.execute(read(db), time)
+  assert.ok(result.result.op === "read")
+  assert.equal(result.result.data.items.length, delta < 0 ? 1 : 0)
+  assert.equal(mail.settleExpired(time), delta < 0 ? 0 : 2)
+  const rows = db.read((tx) => tx.all(sql`select recipient_id,state,read_at,superseded_at,superseded_by from receipts where message_id=${id} order by recipient_id`))
+  assert.deepEqual(rows, delta < 0 ? [
+    { recipient_id: BOB.teammateId, state: "read", read_at: time, superseded_at: null, superseded_by: null },
+    { recipient_id: CAROL.teammateId, state: "unread", read_at: null, superseded_at: null, superseded_by: null },
+  ] : [
+    { recipient_id: BOB.teammateId, state: "superseded", read_at: null, superseded_at: time, superseded_by: null },
+    { recipient_id: CAROL.teammateId, state: "superseded", read_at: null, superseded_at: time, superseded_by: null },
+  ])
+})
+
+test("expiry settlement commit failure rolls back receipt facts and counter", LIMIT, async(t) => {
+  const { db, mail } = await fixture(t)
+  const request = send(db, "expiry rollback", [BOB, CAROL])
+  request.input.ttlSeconds = 1
+  mail.execute(request, NOW)
+  const before = snapshot(db)
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- original is rebound below
+  const prepare = DatabaseSync.prototype.prepare
+  const mock = t.mock.method(DatabaseSync.prototype, "prepare", function(this: DatabaseSync, statement: string) {
+    if (statement.trim().toLowerCase() === "commit") throw new Error("injected settlement commit failure")
+    return prepare.call(this, statement)
+  })
+  assert.throws(() => mail.settleExpired(EXPIRED))
+  mock.mock.restore()
+  assert.deepEqual(snapshot(db), before)
+  assert.equal(mail.settleExpired(EXPIRED), 2)
+})
+
+for (const audience of ["sender", "receiver", "both", "thread"] as const) test(`reply ${audience} preserves cross-session root and ordered audience`, LIMIT, async(t) => {
+  const { db, mail } = await fixture(t)
+  const rootRequest = send(db, "root", [BOB, CAROL])
+  rootRequest.input.subject = "Root subject"
+  const root = sent(mail.execute(rootRequest, NOW))
+  const targets = audience === "sender" ? [ALICE] : audience === "receiver" ? [CAROL] : [ALICE, CAROL]
+  const reply: RequestV1 = { ...common(db), op: "reply", input: { actor: BOB, targets, body: "cross-session reply",
+    priority: "urgent", replyExpected: false, replaceKey: null, ttlSeconds: 60, audit: null, inReplyTo: root, audience } }
+  const answer = mail.execute(reply, NOW)
+  assert.ok(answer.result.op === "reply")
+  assert.deepEqual(answer.result.data.message.recipients.map(({ sessionId, teammateId }) => ({ sessionId, teammateId })), targets)
+  assert.equal(answer.result.data.message.creatorSessionId, SESSION)
+  assert.equal(answer.result.data.message.threadId, root)
+  assert.equal(answer.result.data.message.subject, null)
+  assert.equal(answer.result.data.message.inReplyTo, root)
+  assert.equal(answer.result.data.message.priority, "urgent")
+  assert.equal(answer.result.data.message.replyExpected, false)
+  assert.equal(answer.result.data.message.expiresAt, "2026-10-23T12:01:00.000Z")
+  assert.equal(db.read((tx) => tx.get<{ state: string }>(sql`select state from receipts where message_id=${root} and recipient_id=${BOB.teammateId}`))?.state, "unread")
+  const before = snapshot(db)
+  assert.equal(mail.execute(reply, EXPIRED).resultText, answer.resultText)
+  assert.deepEqual(snapshot(db), before)
+})
+
+test("explicit broadcast retains field values and audience after later labels and thread growth", LIMIT, async(t) => {
+  const { db, mail } = await fixture(t)
+  const message = send(db, "broadcast body", [CAROL, BOB])
+  const request: RequestV1 = { ...common(db), op: "broadcast", input: { ...message.input, audience: "explicit", subject: "Subject", priority: "urgent", replyExpected: false } }
+  const first = mail.execute(request, NOW)
+  assert.ok(first.result.op === "broadcast")
+  assert.equal(first.result.data.message.kind, "broadcast")
+  assert.equal(first.result.data.message.subject, "Subject")
+  assert.equal(first.result.data.message.priority, "urgent")
+  assert.equal(first.result.data.message.replyExpected, false)
+  assert.deepEqual(first.result.data.receipts.map((receipt) => receipt.recipientId), [CAROL.teammateId, BOB.teammateId])
+  db.write((tx) => {
+    tx.run(sql`update teammates set name='Bobby',name_key='bobby' where id=${BOB.teammateId}`)
+    return { value: undefined, changed: true }
+  })
+  mail.execute({ ...common(db), op: "reply", input: { actor: BOB, targets: [ALICE, CAROL], body: "later reply",
+    priority: "normal", replyExpected: true, replaceKey: null, ttlSeconds: null, audit: null,
+    inReplyTo: first.result.data.message.messageId, audience: "both" } }, EXPIRED)
+  const before = snapshot(db)
+  assert.equal(mail.execute(request, EXPIRED).resultText, first.resultText)
+  assert.deepEqual(snapshot(db), before)
+})
+
+test("replacement never rewrites read, ACKed, cancelled, or overdue unread receipts", LIMIT, async(t) => {
+  const { db, mail } = await fixture(t)
+  const ids: string[] = []
+  for (const state of ["read", "acked", "cancelled", "expired"] as const) {
+    const request = send(db, state, [BOB, CAROL])
+    request.input.replaceKey = state
+    if (state === "expired") request.input.ttlSeconds = 1
+    const id = sent(mail.execute(request, NOW))
+    ids.push(id)
+    if (state === "read") mail.execute({ ...read(db), input: { ...read(db).input, only: [id] } }, NOW)
+    if (state === "acked") mail.execute({ ...common(db), op: "ack", input: { actor: BOB, messageId: id, note: "first", audit: null } }, NOW)
+    if (state === "cancelled") mail.execute({ ...common(db), op: "cancel", input: { actor: ALICE, selection: { kind: "ids", messageIds: [id] }, audit: null, previousRequestId: null } }, NOW)
+    const facts = db.read((tx) => tx.all(sql`select * from receipts where message_id=${id} order by recipient_id`))
+    const next = send(db, "replacement", [BOB])
+    next.input.replaceKey = state
+    const result = mail.execute(next, EXPIRED)
+    assert.ok(result.result.op === "send")
+    assert.deepEqual(result.result.data.replaced, [])
+    assert.deepEqual(db.read((tx) => tx.all(sql`select * from receipts where message_id=${id} order by recipient_id`)), facts)
+  }
+  assert.equal(ids.length, 4)
+})
+
+for (const op of ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "replace"] as const) {
+  for (const cut of ["result", "commit"] as const) test(`${op} fault before ${cut} rolls back all operation effects`, LIMIT, async(t) => {
+    const { db, mail } = await fixture(t)
+    const rootRequest = send(db, "seed", [BOB, CAROL])
+    rootRequest.input.replaceKey = "key"
+    const root = sent(mail.execute(rootRequest, NOW))
+    let request: RequestV1
+    switch (op) {
+      case "send": case "replace":
+        request = send(db, "new", [BOB, CAROL])
+        if (op === "replace") request.input.replaceKey = "key"
+        break
+      case "reply": request = { ...common(db), op, input: { actor: BOB, targets: [ALICE], body: "reply", priority: "normal",
+        replyExpected: true, replaceKey: null, ttlSeconds: null, audit: null, inReplyTo: root, audience: "sender" } }; break
+      case "broadcast": request = { ...common(db), op, input: { ...send(db, "broadcast", [BOB, CAROL]).input, audience: "explicit" } }; break
+      case "read": request = read(db); break
+      case "ack": request = { ...common(db), op, input: { actor: BOB, messageId: root, note: "ack", audit: null } }; break
+      case "ack-all": request = { ...common(db), op, input: { actor: BOB, note: "all", audit: null, previousRequestId: null } }; break
+      case "cancel": request = { ...common(db), op, input: { actor: ALICE, selection: { kind: "ids", messageIds: [root] }, audit: null, previousRequestId: null } }; break
+    }
+    const before = snapshot(db)
+    let resultInserted = false
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- original is rebound below
+    const prepare = DatabaseSync.prototype.prepare
+    const mock = t.mock.method(DatabaseSync.prototype, "prepare", function(this: DatabaseSync, statement: string) {
+      if (statement.startsWith("insert into \"operation_results\"")) {
+        if (cut === "result") throw new Error("injected before result")
+        resultInserted = true
+      }
+      if (cut === "commit" && resultInserted && statement.trim().toLowerCase() === "commit") throw new Error("injected before commit")
+      return prepare.call(this, statement)
+    })
+    assert.throws(() => mail.execute(request, NOW))
+    mock.mock.restore()
+    assert.equal(resultInserted, cut === "commit")
+    assert.deepEqual(snapshot(db), before)
+    assert.equal(mail.lookup(request.requestId, db.incarnation), null)
+    assert.equal(mail.execute(request, NOW).outcome, "committed")
+  })
+}
