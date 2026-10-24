@@ -29,9 +29,8 @@ export function chunkFrames(header: Record<string, unknown>, body: Buffer): Reco
   return frames
 }
 
-/** Replaces one stored message body with an 8 MiB+1 body so a later peek must stream references. */
-export function seedLargeBody(db: BoardDatabase, id: string): Buffer {
-  const body = Buffer.alloc(8 * 1_048_576 + 1, 0x78)
+/** Replaces one stored message body, by default with 8 MiB+1 bytes, so a later read must stream references. */
+export function seedLargeBody(db: BoardDatabase, id: string, body = Buffer.alloc(8 * 1_048_576 + 1, 0x78)): Buffer {
   const sha256 = createHash("sha256").update(body).digest("hex")
   db.write((tx) => {
     tx.run(sql`update messages set body=${body.toString("utf8")},body_bytes=${body.length},body_sha256=${sha256},source_meta='{}' where id=${id}`)
