@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
+import { copyFile, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -9,8 +9,8 @@ import { fileURLToPath } from "node:url"
 import { sql } from "drizzle-orm"
 import { readMigrationFiles } from "drizzle-orm/migrator"
 
-import { BoardDatabase, SCHEMA_DIGEST, StoreError, StoreErrorCode, openReader, openWriter } from "../src/index.ts"
-import type { BoardTransaction, WriteResult } from "../src/index.ts"
+import { BoardDatabase, ForceRefusedError, ImportStoreError, SCHEMA_DIGEST, StoreError, StoreErrorCode, canonicalJson, createImportedStore, inspectStore, openReader, openWriter, rebuildImportedStore } from "../src/index.ts"
+import type { BoardTransaction, ImportSeed, WriteResult } from "../src/index.ts"
 
 const LIMIT = { timeout: 60_000 }
 const STAMP = "2026-10-23T12:00:00.000Z"
@@ -430,4 +430,215 @@ test("imported receipts keep absent facts and historical references without mess
   } finally {
     db.close()
   }
+})
+
+function importSeed(importedAt: string): ImportSeed {
+  const files = [{ path: "demo/messages/20261001/ttt-20261001-000001-0000000a.json", sha256: "0".repeat(64), kind: "message", outcome: "imported", reason: "message row" }]
+  const manifest = canonicalJson({ files, sessions: [{ name: "demo", mailboxes: ["bob"] }] })
+  const sourceDigest = createHash("sha256").update(manifest).digest("hex")
+  const mapping = {
+    sessions: [{ source: "demo", target: "Demo", reason: "capitalized (DEC-120)", id: SESSION }],
+    teammates: [{ source: "alice", target: "Alice", reason: "capitalized (DEC-120)", session: "demo", sessionId: SESSION, id: ALICE },
+      { source: "bob", target: "Bob", reason: "capitalized (DEC-120)", session: "demo", sessionId: SESSION, id: BOB }],
+  }
+  const report = { importedAt, sourceDigest, mapping, files, missingReceipts: [],
+    counts: { sessions: 1, teammates: 2, threads: 1, messages: 1, recipients: 1, receipts: 1 } }
+  const sourceMeta = canonicalJson({ messageId: ROOT })
+  return {
+    sessions: [{ id: SESSION, name: "Demo", nameKey: "demo", createdAt: importedAt }],
+    teammates: [{ id: ALICE, sessionId: SESSION, name: "Alice", nameKey: "alice", origin: "imported", createdAt: importedAt },
+      { id: BOB, sessionId: SESSION, name: "Bob", nameKey: "bob", origin: "imported", createdAt: importedAt }],
+    threads: [{ id: ROOT, creatorSessionId: null, subject: null, createdAt: STAMP }],
+    messages: [{ id: ROOT, threadId: ROOT, senderId: ALICE, createdAt: STAMP, kind: "message", priority: "normal",
+      replyExpected: false, body: "hi", sourceMeta }],
+    recipients: [{ messageId: ROOT, position: 0, teammateId: BOB }],
+    receipts: [{ messageId: ROOT, recipientId: BOB, state: "unread", mailboxSeq: null, enqueuedAt: STAMP, sourceRecord: "{}" }],
+    sequences: [{ teammateId: BOB, nextSeq: 1 }],
+    ledger: { importedAt, sourceDigest, sourceManifest: manifest, identityMapping: canonicalJson(mapping), report: canonicalJson(report) },
+  }
+}
+
+test("inspectStore reads guard facts without writing and refuses missing or unknown stores", LIMIT, async() => {
+  const dir = await home()
+  const path = join(dir, "ttt.sqlite")
+  assert.throws(() => inspectStore(path), (error: unknown) => error instanceof StoreError && error.code === StoreErrorCode.Unknown)
+  assert.deepEqual(await readdir(dir), [])
+  const db = openWriter(path)
+  try { seed(db) } finally { db.close() }
+  const before = await snapshot(dir)
+  const found = inspectStore(path)
+  assert.deepEqual({ ...found, incarnation: typeof found.incarnation }, { incarnation: "string", writeCount: 1, importedAt: null, sourceDigest: null })
+  assert.deepEqual(await snapshot(dir), before)
+  raw(path, "update store_meta set schema_version = 2")
+  assert.throws(() => inspectStore(path), (error: unknown) => error instanceof StoreError && error.code === StoreErrorCode.Newer)
+})
+
+test("rebuildImportedStore refuses non-import or written stores unchanged, then rebuilds in place", LIMIT, async() => {
+  const dir = await home()
+  const plain = join(dir, "plain.sqlite")
+  const db = openWriter(plain)
+  db.close()
+  const plainBefore = await snapshot(dir)
+  assert.throws(() => { rebuildImportedStore(plain, importSeed(STAMP)) },
+    (error: unknown) => error instanceof ForceRefusedError && /not created by an import/.test(error.message))
+  assert.deepEqual(await snapshot(dir), plainBefore)
+
+  const importDir = await home()
+  const path = join(importDir, "ttt.sqlite")
+  createImportedStore(path, importSeed(STAMP))
+  const first = inspectStore(path)
+  assert.deepEqual({ writeCount: first.writeCount, importedAt: first.importedAt }, { writeCount: 0, importedAt: STAMP })
+  const later = "2026-10-24T00:00:00.000Z"
+  rebuildImportedStore(path, importSeed(later))
+  const rebuilt = inspectStore(path)
+  assert.notEqual(rebuilt.incarnation, first.incarnation)
+  assert.deepEqual({ writeCount: rebuilt.writeCount, importedAt: rebuilt.importedAt }, { writeCount: 0, importedAt: later })
+  const reader = openReader(path)
+  try {
+    assert.deepEqual(reader.read((tx) => tx.all(sql`select store_seq, id from messages`)), [{ store_seq: 1, id: ROOT }])
+  } finally { reader.close() }
+
+  const writer = openWriter(path)
+  try {
+    writer.write((tx) => {
+      tx.run(sql`update receipts set state = 'read', read_at = ${later}`)
+      return { value: undefined, changed: true }
+    })
+  } finally { writer.close() }
+  const written = await snapshot(importDir)
+  assert.throws(() => { rebuildImportedStore(path, importSeed(later)) },
+    (error: unknown) => error instanceof ForceRefusedError && /1 write after the import/.test(error.message))
+  assert.deepEqual(await snapshot(importDir), written)
+})
+
+test("force guards refuse symlinked, malformed-ledger and non-import stores without change", LIMIT, async() => {
+  const dir = await home()
+  const path = join(dir, "ttt.sqlite")
+  createImportedStore(path, importSeed(STAMP))
+  const link = join(dir, "link.sqlite")
+  await symlink(path, link)
+  assert.throws(() => inspectStore(link), (error: unknown) => error instanceof StoreError && error.code === StoreErrorCode.Unknown)
+  assert.throws(() => { rebuildImportedStore(link, importSeed(STAMP)) }, ForceRefusedError)
+  const valid = importSeed(STAMP).ledger
+  const setLedger = (mapping: string, report: string): void => {
+    const client = new DatabaseSync(path)
+    try { client.prepare("update import_ledger set identity_mapping = ?, report = ?").run(mapping, report) } finally { client.close() }
+  }
+  // Noncanonical JSON, then canonical JSON with the wrong structure: each is corrupt provenance that force
+  // must not delete. Every case starts from the valid ledger, so no earlier corruption can explain a refusal.
+  const mismatched = canonicalJson({ ...JSON.parse(valid.report) as object, files: [] })
+  for (const [mapping, report] of [[valid.identityMapping, "{ \"spaced\": 1 }"], ["null", valid.report], [valid.identityMapping, "[]"], [valid.identityMapping, mismatched]] as const) {
+    setLedger(valid.identityMapping, valid.report)
+    assert.equal(inspectStore(path).importedAt, STAMP)
+    setLedger(mapping, report)
+    const corrupt = await snapshot(dir)
+    assert.throws(() => inspectStore(path), (error: unknown) => error instanceof StoreError && /ledger is malformed/.test(error.message))
+    assert.throws(() => { rebuildImportedStore(path, importSeed(STAMP)) }, ForceRefusedError)
+    assert.deepEqual(await snapshot(dir), corrupt)
+  }
+  raw(path, "drop index messages_expiry")
+  assert.throws(() => inspectStore(path), (error: unknown) => error instanceof StoreError && /schema objects differ/.test(error.message))
+})
+
+test("force repeats an interrupted fresh import and recovers committed crash images through SQLite", LIMIT, async(t) => {
+  const dir = await home()
+  const empty = join(dir, "empty.sqlite")
+  await writeFile(empty, "")
+  assert.throws(() => inspectStore(empty), StoreError)
+  rebuildImportedStore(empty, importSeed(STAMP))
+  assert.deepEqual({ ...inspectStore(empty), incarnation: "" }, { incarnation: "", writeCount: 0, importedAt: STAMP, sourceDigest: importSeed(STAMP).ledger.sourceDigest })
+  openReader(empty).close()
+
+  // A copy taken while committed pages live only in the WAL is a copied crash image, not an observed SIGKILL.
+  const crashImage = async(source: string, name: string): Promise<string> => {
+    const target = join(dir, name)
+    await copyFile(source, target)
+    await copyFile(`${source}-wal`, `${target}-wal`)
+    return target
+  }
+  const imported = join(dir, "imported.sqlite")
+  createImportedStore(imported, importSeed(STAMP))
+
+  // A rolled-back initialization can leave a nonzero, schema-free SQLite file in DELETE mode.
+  const header = join(dir, "header.sqlite")
+  raw(header, "pragma user_version = 1")
+  raw(header, "pragma user_version = 0")
+  assert.ok((await stat(header)).size > 0)
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- re-bound with `call` below
+  const original = DatabaseSync.prototype.prepare
+  let firstDdl: unknown
+  const observe = t.mock.method(DatabaseSync.prototype, "prepare", function(this: DatabaseSync, source: string) {
+    if (firstDdl === undefined && source.startsWith("CREATE TABLE")) firstDdl = original.call(this, "pragma journal_mode").get()?.["journal_mode"]
+    return original.call(this, source)
+  })
+  rebuildImportedStore(header, importSeed(STAMP))
+  observe.mock.restore()
+  assert.equal(firstDdl, "wal")
+  assert.equal(inspectStore(header).importedAt, STAMP)
+  const held = new DatabaseSync(imported)
+  held.exec("pragma wal_autocheckpoint = 0; update import_ledger set imported_at = imported_at")
+  const afterImport = await crashImage(imported, "after-import.sqlite")
+  held.close()
+  assert.throws(() => inspectStore(afterImport), (error: unknown) => error instanceof StoreError && /sidecars/.test(error.message))
+  rebuildImportedStore(afterImport, importSeed("2026-10-24T00:00:00.000Z"))
+  assert.equal(inspectStore(afterImport).importedAt, "2026-10-24T00:00:00.000Z")
+
+  const written = join(dir, "written.sqlite")
+  createImportedStore(written, importSeed(STAMP))
+  const db = openWriter(written)
+  const pinned = new DatabaseSync(written)
+  pinned.exec("pragma wal_autocheckpoint = 0")
+  db.write((tx) => {
+    tx.run(sql`update receipts set state = 'read', read_at = ${STAMP}`)
+    return { value: undefined, changed: true }
+  })
+  const afterWrite = await crashImage(written, "after-write.sqlite")
+  pinned.close()
+  db.close()
+  assert.throws(() => { rebuildImportedStore(afterWrite, importSeed(STAMP)) },
+    (error: unknown) => error instanceof ForceRefusedError && /1 write after the import/.test(error.message))
+  // Normal SQLite recovery kept the committed write; the refusal removed nothing.
+  const recovered = openReader(afterWrite)
+  try {
+    assert.deepEqual(recovered.read((tx) => tx.all(sql`select state, read_at from receipts`)), [{ state: "read", read_at: STAMP }])
+    assert.equal(recovered.read((tx) => tx.get<{ n: number }>(sql`select write_count as n from store_meta`))?.n, 1)
+  } finally { recovered.close() }
+})
+
+test("rebuild failure after deletes rolls back; a close failure after commit reports committed", LIMIT, async(t) => {
+  const dir = await home()
+  const path = join(dir, "ttt.sqlite")
+  createImportedStore(path, importSeed(STAMP))
+  const before = inspectStore(path)
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- re-bound with `call` below
+  const insert = DatabaseSync.prototype.prepare
+  const failing = t.mock.method(DatabaseSync.prototype, "prepare", function(this: DatabaseSync, source: string) {
+    if (source.startsWith("insert into \"import_ledger\"")) throw new Error("injected ledger insert failure")
+    return insert.call(this, source)
+  })
+  assert.throws(() => { rebuildImportedStore(path, importSeed("2026-10-24T00:00:00.000Z")) },
+    (error: unknown) => error instanceof ImportStoreError && !error.committed)
+  failing.mock.restore()
+  assert.deepEqual(inspectStore(path), before)
+  const reader = openReader(path)
+  try { assert.equal(reader.read((tx) => tx.get<{ n: number }>(sql`select count(*) as n from messages`))?.n, 1) } finally { reader.close() }
+
+  // Fail only the close of the connection that inserted the ledger, so probe/inspection closes do not matter.
+  const writers = new Set<DatabaseSync>()
+  const marking = t.mock.method(DatabaseSync.prototype, "prepare", function(this: DatabaseSync, source: string) {
+    if (source.startsWith("insert into \"import_ledger\"")) writers.add(this)
+    return insert.call(this, source)
+  })
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- re-bound with `call` below
+  const close = DatabaseSync.prototype.close
+  const closing = t.mock.method(DatabaseSync.prototype, "close", function(this: DatabaseSync) {
+    close.call(this)
+    if (writers.has(this)) throw new Error("injected close failure")
+  })
+  assert.throws(() => { rebuildImportedStore(path, importSeed("2026-10-25T00:00:00.000Z")) },
+    (error: unknown) => error instanceof ImportStoreError && error.committed)
+  closing.mock.restore()
+  marking.mock.restore()
+  assert.equal(writers.size, 1)
+  assert.equal(inspectStore(path).importedAt, "2026-10-25T00:00:00.000Z")
 })

@@ -1,5 +1,6 @@
-import { createHash } from "node:crypto"
-import { readFile } from "node:fs/promises"
+import { createHash, randomUUID } from "node:crypto"
+import { lstatSync } from "node:fs"
+import { link, open, readFile, unlink } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -203,3 +204,169 @@ function bool(value: unknown, file: string, path: string, fallback: boolean): bo
   if (typeof value !== "boolean") throw new CliError(`${file}: ${path} must be true or false`, 2)
   return value
 }
+
+/** Old settings filenames, highest priority first. Migration input only, never read at runtime. */
+const LEGACY_SETTINGS_FILES = ["settings.jsonc", "settings.json"] as const
+/** Values the new schema still supports, in reporting order. Retired `boardRoot`/lock keys stay out. */
+const LEGACY_KEYS = ["notifySeconds", "notifyOverrides", "readMax", "wait.seconds", "wait.maxSeconds", "wait.maxIdle",
+  "capture.lines", "capture.maxLines", "tmux.inputSettleMs", "tmux.postPasteMs", "tmux.enterPresses",
+  "tmux.postSendMs", "tmux.badges", "harnesses"] as const
+
+export type LegacyConfigCopy = {
+  /** Published `config.jsonc` path, or null when nothing was written. */
+  published: string | null
+  copied: string[]
+  skipped: { key: string; reason: string }[]
+  /** Set when the config is published but its staging file could not be removed. */
+  stagingCleanupFailure: string | null
+}
+
+/**
+ * Copies supported old setting values into an absent `config.jsonc`. Values, not old comments: the old file
+ * and any backup keep the original bytes. Publication uses an exclusive link, so an existing
+ * `config.jsonc`/`config.json` is never replaced and no JSONC file shadows a JSON one.
+ */
+export async function copyLegacySettings(home: string): Promise<LegacyConfigCopy> {
+  for (const name of CONFIG_FILES) {
+    if (lstatSync(join(home, name), { throwIfNoEntry: false }) !== undefined) {
+      return { published: null, copied: [], skipped: [{ key: "*", reason: `${name} already exists; config left untouched` }], stagingCleanupFailure: null }
+    }
+  }
+  const legacy = await readLegacySettings(home)
+  if (legacy === null) return { published: null, copied: [], skipped: [], stagingCleanupFailure: null }
+  const { file, text } = legacy
+  let raw: unknown
+  try {
+    const errors: ParseError[] = []
+    raw = parse(text, errors, { allowTrailingComma: true })
+    if (errors[0]) throw new CliError(`${file}: ${printParseErrorCode(errors[0].error)} at offset ${errors[0].offset}`, 2)
+  } catch(error) {
+    return { published: null, copied: [], skipped: [{ key: "*", reason: `unreadable old settings: ${message(error)}` }], stagingCleanupFailure: null }
+  }
+  const present = LEGACY_KEYS.filter((key) => readPath(raw, key.split(".")) !== undefined)
+  const values: Record<string, unknown> = {}
+  for (const key of present) values[key] = readPath(raw, key.split("."))
+  const skipped: { key: string; reason: string }[] = []
+  for (const key of unsupportedKeys(raw)) skipped.push({ key, reason: `${file}: unsupported old setting; not copied` })
+  const validate = (keys: string[], defaults = defaultSettings(home)): void => {
+    applySettings(defaults, `${file} (legacy copy)`, json(nested(keys, (key) => values[key])))
+  }
+  // Scalar validation uses neutral tmux pacing, so bounds are judged per value and not by an aggregate.
+  const neutral = defaultSettings(home)
+  neutral.tmux = { ...neutral.tmux, inputSettleMs: 0, postPasteMs: 0, enterPresses: 1, postSendMs: 0 }
+  const scalars = present.filter((key) => {
+    try { validate([key], neutral); return true } catch(error) {
+      skipped.push({ key, reason: `${message(error)}; not copied` })
+      return false
+    }
+  })
+  let copied: string[] = scalars
+  try {
+    validate(copied)
+  } catch(error) {
+    // Only the coupled tmux pacing group can conflict while every scalar is valid; report it and keep the rest.
+    const pacing = copied.filter((key) => key.startsWith("tmux.") && !["tmux.badges", "tmux.enabled"].includes(key))
+    const remaining = copied.filter((key) => !pacing.includes(key))
+    if (pacing.length === 0 || !safeValidate(validate, remaining)) {
+      return { published: null, copied: [], skipped: [...skipped, { key: "*", reason: `${message(error)}; config not published` }], stagingCleanupFailure: null }
+    }
+    skipped.push({ key: "tmux", reason: `${message(error)}; coupled pacing group not copied` })
+    copied = remaining
+  }
+  if (copied.length === 0) return { published: null, copied: [], skipped, stagingCleanupFailure: null }
+  const result = await publishConfig(home, nested(copied, (key) => values[key]))
+  return result.published === null
+    ? { published: null, copied: [], skipped: [...skipped, { key: "*", reason: "config.json or config.jsonc appeared during publication; config left untouched" }], stagingCleanupFailure: result.stagingCleanupFailure }
+    : { published: result.published, copied, skipped, stagingCleanupFailure: result.stagingCleanupFailure }
+}
+
+async function readLegacySettings(home: string): Promise<{ file: string; text: string } | null> {
+  for (const name of LEGACY_SETTINGS_FILES) {
+    const file = join(home, name)
+    try { return { file, text: await readFile(file, "utf8") } } catch(error) { if (!isErrno(error, "ENOENT")) throw error }
+  }
+  return null
+}
+
+function readPath(raw: unknown, path: string[]): unknown {
+  let value = raw
+  for (const step of path) {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined
+    value = (value as Record<string, unknown>)[step]
+  }
+  return value
+}
+
+/** Rebuilds only the given dotted paths, so a copied file holds supported values and nothing else. */
+function nested(keys: string[], value: (key: string) => unknown): Record<string, unknown> {
+  const root: Record<string, unknown> = {}
+  for (const key of keys) {
+    const path = key.split(".")
+    let node = root
+    for (const step of path.slice(0, -1)) {
+      if (typeof node[step] !== "object" || node[step] === null) node[step] = {}
+      node = node[step] as Record<string, unknown>
+    }
+    node[path[path.length - 1] as string] = value(key)
+  }
+  return root
+}
+
+const NESTED_SECTIONS = { wait: ["seconds", "maxSeconds", "maxIdle"], capture: ["lines", "maxLines"],
+  tmux: ["inputSettleMs", "postPasteMs", "enterPresses", "postSendMs", "badges"] } as const
+
+function safeValidate(validate: (keys: string[]) => void, keys: string[]): boolean {
+  try { validate(keys); return true } catch { return false }
+}
+
+function unsupportedKeys(raw: unknown): string[] {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return []
+  const skipped: string[] = []
+  for (const [key, value] of Object.entries(raw)) {
+    if (!LEGACY_KEYS.some((path) => path === key || path.startsWith(`${key}.`))) { skipped.push(key); continue }
+    if (!(key in NESTED_SECTIONS)) continue
+    if (typeof value !== "object" || value === null) continue
+    const known: readonly string[] = NESTED_SECTIONS[key as keyof typeof NESTED_SECTIONS]
+    const inner = value as Record<string, unknown>
+    for (const name of Object.keys(inner)) if (!known.includes(name)) skipped.push(`${key}.${name}`)
+  }
+  return skipped
+}
+
+/** Atomic no-overwrite publication: write and flush a stage file, then link it under the final name. */
+async function publishConfig(home: string, values: Record<string, unknown>): Promise<{ published: string | null; stagingCleanupFailure: string | null }> {
+  const target = join(home, "config.jsonc")
+  const stage = join(home, `.config.jsonc.${process.pid}.${randomUUID()}.stage`)
+  const handle = await open(stage, "wx", 0o600)
+  try { await handle.writeFile(`${json(values)}\n`); await handle.sync() } finally { await handle.close() }
+  // Rechecked immediately before the exclusive link; this narrows, but does not close, an external-editor race.
+  for (const name of CONFIG_FILES) {
+    if (lstatSync(join(home, name), { throwIfNoEntry: false }) !== undefined) {
+      await unlink(stage)
+      return { published: null, stagingCleanupFailure: null }
+    }
+  }
+  let linked = false
+  try {
+    try { await link(stage, target) } catch(error) {
+      if (isErrno(error, "EEXIST")) return { published: null, stagingCleanupFailure: null }
+      throw error
+    }
+    linked = true
+    await flushDirectory(home)
+  } catch(error) {
+    if (linked) throw new Error(`config published at ${target} but its directory flush failed: ${message(error)}`, { cause: error })
+    throw error
+  }
+  let stagingCleanupFailure: string | null = null
+  try { await unlink(stage) } catch(error) { stagingCleanupFailure = message(error) }
+  return { published: target, stagingCleanupFailure }
+}
+
+async function flushDirectory(path: string): Promise<void> {
+  const handle = await open(path, "r")
+  try { await handle.sync() } finally { await handle.close() }
+}
+
+function json(value: unknown): string { return JSON.stringify(value, null, 2) }
+function message(error: unknown): string { return error instanceof Error ? error.message : String(error) }

@@ -1,13 +1,19 @@
 import assert from "node:assert/strict"
+import fsSync from "node:fs"
 import { createHash } from "node:crypto"
 import { mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import { syncBuiltinESMExports } from "node:module"
 import { after, test } from "node:test"
+import { crc32, inflateRawSync } from "node:zlib"
 
 import { Board, ImportStoreError, MessageKind, MessagePriority, ReceiptState, openReader, openWriter } from "@ttt/board"
 import type { SendOptions } from "@ttt/board"
+
+import { cleanupLegacy, assertArchiveEncoding, assertBackupEntryName, BACKUP_BYTES_LIMIT, BACKUP_ENTRY_LIMIT } from "../src/legacy/cleanup.ts"
+import { legacySourceDigest } from "../src/legacy/digest.ts"
 
 import { planImport } from "../src/legacy/plan.ts"
 import { SourceOutcome, scanBoards } from "../src/legacy/scan.ts"
@@ -437,4 +443,301 @@ test("post-commit close failure reports committed import and retains every impor
       assert.equal(tx.get<{ next_seq: number }>("select next_seq from mailbox_sequences where next_seq > 1")?.next_seq, 8)
     })
   } finally { db.close() }
+})
+
+test("force rebuild refuses newer Board writes, sidecars and unknown schemas, then rebuilds in place", async() => {
+  const boards = await home()
+  await legacy(boards, "work", message(), [receipt()])
+  const path = join(dirname(boards), "ttt.sqlite")
+  importBoards({ boardsRoot: boards, databasePath: path, now: IMPORT_TIME })
+  const writer = openWriter(path)
+  try {
+    writer.write((tx) => {
+      tx.run("update receipts set state = 'acked', acked_at = '2026-12-01T00:00:00.000Z'")
+      return { value: undefined, changed: true }
+    })
+  } finally { writer.close() }
+  const before = await readFile(path)
+  assert.throws(() => importBoards({ boardsRoot: boards, databasePath: path, now: "2026-12-02T00:00:00.000Z", force: true }),
+    /force refused: 1 write after the import/)
+  assert.deepEqual(await readFile(path), before)
+  const reader = openReader(path)
+  try { assert.equal(reader.read((tx) => tx.get<{ state: string }>("select state from receipts"))?.state, "acked") } finally { reader.close() }
+
+  const clean = await home()
+  await legacy(clean, "work", message(), [receipt()])
+  const cleanPath = join(dirname(clean), "ttt.sqlite")
+  const imported = importBoards({ boardsRoot: clean, databasePath: cleanPath, now: IMPORT_TIME })
+  const rows = openReader(cleanPath)
+  let before2: { incarnation: string | undefined; messages: number | undefined }
+  try {
+    before2 = rows.read((tx) => ({ incarnation: tx.get<{ incarnation: string }>("select incarnation from store_meta")?.incarnation,
+      messages: tx.get<{ n: number }>("select count(*) as n from messages")?.n }))
+  } finally { rows.close() }
+  const rebuilt = importBoards({ boardsRoot: clean, databasePath: cleanPath, now: "2026-10-25T00:00:00.000Z", force: true })
+  assert.equal(rebuilt.sourceDigest, imported.sourceDigest)
+  const after = openReader(cleanPath)
+  try {
+    assert.notEqual(after.read((tx) => tx.get<{ incarnation: string }>("select incarnation from store_meta")?.incarnation), before2.incarnation)
+    assert.equal(after.read((tx) => tx.get<{ n: number }>("select count(*) as n from messages")?.n), before2.messages)
+    assert.equal(after.read((tx) => tx.get<{ imported_at: string }>("select imported_at from import_ledger")?.imported_at), "2026-10-25T00:00:00.000Z")
+    assert.equal(after.read((tx) => tx.get<{ write_count: number }>("select write_count from store_meta")?.write_count), 0)
+  } finally { after.close() }
+
+  // A repeat after an interrupted run must not be blocked by ordinary SQLite residues; recovery decides.
+  const residue = await home()
+  await legacy(residue, "work", message(), [receipt()])
+  const residuePath = join(dirname(residue), "ttt.sqlite")
+  importBoards({ boardsRoot: residue, databasePath: residuePath, now: IMPORT_TIME })
+  await writeFile(`${residuePath}-wal`, "")
+  const recovered = importBoards({ boardsRoot: residue, databasePath: residuePath, now: "2026-10-26T00:00:00.000Z", force: true })
+  assert.equal(recovered.counts.messages, 1)
+
+  const unknown = new DatabaseSync(cleanPath)
+  unknown.exec("update store_meta set schema_version = 99")
+  unknown.close()
+  assert.throws(() => importBoards({ boardsRoot: clean, databasePath: cleanPath, now: IMPORT_TIME, force: true }),
+    /force refused/)
+})
+
+test("cleanup keeps sources without explicit consent, zips before removal and never deletes on failure", async() => {
+  const root = await mkdtemp(join(scratch, "cleanup-"))
+  const boards = join(root, "boards")
+  const work = board(boards, "work")
+  const sent = await work.send("A", ["B"], "keep me", NORMAL)
+  const day = sent.message.messageId.slice(4, 12)
+  const messagePath = `boards/work/messages/${day}/${sent.message.messageId}.json`
+  await mkdir(join(boards, "work", "messages", day, "empty"), { recursive: true })
+  await writeFile(join(root, "settings.jsonc"), "{ \"readMax\": 4 }")
+  await writeFile(join(root, "settings.json"), "{ \"readMax\": 5 }")
+  let expected = legacySourceDigest(boards).digest
+  let before = await digests(root)
+
+  for (const consent of ["none", "no"] as const) {
+    const outcome = cleanupLegacy(root, { now: IMPORT_TIME, backup: true, cleanup: true, consent, expectedSourceDigest: expected })
+    assert.deepEqual(outcome.removed, [])
+    assert.ok(outcome.backup !== null, "explicit backup still archives when cleanup is declined")
+    assert.equal(outcome.retained, true)
+    assert.match(outcome.guidance, consent === "none" ? /--cleanup/ : /kept/)
+    await rm(outcome.backup.path)
+    assert.deepEqual(await digests(root), before)
+  }
+
+  // Backup without cleanup archives and keeps every source.
+  const backupOnly = cleanupLegacy(root, { now: IMPORT_TIME, backup: true, cleanup: false, consent: "none", expectedSourceDigest: expected })
+  assert.ok(backupOnly.backup !== null)
+  assert.deepEqual(backupOnly.removed, [])
+  await rm(backupOnly.backup.path)
+  assert.deepEqual(await digests(root), before)
+
+  // Sources that changed after the import must refuse instead of deleting unimported data.
+  await work.send("A", ["B"], "late arrival", NORMAL)
+  assert.throws(() => cleanupLegacy(root, { now: IMPORT_TIME, backup: true, cleanup: true, consent: "yes", expectedSourceDigest: expected }),
+    /cleanup refused: sources changed after the import/)
+  expected = legacySourceDigest(boards).digest
+  before = await digests(root)
+
+  const collision = join(root, `ttt-backup-${IMPORT_TIME.replace(/[-:.TZ]/g, "")}.zip`)
+  await writeFile(collision, "unrelated file")
+  const withCollision = await digests(root)
+  assert.throws(() => cleanupLegacy(root, { now: IMPORT_TIME, backup: true, cleanup: true, consent: "yes", expectedSourceDigest: expected }),
+    /backup refused: destination exists/)
+  assert.deepEqual(await digests(root), withCollision)
+  await rm(collision)
+
+  // A link anywhere in the scanned tree is refused before any archive or deletion.
+  await symlink(join(boards, "work", "messages", day, `${sent.message.messageId}.json`), join(boards, "work", "messages", day, "link.json"))
+  assert.throws(() => cleanupLegacy(root, { now: IMPORT_TIME, backup: true, cleanup: true, consent: "yes", expectedSourceDigest: legacySourceDigest(boards).digest }),
+    /cleanup refused: source scan reports blocking entries/)
+  await rm(join(boards, "work", "messages", day, "link.json"))
+  assert.deepEqual(await digests(root), before)
+
+  const zipped = cleanupLegacy(root, { now: IMPORT_TIME, backup: true, cleanup: true, consent: "yes", expectedSourceDigest: expected })
+  assert.ok(zipped.backup !== null)
+  assert.deepEqual(zipped.removed, ["boards", "settings.jsonc", "settings.json"])
+  assert.equal(zipped.retained, false)
+  const archive = unzip(await readFile(zipped.backup.path))
+  for (const [path, digest] of before) {
+    if (path.endsWith("/")) continue
+    const stored = archive.get(path)
+    assert.ok(stored !== undefined, `archived ${path}`)
+    assert.equal(createHash("sha256").update(stored).digest("hex"), digest, `archived bytes ${path}`)
+  }
+  assert.ok(archive.has(messagePath), "message file archived")
+  assert.ok(archive.has("boards/work/messages/" + day + "/empty/"), "empty directory archived")
+  for (const gone of ["boards", "settings.jsonc", "settings.json"]) {
+    await assert.rejects(readFile(join(root, gone), "utf8"))
+  }
+
+  const plain = await mkdtemp(join(scratch, "cleanup-"))
+  await mkdir(join(plain, "boards"))
+  await writeFile(join(plain, "settings.json"), "{}")
+  const removed = cleanupLegacy(plain, { now: IMPORT_TIME, backup: false, cleanup: true, consent: "yes", expectedSourceDigest: legacySourceDigest(join(plain, "boards")).digest })
+  assert.equal(removed.backup, null)
+  assert.deepEqual(removed.removed, ["boards", "settings.json"])
+  assert.deepEqual(await readdir(plain), [])
+
+  const noBackup = await mkdtemp(join(scratch, "cleanup-"))
+  await mkdir(join(noBackup, "boards"))
+  await assert.rejects(async() => cleanupLegacy(noBackup, { now: "2026-10-24T00:00:00Z", backup: false, cleanup: true, consent: "yes", expectedSourceDigest: "x" }),
+    /canonical UTC timestamp/)
+  await readdir(join(noBackup, "boards"))
+})
+
+test("no-backup cleanup skips archive limits but still refuses links, and archive bytes are verified exactly", async() => {
+  const deep = await mkdtemp(join(scratch, "no-zip-"))
+  const boards = join(deep, "boards")
+  let nested = join(boards, "work", "messages", "20261001")
+  await mkdir(nested, { recursive: true })
+  const segment = "d".repeat(200)
+  for (let depth = 0; depth < 6; depth += 1) {
+    nested = join(nested, segment)
+    await mkdir(nested)
+  }
+  await writeFile(join(deep, "settings.json"), "{}")
+  const expected = legacySourceDigest(boards).digest
+  // ZIP refuses the over-long path, while removal without an archive accepts the same valid tree.
+  await assert.rejects(async() => {
+    const probe = cleanupLegacy(deep, { now: IMPORT_TIME, backup: true, cleanup: false, consent: "none", expectedSourceDigest: expected })
+    await rm(probe.backup?.path ?? join(deep, "missing"), { force: true })
+  }, /entry name exceeds 1024 bytes/)
+  const removed = cleanupLegacy(deep, { now: IMPORT_TIME, backup: false, cleanup: true, consent: "yes", expectedSourceDigest: expected })
+  assert.deepEqual(removed.removed, ["boards", "settings.json"])
+  assert.equal(removed.backup, null)
+
+  const linked = await mkdtemp(join(scratch, "no-zip-"))
+  await mkdir(join(linked, "boards", "work"), { recursive: true })
+  await writeFile(join(linked, "settings.json"), "{}")
+  await symlink(join(linked, "boards", "work"), join(linked, "boards", "work-link"))
+  const linkDigest = legacySourceDigest(join(linked, "boards")).digest
+  await assert.rejects(async() => cleanupLegacy(linked, { now: IMPORT_TIME, backup: false, cleanup: true, consent: "yes", expectedSourceDigest: linkDigest }),
+    /source scan reports blocking entries|symbolic link/)
+
+  const verified = await mkdtemp(join(scratch, "zip-verify-"))
+  const verifiedBoards = join(verified, "boards")
+  await board(verifiedBoards, "work").send("A", ["B"], "archived mail", NORMAL)
+  await writeFile(join(verified, "settings.json"), "{}")
+  const digest = legacySourceDigest(verifiedBoards).digest
+  const archive = cleanupLegacy(verified, { now: IMPORT_TIME, backup: true, cleanup: false, consent: "none", expectedSourceDigest: digest })
+  assert.ok(archive.backup !== null)
+  const encoded = await readFile(archive.backup.path)
+  const central = encoded.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]))
+  assert.ok(central > 0)
+  const corrupted = Buffer.from(encoded)
+  corrupted.writeUInt16LE(0, central + 10)
+  assert.throws(() => { assertArchiveEncoding(encoded, corrupted) }, /published archive differs/)
+  assert.throws(() => { assertArchiveEncoding(encoded, Buffer.concat([encoded, Buffer.from("x")])) }, /published archive differs/)
+  // A same-length corruption inside the central directory is caught by the encoding comparison too.
+  const sameLength = Buffer.from(encoded)
+  sameLength.writeUInt16LE(0, central + 10)
+  assert.throws(() => { assertArchiveEncoding(sameLength, sameLength) }, /central directory method is not deflate/)
+})
+
+test("backup limits stop at the product boundary and never truncate a source", async() => {
+  const legacyMessage = (root: string, index: number, body = "x"): { path: string; text: string; day: string } => {
+    const id = `ttt-20261001-000000-${index.toString(16).padStart(8, "0")}`
+    const day = join(root, "boards", "work", "messages", "20261001")
+    return { path: join(day, `${id}.json`), day,
+      text: JSON.stringify(message({ messageId: id, threadId: id, timestamp: "2026-10-01T12:00:00.000Z", body })) }
+  }
+  const attempt = async(variant: "entry-limit" | "entry-over" | "bytes-limit" | "bytes-over") => {
+    const root = await mkdtemp(join(scratch, "limit-"))
+    const boards = join(root, "boards")
+    await mkdir(join(boards, "work", "messages", "20261001"), { recursive: true })
+    if (variant === "entry-limit" || variant === "entry-over") {
+      // Entries: boards, work, messages, day and N message files. Exactly 8192 passes, one more refuses.
+      const count = variant === "entry-limit" ? BACKUP_ENTRY_LIMIT - 4 : BACKUP_ENTRY_LIMIT - 3
+      for (let index = 0; index < count; index += 1) {
+        const file = legacyMessage(root, index)
+        await writeFile(file.path, file.text)
+      }
+    } else {
+      const probe = legacyMessage(root, 0)
+      const base = Buffer.byteLength(probe.text)
+      const target = variant === "bytes-limit" ? BACKUP_BYTES_LIMIT : BACKUP_BYTES_LIMIT + 1
+      const file = legacyMessage(root, 0, "x".repeat(target - base + 1))
+      await writeFile(file.path, file.text)
+      assert.equal((await readFile(file.path)).length, target)
+    }
+    return cleanupLegacy(root, { now: IMPORT_TIME, backup: true, cleanup: false, consent: "none", expectedSourceDigest: legacySourceDigest(boards).digest })
+  }
+  const limit = await attempt("entry-limit")
+  assert.equal(limit.backup?.entries, BACKUP_ENTRY_LIMIT)
+  assert.equal([...unzip(await readFile(limit.backup.path)).keys()].length, BACKUP_ENTRY_LIMIT)
+  await assert.rejects(attempt("entry-over"), /more than 8192 entries/)
+  await assert.rejects(attempt("bytes-over"), /sources exceed the 67108864 byte limit/)
+  const bytes = await attempt("bytes-limit")
+  assert.ok(bytes.backup !== null)
+
+  // Entry-name guard boundaries are byte-based and independent of the filesystem's own limits.
+  const name = (bytes: number) => "d/".repeat(Math.floor((bytes - 2) / 2)) + "f".repeat(bytes - 2 * Math.floor((bytes - 2) / 2))
+  assert.doesNotThrow(() => { assertBackupEntryName(name(1024)) })
+  assert.throws(() => { assertBackupEntryName(name(1025)) }, /entry name exceeds 1024 bytes/)
+  for (const unsafe of ["../escape", "a/../b", "a\\b", "a\u0000b", "./x"]) {
+    assert.throws(() => { assertBackupEntryName(unsafe) }, /unsafe entry name/)
+  }
+})
+
+/** Independent ZIP32 reader: walks the central directory, inflates and re-checks each CRC. */
+function unzip(bytes: Buffer): Map<string, Buffer> {
+  let end = -1
+  for (let offset = bytes.length - 22; offset >= 0; offset -= 1) {
+    if (bytes.readUInt32LE(offset) === 0x06054b50) { end = offset; break }
+  }
+  assert.ok(end >= 0, "zip end record")
+  const count = bytes.readUInt16LE(end + 10)
+  let offset = bytes.readUInt32LE(end + 16)
+  const files = new Map<string, Buffer>()
+  for (let index = 0; index < count; index += 1) {
+    assert.equal(bytes.readUInt32LE(offset), 0x02014b50, "central directory signature")
+    const crc = bytes.readUInt32LE(offset + 16)
+    const packed = bytes.readUInt32LE(offset + 20)
+    const size = bytes.readUInt32LE(offset + 24)
+    const nameLength = bytes.readUInt16LE(offset + 28)
+    const extra = bytes.readUInt16LE(offset + 30)
+    const comment = bytes.readUInt16LE(offset + 32)
+    const local = bytes.readUInt32LE(offset + 42)
+    const name = bytes.toString("utf8", offset + 46, offset + 46 + nameLength)
+    assert.equal(bytes.readUInt32LE(local), 0x04034b50, "local header signature")
+    const start = local + 30 + bytes.readUInt16LE(local + 26) + bytes.readUInt16LE(local + 28)
+    const body = inflateRawSync(bytes.subarray(start, start + packed))
+    assert.equal(body.length, size, `entry size: ${name}`)
+    assert.equal(crc32(body), crc, `entry crc: ${name}`)
+    files.set(name, body)
+    offset += 46 + nameLength + extra + comment
+  }
+  return files
+}
+
+test("a corrupted published archive is refused at publication and keeps every source", async(t) => {
+  const root = await mkdtemp(join(scratch, "zip-fault-"))
+  const boards = join(root, "boards")
+  await mkdir(boards)
+  const work = board(boards, "work")
+  await work.send("A", ["B"], "archived mail", NORMAL)
+  await writeFile(join(root, "settings.json"), "{}")
+  const expected = legacySourceDigest(boards).digest
+  const real = fsSync.writeFileSync
+  t.mock.method(fsSync, "writeFileSync", (path: Parameters<typeof real>[0], data: Parameters<typeof real>[1], options?: Parameters<typeof real>[2]) => {
+    let bytes = data
+    if (String(path).endsWith(".zip")) {
+      const buffer = Buffer.from(data as Uint8Array)
+      const central = buffer.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]))
+      assert.ok(central > 0)
+      buffer.writeUInt16LE(0, central + 10)
+      bytes = buffer
+    }
+    real(path, bytes, options)
+  })
+  syncBuiltinESMExports()
+  try {
+    assert.throws(() => cleanupLegacy(root, { now: IMPORT_TIME, backup: true, cleanup: true, consent: "yes", expectedSourceDigest: expected }),
+      /central directory method is not deflate|published archive differs/)
+  } finally {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  }
+  assert.equal(legacySourceDigest(boards).digest, expected)
+  await readFile(join(root, "settings.json"), "utf8")
+  assert.equal((await readdir(root)).some((name) => name.endsWith(".zip")), true, "archive is published, sources remain")
 })

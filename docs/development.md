@@ -41,9 +41,19 @@ Ownership rules:
   holding home ownership. It scans without changing source files, validates historical facts, maps distinct
   capitalized/suffixed names and reports missing receipts. Board's `createImportedStore` creates generated
   schema, imported rows, provenance ledger and initial metadata in one immediate transaction. Existing
-  destinations and sidecars refuse. The import starts with a new incarnation and zero newer writes.
+  destinations and sidecars refuse for fresh creation. The import starts with a new incarnation and zero newer writes.
   A post-commit close failure reports `ImportStoreError.committed = true` and retains the database.
-  The library does not replace the existing `ttt migrate` command yet; CLI, force/config/cleanup and
+  With `force: true`, Board's `rebuildImportedStore` validates the existing schema, integrity and import
+  ledger, refuses a nonzero transactional write counter, and rebuilds the same database in one immediate
+  transaction. Recognized interrupted stores recover through SQLite, not staged database replacement.
+  `inspectStore` supplies read-only inspection; it refuses sidecars rather than pretending an immutable
+  main-file read includes WAL contents. Offline callers hold home ownership throughout these operations.
+  CLI-owned `copyLegacySettings` validates supported values through the shared settings parser and publishes
+  absent config without replacement. Migration's `legacy/cleanup.ts` separately accepts explicit cleanup
+  consent and backup selection. Requested ZIPs are readback-verified before deletion. ZIP32 support is
+  limited to 64 MiB source bytes, 8,192 entries and 1,024 UTF-8 bytes per entry name; these are engineering
+  limits, not measured capacity. Cleanup without backup does not inherit archive size limits.
+  The library does not replace the existing `ttt migrate` command yet; public flag/prompt wiring and
   installed-upgrade integration follow their assigned tasks. Board never imports migrations.
 - Daemon lifecycle lives in CLI `daemon/`: `ownership.ts` retains the separate SQLite lifetime lock;
   `start.ts` performs client control/election; `guardian.ts` supervises candidate activation; `serve.ts`
@@ -165,21 +175,21 @@ The verify image includes the minimal vendored density auditor and checksum-pinn
 configuration. Its source/dependency hashes and local-only provenance are recorded under
 `.orchestrator/vendor/density/`. Clean verification does not need the external harness checkout.
 
-For repeated focused tests, `dev-test` runs the prepared image with the live repository mounted. Named
-volumes hold dependencies, build output and scratch space, so the host repository and host `node_modules`
-stay untouched. Start it once, then repeat commands through `exec`:
+For repeated focused tests, `dev-test` runs a prepared image with only the live source, tests, scripts and root
+configuration bind-mounted. Dependencies, build output and scratch space stay in the image, so the host
+repository and host `node_modules` stay untouched. Start it once, then repeat commands through `exec`:
 
 ```sh
-docker compose up -d --build dev-test
+docker compose up -d dev-test
 docker compose exec dev-test sh .orchestrator/scripts/verification/foundation-store/source-tests.sh packages/cli/tests/recovery.test.ts
 docker compose exec dev-test pnpm run typecheck
-docker compose down          # keep the dependency volumes for the next run
+docker compose down
 ```
 
-The first start seeds the dependency volume with `pnpm install --offline --frozen-lockfile` from the
-image store; the container has no external network. Rebuild the image and rerun `up -d --build dev-test`
-after a manifest or lock change. `docker compose down -v` discards the dependency volumes; use it only to
-reset a broken dependency state. The `verify` service remains the clean, no-host-mount check.
+`DEV_TEST_IMAGE` selects a different prepared image (for example a locally built full-gate image) without
+changing the default `ttt-verify:tmux-<version>` tag. The container has no external network. Rebuild the image
+and rerun `up -d dev-test` after a manifest or lock change. The `verify` service remains the clean,
+no-host-mount check.
 
 The product stage bootstraps the checksum-verified pnpm release because Node 26 does not bundle Corepack.
 The separate historical-fixture stage retains Node 24.11.0, explicit Corepack pnpm 11.24.0 and each fixture's

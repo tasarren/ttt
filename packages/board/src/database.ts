@@ -6,8 +6,9 @@ import { sql } from "drizzle-orm"
 import { readMigrationFiles } from "drizzle-orm/migrator"
 import { drizzle } from "drizzle-orm/node-sqlite"
 import type { NodeSQLiteDatabase } from "drizzle-orm/node-sqlite"
-import { importLedger, mailboxSequences, messageRecipients, messages, receipts, sessions, storeMeta, teammates, threads } from "./schema.ts"
-import { canonicalJson, stamp } from "./operations/boundary.ts"
+import { importLedger, mailboxSequences, messageRecipients, messages, operationResultBodies, operationResults, receipts, sessions, storeMeta, teammates, threads } from "./schema.ts"
+import { array, canonicalJson, choice, digest, messageId, nullable, parseObject, sequence, stamp, text, unique, uuid } from "./operations/boundary.ts"
+import { NAME_RE } from "./model.ts"
 
 // Store initialization and version authority: .orchestrator/plans/v0.2.1/SPEC.md#exact-m01-declarations.
 
@@ -300,6 +301,14 @@ export class ImportStoreError extends Error {
   }
 }
 
+/** A force rebuild found newer writes or an unsupported store and changed nothing. */
+export class ForceRefusedError extends Error {
+  constructor(reason: string, cause?: unknown) {
+    super(`force refused: ${reason}`, { cause })
+    this.name = "ForceRefusedError"
+  }
+}
+
 /** Creates schema and imported facts atomically. The caller holds offline ownership of this destination. */
 export function createImportedStore(path: string, seed: ImportSeed): void {
   const statements = migrationStatements()
@@ -324,17 +333,7 @@ export function createImportedStore(path: string, seed: ImportSeed): void {
     orm.transaction((tx) => {
       if (!classify(tx).fresh) throw new Error("import destination changed after reservation")
       for (const statement of statements) tx.run(sql.raw(statement))
-      for (const row of seed.sessions) tx.insert(sessions).values(row).run()
-      for (const row of seed.teammates) tx.insert(teammates).values(row).run()
-      for (const row of seed.threads) tx.insert(threads).values(row).run()
-      for (const row of seed.messages) tx.insert(messages).values({ ...row,
-        bodyBytes: Buffer.byteLength(row.body), bodySha256: createHash("sha256").update(row.body).digest("hex") }).run()
-      for (const row of seed.recipients) tx.insert(messageRecipients).values(row).run()
-      for (const row of seed.receipts) tx.insert(receipts).values(row).run()
-      for (const row of seed.sequences) tx.insert(mailboxSequences).values(row).run()
-      tx.insert(importLedger).values({ ...seed.ledger, id: 1 }).run()
-      tx.insert(storeMeta).values({ id: 1, schemaVersion: SCHEMA_VERSION, minReaderVersion: READER_VERSION,
-        schemaDigest: SCHEMA_DIGEST, incarnation: randomUUID(), createdAt: seed.ledger.importedAt, writeCount: 0 }).run()
+      insertSeed(tx, seed)
     }, { behavior: "immediate" })
     committed = true
     client.close()
@@ -353,12 +352,246 @@ export function createImportedStore(path: string, seed: ImportSeed): void {
   }
 }
 
-function validateImport(seed: ImportSeed): void {
-  stamp(seed.ledger.importedAt)
-  for (const value of [seed.ledger.sourceManifest, seed.ledger.identityMapping, seed.ledger.report]) {
-    if (canonicalJson(JSON.parse(value) as unknown) !== value) throw new Error("import provenance must be canonical JSON")
+function insertSeed(tx: BoardTransaction, seed: ImportSeed): void {
+  for (const row of seed.sessions) tx.insert(sessions).values(row).run()
+  for (const row of seed.teammates) tx.insert(teammates).values(row).run()
+  for (const row of seed.threads) tx.insert(threads).values(row).run()
+  for (const row of seed.messages) tx.insert(messages).values({ ...row,
+    bodyBytes: Buffer.byteLength(row.body), bodySha256: createHash("sha256").update(row.body).digest("hex") }).run()
+  for (const row of seed.recipients) tx.insert(messageRecipients).values(row).run()
+  for (const row of seed.receipts) tx.insert(receipts).values(row).run()
+  for (const row of seed.sequences) tx.insert(mailboxSequences).values(row).run()
+  tx.insert(importLedger).values({ ...seed.ledger, id: 1 }).run()
+  tx.insert(storeMeta).values({ id: 1, schemaVersion: SCHEMA_VERSION, minReaderVersion: READER_VERSION,
+    schemaDigest: SCHEMA_DIGEST, incarnation: randomUUID(), createdAt: seed.ledger.importedAt, writeCount: 0 }).run()
+}
+
+/** Force-guard facts of an existing store. `importedAt`/`sourceDigest` are null when no import created it. */
+export interface StoreInspection {
+  incarnation: string
+  writeCount: number
+  importedAt: string | null
+  sourceDigest: string | null
+}
+
+/** `sqlite_master` of a store created by the packaged migration, built once in memory. */
+let expectedShape: string | undefined
+function schemaShape(db: Executor): string {
+  return JSON.stringify(db.all(sql`select type, name, tbl_name, sql from sqlite_master
+    where name not like 'sqlite_%' order by type, name`, "arrays"))
+}
+
+function packagedShape(): string {
+  if (expectedShape !== undefined) return expectedShape
+  const client = new DatabaseSync(":memory:")
+  try {
+    const db = drizzle({ client })
+    for (const statement of migrationStatements()) db.run(sql.raw(statement))
+    expectedShape = schemaShape(db)
+    return expectedShape
+  } finally {
+    client.close()
   }
-  if (createHash("sha256").update(seed.ledger.sourceManifest).digest("hex") !== seed.ledger.sourceDigest) throw new Error("import source digest differs from manifest")
+}
+
+/** All checks share the caller's snapshot. A store without a valid ledger never counts as a clean import. */
+function inspection(tx: Executor): StoreInspection {
+  const found = classify(tx)
+  if (found.fresh) throw new StoreError(StoreErrorCode.Unknown, "store is not initialized")
+  if (schemaShape(tx) !== packagedShape()) throw new StoreError(StoreErrorCode.Unknown, "store schema objects differ from the packaged migration")
+  const integrity = tx.all<{ integrity_check: string }>(sql`pragma integrity_check`)
+  if (integrity.length !== 1 || integrity[0]?.integrity_check !== "ok" || tx.all(sql`pragma foreign_key_check`).length > 0) {
+    throw new StoreError(StoreErrorCode.Unknown, "store fails integrity or foreign key checks")
+  }
+  const meta = tx.select({ writeCount: storeMeta.writeCount }).from(storeMeta).get()
+  if (meta === undefined) throw new StoreError(StoreErrorCode.Unknown, "store_meta disappeared")
+  const ledgers = tx.select().from(importLedger).all()
+  const [ledger] = ledgers
+  if (ledger === undefined) return { incarnation: found.incarnation, writeCount: meta.writeCount, importedAt: null, sourceDigest: null }
+  try {
+    if (ledgers.length !== 1 || ledger.id !== 1) throw new Error("import_ledger must hold one row")
+    validateLedger(ledger)
+  } catch(error) {
+    throw new StoreError(StoreErrorCode.Unknown, "import ledger is malformed", { cause: error })
+  }
+  return { incarnation: found.incarnation, writeCount: meta.writeCount, importedAt: ledger.importedAt, sourceDigest: ledger.sourceDigest }
+}
+
+/** Offline-import destinations must be regular files; a symlink could redirect the rebuild outside the home. */
+function regularFiles(path: string): { main: boolean; sidecars: boolean } {
+  const main = lstatSync(path, { throwIfNoEntry: false })
+  if (main !== undefined && !main.isFile()) throw new StoreError(StoreErrorCode.Unknown, `store path is not a regular file: ${path}`)
+  let sidecars = false
+  for (const suffix of ["-wal", "-shm", "-journal"]) {
+    const found = lstatSync(`${path}${suffix}`, { throwIfNoEntry: false })
+    if (found === undefined) continue
+    if (!found.isFile()) throw new StoreError(StoreErrorCode.Unknown, `store sidecar is not a regular file: ${path}${suffix}`)
+    sidecars = true
+  }
+  return { main: main !== undefined, sidecars }
+}
+
+/**
+ * Reads the force-guard facts in one read snapshot, without writing or creating sidecars. Throws
+ * `StoreError` for a missing, uninitialized, unknown, newer, corrupt or non-regular store, or one with
+ * crash sidecars (only `rebuildImportedStore` recovers those). The caller holds offline ownership.
+ */
+export function inspectStore(path: string): StoreInspection {
+  migrationStatements()
+  const files = regularFiles(path)
+  if (!files.main) throw new StoreError(StoreErrorCode.Unknown, "store does not exist")
+  if (files.sidecars) throw new StoreError(StoreErrorCode.Unknown, "store has journal sidecars; only a force rebuild recovers them")
+  const location = pathToFileURL(path)
+  location.searchParams.set("immutable", "1")
+  const client = new DatabaseSync(location, { readOnly: true })
+  try {
+    return drizzle({ client }).transaction((tx) => inspection(tx))
+  } catch(error) {
+    if (error instanceof StoreError) throw error
+    throw new StoreError(StoreErrorCode.Unknown, "store is not readable", { cause: error })
+  } finally {
+    client.close()
+  }
+}
+
+/**
+ * Force rebuild in place, also repeating an interrupted import. Without sidecars a read-only snapshot
+ * refuses unknown, newer or written stores before any write. Sidecars from a killed import or rebuild go
+ * through SQLite's normal recovery on the writable open. One immediate transaction then either imports
+ * into a store with no schema objects (an interrupted fresh import) or rechecks schema, integrity, ledger
+ * and `write_count = 0` and replaces every domain row with a new incarnation. A refusal throws
+ * `ForceRefusedError` and commits nothing. The caller holds offline ownership of this destination.
+ */
+export function rebuildImportedStore(path: string, seed: ImportSeed): void {
+  const statements = migrationStatements()
+  validateImport(seed)
+  let files: { main: boolean; sidecars: boolean }
+  try {
+    files = regularFiles(path)
+    if (!files.main) throw new StoreError(StoreErrorCode.Unknown, "store does not exist")
+    if (!files.sidecars && !probe(path)) guard(inspectStore(path))
+  } catch(error) {
+    throw error instanceof ForceRefusedError ? error : new ForceRefusedError("existing store schema is unknown or newer", error)
+  }
+  let committed = false
+  // Set inside the transaction callback; the assertion stops narrowing to `false` at the catch.
+  let guarded = false as boolean
+  let client: DatabaseSync | undefined
+  try {
+    const connection = connect(path, false)
+    client = connection.client
+    const { orm } = connection
+    // A store without schema objects (zero bytes, or a rolled-back initialization in DELETE mode) holds no
+    // data yet; give it WAL/FULL before the schema transaction, like `createImportedStore`. The read lets
+    // SQLite recover any journal first. Unknown stores refuse here, before any TTT write.
+    if (classify(orm).fresh) {
+      const mode = orm.get<{ journal_mode: string }>(sql`pragma journal_mode = WAL`)
+      if (mode?.journal_mode !== "wal") throw new Error("import store did not enter WAL mode")
+    }
+    orm.run(sql`pragma synchronous = FULL`)
+    orm.transaction((tx) => {
+      let fresh: boolean
+      try {
+        fresh = classify(tx).fresh
+        if (!fresh) guard(inspection(tx))
+      } catch(error) {
+        throw error instanceof ForceRefusedError ? error : new ForceRefusedError("existing store schema is unknown or newer", error)
+      }
+      guarded = true
+      if (fresh) {
+        for (const statement of statements) tx.run(sql.raw(statement))
+      } else {
+        for (const table of [operationResultBodies, operationResults, receipts, messageRecipients, mailboxSequences, messages, threads, teammates, sessions, importLedger, storeMeta]) {
+          tx.delete(table).run()
+        }
+        // A rebuild assigns the same `store_seq` values as a fresh import of the same sources.
+        tx.run(sql`delete from sqlite_sequence where name = 'messages'`)
+      }
+      insertSeed(tx, seed)
+    }, { behavior: "immediate" })
+    committed = true
+    const mode = orm.get<{ journal_mode: string }>(sql`pragma journal_mode = WAL`)
+    if (mode?.journal_mode !== "wal") throw new Error(`journal_mode stayed ${String(mode?.journal_mode)}`)
+    client.close()
+  } catch(cause) {
+    let failure = cause
+    try { if (client?.isOpen) client.close() } catch(closeError) {
+      failure = new AggregateError([cause, closeError], "rebuild and store close failed")
+    }
+    // Before the guard passed nothing was written: an open or recovery failure is a refusal too.
+    if (!guarded) throw cause instanceof ForceRefusedError ? cause : new ForceRefusedError("existing store could not be opened", failure)
+    throw new ImportStoreError(committed, failure)
+  }
+}
+
+function guard(found: StoreInspection): void {
+  if (found.importedAt === null) throw new ForceRefusedError("the store was not created by an import")
+  if (found.writeCount > 0) throw new ForceRefusedError(`${String(found.writeCount)} write${found.writeCount === 1 ? "" : "s"} after the import`)
+}
+
+const SOURCE_OUTCOMES = ["imported", "derived", "transient", "excluded", "blocking"] as const
+
+/** Canonical JSON alone admits `null` or `[]`; force must see the exact provenance an import writes. */
+function validateLedger(ledger: Omit<typeof importLedger.$inferSelect, "id">): void {
+  stamp(ledger.importedAt)
+  const canonical = (value: string): unknown => {
+    const parsed = JSON.parse(value) as unknown
+    if (canonicalJson(parsed) !== value) throw new Error("import provenance must be canonical JSON")
+    return parsed
+  }
+  if (createHash("sha256").update(ledger.sourceManifest).digest("hex") !== ledger.sourceDigest) throw new Error("import source digest differs from manifest")
+  const name = (value: unknown): string => {
+    const result = text(value)
+    if (!NAME_RE.test(result)) throw new Error("invalid provenance name")
+    return result
+  }
+  const files = (value: unknown): unknown[] => array(value, (item) => {
+    const entry = parseObject(item, ["path", "sha256", "kind", "outcome", "reason"])
+    text(entry["path"])
+    nullable(entry["sha256"], digest)
+    text(entry["kind"])
+    choice(entry["outcome"], SOURCE_OUTCOMES)
+    text(entry["reason"])
+    return entry
+  })
+  const manifest = parseObject(canonical(ledger.sourceManifest), ["files", "sessions"])
+  files(manifest["files"])
+  unique(array(manifest["sessions"], (item) => {
+    const session = parseObject(item, ["name", "mailboxes"])
+    unique(array(session["mailboxes"], text), (mailbox) => mailbox)
+    return text(session["name"])
+  }), (session) => session)
+  // Source labels are historical text; generated targets must be valid current names.
+  const assignment = (o: Record<string, unknown>): string => {
+    text(o["source"])
+    name(o["target"])
+    text(o["reason"])
+    return uuid(o["id"])
+  }
+  const mapping = parseObject(canonical(ledger.identityMapping), ["sessions", "teammates"])
+  const sessionIds = new Set(unique(array(mapping["sessions"], (item) => assignment(parseObject(item, ["source", "target", "reason", "id"]))), (id) => id))
+  unique(array(mapping["teammates"], (item) => {
+    const o = parseObject(item, ["source", "target", "reason", "session", "sessionId", "id"])
+    text(o["session"])
+    if (!sessionIds.has(uuid(o["sessionId"]))) throw new Error("teammate mapping names an unknown session")
+    return assignment(o)
+  }), (id) => id)
+  const report = parseObject(canonical(ledger.report), ["importedAt", "sourceDigest", "mapping", "counts", "files", "missingReceipts"])
+  if (report["importedAt"] !== ledger.importedAt || report["sourceDigest"] !== ledger.sourceDigest
+    || canonicalJson(report["mapping"]) !== ledger.identityMapping || canonicalJson(report["files"]) !== canonicalJson(manifest["files"])) {
+    throw new Error("import report differs from its ledger")
+  }
+  const counts = parseObject(report["counts"], ["sessions", "teammates", "threads", "messages", "recipients", "receipts"])
+  for (const count of Object.values(counts)) sequence(count)
+  array(report["missingReceipts"], (item) => {
+    const o = parseObject(item, ["session", "messageId", "recipient"])
+    return [text(o["session"]), messageId(o["messageId"]), text(o["recipient"])]
+  })
+}
+
+
+function validateImport(seed: ImportSeed): void {
+  validateLedger(seed.ledger)
   for (const row of [...seed.sessions, ...seed.teammates, ...seed.threads, ...seed.messages]) stamp(row.createdAt)
   for (const row of seed.messages) {
     if (row.sourceMeta === undefined || row.sourceMeta === null || !row.body.isWellFormed()) throw new Error("imported message needs original metadata and valid UTF-8 text")

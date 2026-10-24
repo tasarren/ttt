@@ -10,6 +10,9 @@ the `0.2.0` date records local release preparation, pending publication.
 - Durable local request envelopes and `recover list`, `recover show` and exact `recover retry` commands.
   List/show do not start the daemon or consume mail. Failed output preserves recovery evidence. Ordinary
   message commands remain on JSON until their separate cutover.
+- Internal migration guards for in-place force rebuilds, supported legacy config copying and optional
+  verified ZIP backup/source cleanup. Newer protected writes block rebuilds. The public migration command
+  retains its existing behavior until its separate cutover.
 - Versioned internal daemon transport with bounded queues, fair admission, exact replay and validated body
   streams. Existing message commands still use JSON until their separate cutover.
 - Atomic offline JSON import through the internal migrations library, with source preservation and an

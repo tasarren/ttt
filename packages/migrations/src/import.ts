@@ -1,8 +1,9 @@
-import { createHash, randomUUID } from "node:crypto"
-import { realpathSync } from "node:fs"
+import { randomUUID } from "node:crypto"
+import { lstatSync, realpathSync } from "node:fs"
 import { basename, dirname, join, relative, resolve, sep } from "node:path"
-import { canonicalJson, createImportedStore } from "@ttt/board"
+import { canonicalJson, createImportedStore, rebuildImportedStore } from "@ttt/board"
 import type { ImportSeed } from "@ttt/board"
+import { digestOf, sourceManifest } from "./legacy/digest.ts"
 import { planImport } from "./legacy/plan.ts"
 import type { NameAssignment } from "./legacy/plan.ts"
 import { scanBoards } from "./legacy/scan.ts"
@@ -23,7 +24,7 @@ export type ImportReport = {
 }
 
 /** Offline import of one selected boards tree. All parsing and mapping finishes before destination I/O. */
-export function importBoards(options: { boardsRoot: string; databasePath: string; now: string }): ImportReport {
+export function importBoards(options: { boardsRoot: string; databasePath: string; now: string; force?: boolean }): ImportReport {
   const sourceRoot = realpathSync(options.boardsRoot)
   const selected = resolve(options.databasePath)
   const destination = join(realpathSync(dirname(selected)), basename(selected))
@@ -31,6 +32,8 @@ export function importBoards(options: { boardsRoot: string; databasePath: string
   if (within === "" || within !== ".." && !within.startsWith(`..${sep}`)) throw new Error("import destination must be outside source boards")
   const time = new Date(options.now)
   if (!/^\d{4}-/.test(options.now) || Number.isNaN(time.getTime()) || time.toISOString() !== options.now) throw new Error("import time must be a canonical UTC timestamp")
+  const replacing = lstatSync(destination, { throwIfNoEntry: false }) !== undefined
+  if (replacing && options.force !== true) throw new Error(`import destination already exists: ${destination}`)
   const scan = scanBoards(options.boardsRoot)
   const plan = planImport(scan)
   if (plan.blocking.length > 0) throw new Error(`import blocked:\n${plan.blocking.join("\n")}`)
@@ -57,8 +60,8 @@ export function importBoards(options: { boardsRoot: string; databasePath: string
     if (id === undefined) throw new Error(`source identity is not mapped: ${session}/${name}`)
     return id
   }
-  const manifest = canonicalJson({ files: scan.entries, sessions: scan.sessions.map(({ name, mailboxes }) => ({ name, mailboxes })) })
-  const sourceDigest = createHash("sha256").update(manifest).digest("hex")
+  const manifest = sourceManifest(scan)
+  const sourceDigest = digestOf(manifest)
   const messages = scan.sessions.flatMap((session) => session.messages).sort((a, b) => compare(a.createdAt, b.createdAt) || compare(a.messageId, b.messageId))
   const seed: ImportSeed = {
     sessions: mapping.sessions.map(({ id, target }) => ({ id, name: target, nameKey: target.toLowerCase(), createdAt: options.now })),
@@ -93,7 +96,9 @@ export function importBoards(options: { boardsRoot: string; databasePath: string
     files: scan.entries, missingReceipts: missingReceipts(scan),
   }
   seed.ledger.report = canonicalJson(report)
-  createImportedStore(destination, seed)
+  // One Board-owned operation per destination state: fresh create, or the guarded in-place force rebuild.
+  if (replacing) rebuildImportedStore(destination, seed)
+  else createImportedStore(destination, seed)
   return report
 }
 

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict"
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
+import { promises as fsp } from "node:fs"
+import { mkdtemp, open, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
+import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test } from "node:test"
 
-import { daemonSettings, defaultSettings, resolveSettings } from "../src/settings.ts"
+import { copyLegacySettings, daemonSettings, defaultSettings, resolveSettings } from "../src/settings.ts"
 
 const homes: string[] = []
 after(async() => {
@@ -135,4 +137,176 @@ test("bad values, unknown and removed keys, and syntax errors are exit-2 errors 
   const pacing = await home({ "config.jsonc": "{\"tmux\": {\"postPasteMs\": 1, \"enterPresses\": 9007199254737891}}" })
   assert.equal((await resolveSettings({ TTT_HOME: pacing })).tmux.enterPresses, 9007199254737891)
   assert.match((await daemonSettings({ TTT_HOME: edge })).configRevision, /^[0-9a-f]{64}$/)
+})
+
+test("legacy settings copy publishes only supported values, once, and never replaces config", async() => {
+  const legacy = {
+    readMax: 4, notifySeconds: 9, notifyOverrides: { Review: 2 }, boardRoot: "/elsewhere",
+    lock: { timeoutMs: 1, staleMs: 2 }, wait: { seconds: 30, maxSeconds: 60, maxIdle: 2 },
+    capture: { lines: 10, maxLines: 20 }, tmux: { postPasteMs: 40, enterPresses: 2, badges: false, bogus: 1 },
+    harnesses: { shell: { bin: "sh", ready: "^\\$ $", default: true } }, unknownKey: true,
+  }
+  const legacyText = `{ /* old comment */\n${JSON.stringify(legacy).slice(1)}`
+  const dir = await home({ "settings.jsonc": legacyText })
+  const before = await snapshot(dir)
+  const copy = await copyLegacySettings(dir)
+  assert.equal(copy.published, join(dir, "config.jsonc"))
+  assert.deepEqual(copy.copied, ["notifySeconds", "notifyOverrides", "readMax", "wait.seconds", "wait.maxSeconds", "wait.maxIdle",
+    "capture.lines", "capture.maxLines", "tmux.postPasteMs", "tmux.enterPresses", "tmux.badges", "harnesses"])
+  assert.deepEqual(copy.skipped.map(({ key }) => key).sort(), ["boardRoot", "lock", "tmux.bogus", "unknownKey"])
+  assert.deepEqual(await snapshot(dir), { ...before, "config.jsonc": await readFile(join(dir, "config.jsonc"), "utf8") })
+  const settings = await resolveSettings({ TTT_HOME: dir })
+  assert.equal(settings.readMax, 4)
+  assert.equal(settings.notifySeconds, 9)
+  assert.deepEqual(settings.notifyOverrides, { Review: 2 })
+  assert.deepEqual(settings.wait, { seconds: 30, maxSeconds: 60, maxIdle: 2 })
+  assert.equal(settings.tmux.postPasteMs, 40)
+  assert.equal(settings.tmux.badges, false)
+  assert.equal(settings.harnesses.declared["shell"]?.bin, "sh")
+  // Second run keeps the published file and the old sources bytes.
+  const published = await readFile(join(dir, "config.jsonc"), "utf8")
+  const again = await copyLegacySettings(dir)
+  assert.equal(again.published, null)
+  assert.match(again.skipped[0]?.reason ?? "", /config\.jsonc already exists/)
+  assert.equal(await readFile(join(dir, "config.jsonc"), "utf8"), published)
+  assert.equal(await readFile(join(dir, "settings.jsonc"), "utf8"), before["settings.jsonc"])
+
+  for (const name of ["config.json", "config.jsonc"]) {
+    const blocked = await home({ [name]: "{}", "settings.json": JSON.stringify({ readMax: 3 }) })
+    const result = await copyLegacySettings(blocked)
+    assert.equal(result.published, null)
+    assert.deepEqual(await snapshot(blocked), { [name]: "{}", "settings.json": "{\"readMax\":3}" })
+  }
+
+  const malformed = await home({ "settings.json": "{ not json" })
+  const broken = await copyLegacySettings(malformed)
+  assert.equal(broken.published, null)
+  assert.match(broken.skipped[0]?.reason ?? "", /unreadable old settings/)
+  assert.deepEqual(await snapshot(malformed), { "settings.json": "{ not json" })
+
+  const partial = await home({ "settings.json": JSON.stringify({ readMax: 1001, notifySeconds: 12 }) })
+  const limited = await copyLegacySettings(partial)
+  assert.deepEqual(limited.copied, ["notifySeconds"])
+  assert.deepEqual(limited.skipped.map(({ key }) => key), ["readMax"])
+  assert.match(limited.skipped[0]?.reason ?? "", /readMax must be an integer from 0 to 1000/)
+  assert.equal((await resolveSettings({ TTT_HOME: partial })).notifySeconds, 12)
+
+  // A pacing value that overflows even with neutral siblings is refused; the safe sibling still copies.
+  const aggregate = await home({ "settings.json": JSON.stringify({ tmux: { postPasteMs: 500, enterPresses: 9007199254740991 } }) })
+  const overflow = await copyLegacySettings(aggregate)
+  assert.equal(overflow.published, null)
+  assert.deepEqual(overflow.copied, [])
+  assert.deepEqual(overflow.skipped.map(({ key }) => key), ["tmux"])
+  assert.match(overflow.skipped[0]?.reason ?? "", /coupled pacing group not copied/)
+  assert.deepEqual(await snapshot(aggregate), { "settings.json": "{\"tmux\":{\"postPasteMs\":500,\"enterPresses\":9007199254740991}}" })
+
+  // Zero paste is individually safe with the maximum number of presses; the loader accepts the pair.
+  const pair = await home({ "settings.json": JSON.stringify({ tmux: { postPasteMs: 0, enterPresses: 9007199254740991 } }) })
+  const paired = await copyLegacySettings(pair)
+  assert.deepEqual(paired.copied, ["tmux.postPasteMs", "tmux.enterPresses"])
+  assert.deepEqual(paired.skipped, [])
+  assert.equal((await resolveSettings({ TTT_HOME: pair })).tmux.enterPresses, 9007199254740991)
+})
+
+test("combined legacy pacing is validated as a whole, not key by key", async() => {
+  const dir = await home({ "settings.json": JSON.stringify({ tmux: { postPasteMs: 1, enterPresses: 100_000_000_000_000 } }) })
+  const copy = await copyLegacySettings(dir)
+  assert.deepEqual(copy.copied, ["tmux.postPasteMs", "tmux.enterPresses"])
+  assert.deepEqual(copy.skipped, [])
+  const settings = await resolveSettings({ TTT_HOME: dir })
+  assert.equal(settings.tmux.postPasteMs, 1)
+  assert.equal(settings.tmux.enterPresses, 100_000_000_000_000)
+})
+
+test("many independent invalid values still copy every valid sibling", async() => {
+  const dir = await home({ "settings.json": JSON.stringify({ readMax: 1001, notifySeconds: -1, notifyOverrides: { Review: 2 },
+    wait: { seconds: -1, maxSeconds: -1, maxIdle: 0 }, capture: { lines: 0, maxLines: 0 },
+    tmux: { postPasteMs: 1, enterPresses: 100_000_000_000_000 } }) })
+  const copy = await copyLegacySettings(dir)
+  assert.equal(copy.published, join(dir, "config.jsonc"))
+  assert.deepEqual(copy.copied, ["notifyOverrides", "tmux.postPasteMs", "tmux.enterPresses"])
+  assert.deepEqual(copy.skipped.map(({ key }) => key).sort(),
+    ["capture.lines", "capture.maxLines", "notifySeconds", "readMax", "wait.maxIdle", "wait.maxSeconds", "wait.seconds"].sort())
+  const settings = await resolveSettings({ TTT_HOME: dir })
+  assert.deepEqual(settings.notifyOverrides, { Review: 2 })
+  assert.equal(settings.tmux.postPasteMs, 1)
+  assert.equal(settings.tmux.enterPresses, 100_000_000_000_000)
+})
+
+test("a scalar failure does not discard coupled valid pacing", async() => {
+  const dir = await home({ "settings.json": JSON.stringify({ readMax: 1001, wait: { seconds: -1 }, notifySeconds: 12,
+    tmux: { postPasteMs: 1, enterPresses: 100_000_000_000_000 } }) })
+  const copy = await copyLegacySettings(dir)
+  assert.equal(copy.published, join(dir, "config.jsonc"))
+  assert.deepEqual(copy.copied, ["notifySeconds", "tmux.postPasteMs", "tmux.enterPresses"])
+  assert.deepEqual(copy.skipped.map(({ key }) => key), ["readMax", "wait.seconds"])
+  const settings = await resolveSettings({ TTT_HOME: dir })
+  assert.equal(settings.readMax, 10)
+  assert.equal(settings.notifySeconds, 12)
+  assert.equal(settings.tmux.postPasteMs, 1)
+  assert.equal(settings.tmux.enterPresses, 100_000_000_000_000)
+})
+
+test("a config.json that appears during staging is never shadowed by a new config.jsonc", async(t) => {
+  const dir = await home({ "settings.json": JSON.stringify({ readMax: 7 }) })
+  const probe = await open(dir, "r")
+  const proto = Object.getPrototypeOf(probe) as { writeFile: (data: string) => Promise<void> }
+  const real = proto.writeFile
+  await probe.close()
+  t.mock.method(proto, "writeFile", async function(this: object, data: string) {
+    await writeFile(join(dir, "config.json"), "{}")
+    return real.call(this, data)
+  })
+  const copy = await copyLegacySettings(dir)
+  assert.equal(copy.published, null)
+  assert.match(copy.skipped[0]?.reason ?? "", /appeared during publication/)
+  assert.equal(await readFile(join(dir, "config.json"), "utf8"), "{}")
+  await assert.rejects(readFile(join(dir, "config.jsonc"), "utf8"))
+  assert.equal((await readdir(dir)).some((name) => name.endsWith(".stage")), false)
+})
+
+test("a staging-unlink failure still reports the published config and keeps both links", async(t) => {
+  const dir = await home({ "settings.json": JSON.stringify({ readMax: 6 }) })
+  const before = await snapshot(dir)
+  const original = fsp.unlink
+  let hits = 0
+  const unlinkMock = t.mock.method(fsp, "unlink", async() => {
+    hits += 1
+    throw Object.assign(new Error("injected stage unlink"), { code: "EACCES" })
+  })
+  syncBuiltinESMExports()
+  try {
+    const copy = await copyLegacySettings(dir)
+    assert.equal(hits, 1)
+    assert.equal(copy.published, join(dir, "config.jsonc"))
+    assert.match(copy.stagingCleanupFailure ?? "", /injected stage unlink/)
+    assert.equal(await readFile(join(dir, "settings.json"), "utf8"), before["settings.json"])
+    const published = await stat(join(dir, "config.jsonc"))
+    const stage = (await readdir(dir)).find((name) => name.endsWith(".stage"))
+    assert.ok(stage !== undefined)
+    assert.equal((await stat(join(dir, stage))).ino, published.ino)
+  } finally {
+    unlinkMock.mock.restore()
+    syncBuiltinESMExports()
+    assert.equal(fsp.unlink, original)
+  }
+})
+
+test("a directory flush failure after publication keeps the config and names the published path", async(t) => {
+  const dir = await home({ "settings.json": JSON.stringify({ readMax: 3 }) })
+  const probe = await open(dir, "r")
+  const proto = Object.getPrototypeOf(probe) as { sync: () => Promise<void> }
+  const real = proto.sync
+  await probe.close()
+  let failed = false
+  t.mock.method(proto, "sync", async function(this: { stat: () => Promise<{ isDirectory: () => boolean }> }) {
+    if (!failed && (await this.stat()).isDirectory()) {
+      failed = true
+      throw Object.assign(new Error("injected directory flush failure"), { code: "EACCES" })
+    }
+    return real.call(this)
+  })
+  await assert.rejects(copyLegacySettings(dir), /config published at .*directory flush failed/)
+  assert.deepEqual(JSON.parse(await readFile(join(dir, "config.jsonc"), "utf8")), { readMax: 3 })
+  assert.equal((await resolveSettings({ TTT_HOME: dir })).readMax, 3)
 })

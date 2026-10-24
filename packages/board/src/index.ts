@@ -1,6 +1,6 @@
 export { Board } from "./board.ts"
-export { createImportedStore, ImportStoreError } from "./database.ts"
-export type { ImportSeed } from "./database.ts"
+export { createImportedStore, ForceRefusedError, ImportStoreError, inspectStore, rebuildImportedStore } from "./database.ts"
+export type { ImportSeed, StoreInspection } from "./database.ts"
 export { BoardDatabase, READER_VERSION, SCHEMA_DIGEST, SCHEMA_VERSION, StoreError, StoreErrorCode, openReader, openWriter } from "./database.ts"
 export type { BoardTransaction, WriteResult } from "./database.ts"
 export type {

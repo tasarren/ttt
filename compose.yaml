@@ -14,7 +14,7 @@ services:
   # Start once with `docker compose up -d dev-test`, then repeat `docker compose exec dev-test ...`.
   # Rebuild the image after a manifest or lock change.
   dev-test:
-    image: ttt-verify:tmux-${TMUX_VERSION:-3.4}
+    image: ${DEV_TEST_IMAGE:-ttt-verify:tmux-${TMUX_VERSION:-3.4}}
     init: true
     network_mode: none
     working_dir: /workspace
