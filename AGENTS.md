@@ -38,3 +38,14 @@ before changing a package.
 Update `README.md` when behavior or settings change, in the same change.
 Record user-facing changes in `CHANGELOG.md` under `Unreleased`; move them to a dated version section
 when preparing that release. Do not describe planned fixes as completed changes.
+
+## Execution and coordination
+
+- Continue authorized v0.2.1 tasks until acceptance or a concrete blocker. Continue independent assigned work
+  when another path is blocked. Publication, push and live-home migration need separate authorization.
+- Limit TTT messages to assignments, completion, concrete blockers, necessary questions and actionable directions.
+  Use `--no-reply` for information. Required board ACKs do not need a separate reply.
+- Make a scoped local commit after each completed, verified task. Preserve unrelated unfinished work.
+- After that commit, check every teammate's context, including the coordinator's. For any seat above 600k,
+  run `/dcp-compress` through TTT. This checkpoint follows tasks, not milestones. Do not duplicate a compression
+  already in progress or confuse a missing context reading with a reading below the threshold.
