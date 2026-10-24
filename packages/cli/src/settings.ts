@@ -15,9 +15,9 @@ import { parseHarnesses, shippedHarnesses } from "./harnesses.ts"
 import type { HarnessSettings } from "./harnesses.ts"
 
 export interface Settings {
-  /** `$TTT_HOME`, default `~/.ttt`. Holds the settings file and, by default, the boards. */
+  /** `$TTT_HOME`, default `~/.ttt`. Holds the config file and the boards. */
   home: string
-  /** Boards live at `<boardRoot>/<tmux session name>`. */
+  /** Boards live at `<home>/boards/<tmux session name>`; derived, not configurable. */
   boardRoot: string
   notifySeconds: number
   /** Per-window batching windows; a missing name falls back to `notifySeconds`. */
@@ -29,8 +29,11 @@ export interface Settings {
    */
   wait: { seconds: number; maxSeconds: number; maxIdle: number }
   capture: { lines: number; maxLines: number }
+  /** JSON-board directory-lock timing; fixed defaults until JSON boards retire. */
   lock: LockOptions
   tmux: TmuxOptions & {
+    /** `false` refuses tmux operations before any effect. */
+    enabled: boolean
     /** Mirror unread counts into `@ttt_unread` window options after each command. */
     badges: boolean
   }
@@ -42,15 +45,16 @@ export interface Settings {
   path: string | undefined
 }
 
-export const SETTINGS_FILES = ["settings.jsonc", "settings.json"] as const
+/** Highest priority first. Old `settings.json(c)` is migration input only, never read here. */
+export const CONFIG_FILES = ["config.jsonc", "config.json"] as const
 
 /** Control/status can select a home without parsing configuration or discovering a teammate. */
 export function daemonHome(env: NodeJS.ProcessEnv = process.env): string {
   return env["TTT_HOME"] ?? join(homedir(), ".ttt")
 }
 
-export async function daemonSettings(): Promise<{ home: string; configRevision: string }> {
-  const settings = await resolveSettings()
+export async function daemonSettings(env: NodeJS.ProcessEnv = process.env): Promise<{ home: string; configRevision: string }> {
+  const settings = await resolveSettings(env)
   const declared = Object.fromEntries(Object.entries(settings.harnesses.declared).map(([name, preset]) => [name,
     { bin: preset.bin, ready: { source: preset.ready.source, flags: preset.ready.flags },
       limited: preset.limited ? { source: preset.limited.source, flags: preset.limited.flags } : null }]))
@@ -70,7 +74,7 @@ export function defaultSettings(home: string): Settings {
     wait: { seconds: 120, maxSeconds: 300, maxIdle: 5 },
     capture: { lines: 40, maxLines: 500 },
     lock: { timeoutMs: 10_000, staleMs: 60_000 },
-    tmux: { ...DEFAULT_TMUX_OPTIONS, badges: true },
+    tmux: { ...DEFAULT_TMUX_OPTIONS, enabled: true, badges: true },
     harnesses: shippedHarnesses(),
     currentPane: undefined,
     path: undefined,
@@ -81,13 +85,14 @@ export function defaultSettings(home: string): Settings {
 export async function resolveSettings(env: NodeJS.ProcessEnv = process.env): Promise<Settings> {
   const home = env["TTT_HOME"] ?? join(homedir(), ".ttt")
   const defaults = defaultSettings(home)
-  const found = await readSettingsFile(home)
+  const found = await readConfigFile(home)
   const settings = found ? applySettings(defaults, found.file, found.text) : defaults
   return { ...settings, currentPane: env["TMUX_PANE"], path: env["PATH"] }
 }
 
-export async function readSettingsFile(home: string): Promise<{ file: string; text: string } | undefined> {
-  for (const name of SETTINGS_FILES) {
+/** The first existing config file; a malformed one fails in `applySettings` rather than falling through. */
+export async function readConfigFile(home: string): Promise<{ file: string; text: string } | undefined> {
+  for (const name of CONFIG_FILES) {
     const file = join(home, name)
     try {
       return { file, text: await readFile(file, "utf8") }
@@ -104,44 +109,48 @@ export function applySettings(defaults: Settings, file: string, text: string): S
   if (errors[0]) {
     throw new CliError(`${file}: ${printParseErrorCode(errors[0].error)} at offset ${errors[0].offset}`, 2)
   }
-  const root = section(raw, file, "settings", ["boardRoot", "notifySeconds", "notifyOverrides", "readMax", "wait", "capture", "lock", "tmux", "harnesses"])
+  const root = section(raw, file, "settings", ["notifySeconds", "notifyOverrides", "readMax", "wait", "capture", "tmux", "harnesses"])
   const wait = section(root["wait"], file, "wait", ["seconds", "maxSeconds", "maxIdle"])
   const capture = section(root["capture"], file, "capture", ["lines", "maxLines"])
-  const lock = section(root["lock"], file, "lock", ["timeoutMs", "staleMs"])
-  const tmux = section(root["tmux"], file, "tmux", ["inputSettleMs", "postPasteMs", "enterPresses", "postSendMs", "badges"])
-  const int = (value: unknown, path: string, fallback: number): number => positiveInt(value, file, path, fallback)
-  const atLeastOne = (value: unknown, path: string, fallback: number): number => {
-    const parsed = int(value, path, fallback)
+  const tmux = section(root["tmux"], file, "tmux", ["enabled", "inputSettleMs", "postPasteMs", "enterPresses", "postSendMs", "badges"])
+  const int = (value: unknown, path: string, fallback: number, max?: number): number => positiveInt(value, file, path, fallback, max)
+  const atLeastOne = (value: unknown, path: string, fallback: number, max?: number): number => {
+    const parsed = int(value, path, fallback, max)
     if (parsed < 1) throw new CliError(`${file}: ${path} must be an integer of at least 1`, 2)
     return parsed
   }
 
+  const pacing = {
+    enabled: bool(tmux["enabled"], file, "tmux.enabled", defaults.tmux.enabled),
+    inputSettleMs: int(tmux["inputSettleMs"], "tmux.inputSettleMs", defaults.tmux.inputSettleMs, MAX_TIMER_MS),
+    postPasteMs: int(tmux["postPasteMs"], "tmux.postPasteMs", defaults.tmux.postPasteMs, MAX_TIMER_MS),
+    enterPresses: int(tmux["enterPresses"], "tmux.enterPresses", defaults.tmux.enterPresses),
+    postSendMs: int(tmux["postSendMs"], "tmux.postSendMs", defaults.tmux.postSendMs, MAX_TIMER_MS),
+    badges: bool(tmux["badges"], file, "tmux.badges", defaults.tmux.badges),
+  }
+  // One delivery sleeps settle + postPaste per press + postSend; callers add a 2 s deadline margin.
+  const deliveryMs = pacing.inputSettleMs + pacing.postPasteMs * Math.max(1, pacing.enterPresses) + pacing.postSendMs + 2000
+  if (!Number.isSafeInteger(deliveryMs)) {
+    throw new CliError(`${file}: tmux pacing inputSettleMs + postPasteMs * enterPresses + postSendMs must be at most ${Number.MAX_SAFE_INTEGER - 2000} ms`, 2)
+  }
+
   return {
     home: defaults.home,
-    boardRoot: expandHome(text_(root["boardRoot"], file, "boardRoot", defaults.boardRoot)),
-    notifySeconds: int(root["notifySeconds"], "notifySeconds", defaults.notifySeconds),
+    boardRoot: defaults.boardRoot,
+    notifySeconds: int(root["notifySeconds"], "notifySeconds", defaults.notifySeconds, MAX_SECONDS),
     notifyOverrides: notifyOverrides(root["notifyOverrides"], file),
-    readMax: atLeastOne(root["readMax"], "readMax", defaults.readMax),
+    readMax: atLeastOne(root["readMax"], "readMax", defaults.readMax, 1000),
     wait: {
-      seconds: atLeastOne(wait["seconds"], "wait.seconds", defaults.wait.seconds),
-      maxSeconds: atLeastOne(wait["maxSeconds"], "wait.maxSeconds", defaults.wait.maxSeconds),
+      seconds: atLeastOne(wait["seconds"], "wait.seconds", defaults.wait.seconds, MAX_SECONDS),
+      maxSeconds: atLeastOne(wait["maxSeconds"], "wait.maxSeconds", defaults.wait.maxSeconds, MAX_SECONDS),
       maxIdle: atLeastOne(wait["maxIdle"], "wait.maxIdle", defaults.wait.maxIdle),
     },
     capture: {
       lines: atLeastOne(capture["lines"], "capture.lines", defaults.capture.lines),
       maxLines: atLeastOne(capture["maxLines"], "capture.maxLines", defaults.capture.maxLines),
     },
-    lock: {
-      timeoutMs: int(lock["timeoutMs"], "lock.timeoutMs", defaults.lock.timeoutMs),
-      staleMs: int(lock["staleMs"], "lock.staleMs", defaults.lock.staleMs),
-    },
-    tmux: {
-      inputSettleMs: int(tmux["inputSettleMs"], "tmux.inputSettleMs", defaults.tmux.inputSettleMs),
-      postPasteMs: int(tmux["postPasteMs"], "tmux.postPasteMs", defaults.tmux.postPasteMs),
-      enterPresses: int(tmux["enterPresses"], "tmux.enterPresses", defaults.tmux.enterPresses),
-      postSendMs: int(tmux["postSendMs"], "tmux.postSendMs", defaults.tmux.postSendMs),
-      badges: bool(tmux["badges"], file, "tmux.badges", defaults.tmux.badges),
-    },
+    lock: defaults.lock,
+    tmux: pacing,
     harnesses: parseHarnesses(root["harnesses"], file),
     currentPane: defaults.currentPane,
     path: defaults.path,
@@ -159,10 +168,14 @@ function section(value: unknown, file: string, path: string, known: string[]): R
   return value as Record<string, unknown>
 }
 
-function positiveInt(value: unknown, file: string, path: string, fallback: number): number {
+/** Node timers clamp delays above 2^31-1 ms; second-valued settings stay below that once multiplied. */
+const MAX_TIMER_MS = 2 ** 31 - 1
+const MAX_SECONDS = Math.floor(MAX_TIMER_MS / 1000)
+
+function positiveInt(value: unknown, file: string, path: string, fallback: number, max = Number.MAX_SAFE_INTEGER): number {
   if (value === undefined) return fallback
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
-    throw new CliError(`${file}: ${path} must be a non-negative integer`, 2)
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > max) {
+    throw new CliError(`${file}: ${path} must be an integer from 0 to ${max}`, 2)
   }
   return value
 }
@@ -180,10 +193,7 @@ function notifyOverrides(value: unknown, file: string): Record<string, number> {
     } catch(error) {
       throw new CliError(`${file}: ${error instanceof Error ? error.message : String(error)}`, 2)
     }
-    if (typeof seconds !== "number" || !Number.isInteger(seconds) || seconds < 0) {
-      throw new CliError(`${file}: notifyOverrides.${name} must be a non-negative integer`, 2)
-    }
-    overrides[name] = seconds
+    overrides[name] = positiveInt(seconds, file, `notifyOverrides.${name}`, 0, MAX_SECONDS)
   }
   return overrides
 }
@@ -192,14 +202,4 @@ function bool(value: unknown, file: string, path: string, fallback: boolean): bo
   if (value === undefined) return fallback
   if (typeof value !== "boolean") throw new CliError(`${file}: ${path} must be true or false`, 2)
   return value
-}
-
-function text_(value: unknown, file: string, path: string, fallback: string): string {
-  if (value === undefined) return fallback
-  if (typeof value !== "string" || value === "") throw new CliError(`${file}: ${path} must be a non-empty string`, 2)
-  return value
-}
-
-function expandHome(path: string): string {
-  return path.startsWith("~/") ? join(homedir(), path.slice(2)) : path
 }

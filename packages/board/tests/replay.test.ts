@@ -114,6 +114,22 @@ function rejectsWithoutChanges(db: BoardDatabase, code: string, action: () => un
   assert.deepEqual(snapshot(db), before)
 }
 
+/** Lookup and same-key replay both refuse the saved result, leaving every table unchanged. */
+function savedResultRejected(f: { db: BoardDatabase; mail: MailboxOperations }, request: RequestV1): void {
+  rejectsWithoutChanges(f.db, "INCOMPATIBLE_RESULT", () => f.mail.lookup(request.requestId, f.db.incarnation))
+  rejectsWithoutChanges(f.db, "INCOMPATIBLE_RESULT", () => f.mail.execute(request, LATER))
+}
+
+/** Replaces the saved result with valid canonical JSON from the production encoder, then expects refusal. */
+function corruptSavedResult(f: { db: BoardDatabase; mail: MailboxOperations }, request: RequestV1, damaged: unknown): void {
+  const text = canonicalJson(damaged)
+  f.db.write((tx) => {
+    tx.run(sql`update operation_results set result=${text} where request_id=${request.requestId}`)
+    return { value: undefined, changed: true }
+  })
+  savedResultRejected(f, request)
+}
+
 // Literal frame declaration is independent of the producer's canonicalizer and size calculation.
 function frameBytes(result: unknown, request: { requestId: string; incarnation: string }, nextRequestId: string | null) {
   return Buffer.byteLength(JSON.stringify({ v: 1, callId: ALICE.teammateId, requestId: request.requestId,
@@ -547,8 +563,7 @@ for (const corrupt of ["version", "shape", "missing-pin", "wrong-pin", "body-con
       }
       return { value: undefined, changed: true }
     })
-    rejectsWithoutChanges(f.db, "INCOMPATIBLE_RESULT", () => f.mail.lookup(request.requestId, f.db.incarnation))
-    rejectsWithoutChanges(f.db, "INCOMPATIBLE_RESULT", () => f.mail.execute(request, LATER))
+    savedResultRejected(f, request)
   })
 }
 
@@ -566,13 +581,7 @@ for (const corrupt of ["read-order", "read-audit"] as const) {
     if (corrupt === "read-order") damaged.data.items.reverse()
     else first.receipt.readBy = { session: "Origin", window: "DifferentReader" }
     // Production encoder prepares valid canonical corruption; literal ordering/audit rules remain the oracle.
-    const text = canonicalJson(damaged)
-    f.db.write((tx) => {
-      tx.run(sql`update operation_results set result=${text} where request_id=${request.requestId}`)
-      return { value: undefined, changed: true }
-    })
-    rejectsWithoutChanges(f.db, "INCOMPATIBLE_RESULT", () => f.mail.lookup(request.requestId, f.db.incarnation))
-    rejectsWithoutChanges(f.db, "INCOMPATIBLE_RESULT", () => f.mail.execute(request, LATER))
+    corruptSavedResult(f, request, damaged)
   })
 }
 
@@ -585,11 +594,5 @@ test("captured send expiry cannot contradict original TTL and commit time", LIMI
   assert.ok(damaged.op === "send")
   assert.equal(damaged.data.message.expiresAt, LATER)
   damaged.data.message.expiresAt = "2026-10-23T12:00:59.000Z"
-  const text = canonicalJson(damaged)
-  f.db.write((tx) => {
-    tx.run(sql`update operation_results set result=${text} where request_id=${request.requestId}`)
-    return { value: undefined, changed: true }
-  })
-  rejectsWithoutChanges(f.db, "INCOMPATIBLE_RESULT", () => f.mail.lookup(request.requestId, f.db.incarnation))
-  rejectsWithoutChanges(f.db, "INCOMPATIBLE_RESULT", () => f.mail.execute(request, LATER))
+  corruptSavedResult(f, request, damaged)
 })

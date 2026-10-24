@@ -14,6 +14,10 @@ the `0.2.0` date records local release preparation, pending publication.
 
 ### Changed
 
+- Read configuration from `~/.ttt/config.jsonc` (or `config.json`); `config.jsonc` wins and a malformed
+  one fails instead of falling back. `settings.jsonc`/`settings.json` are no longer read. `boardRoot` and
+  `lock` are removed (boards live in `<TTT_HOME>/boards`). New `tmux.enabled` (default `true`): `false`
+  refuses `ttt create` and `ttt tmux` before any effect.
 - Raise the Node.js minimum to 26.12.1 for the Foundation SQLite runtime.
 - Package internal store code and generated schema resources alongside the single `ttt` executable;
   portable installations retain the complete package directory.

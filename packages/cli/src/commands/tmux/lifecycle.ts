@@ -111,7 +111,7 @@ function pickHarness(settings: HarnessSettings, requested: string): ResolvedHarn
   const declared = Object.keys(settings.declared).join(", ")
   const where = settings.source === "shipped" ? `shipped: ${declared}` : `declared in ${settings.source}: ${declared}`
   if (requested === "") {
-    if (settings.defaultName === undefined) throw usageError(`no default harness; set harnesses.NAME.default to true in ${settings.source === "shipped" ? "~/.ttt/settings.jsonc" : settings.source} (${where})`)
+    if (settings.defaultName === undefined) throw usageError(`no default harness; set harnesses.NAME.default to true in ${settings.source === "shipped" ? "~/.ttt/config.jsonc" : settings.source} (${where})`)
     return settings.declared[settings.defaultName]!
   }
   const found = Object.hasOwn(settings.declared, requested) ? settings.declared[requested] : undefined

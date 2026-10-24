@@ -32,7 +32,7 @@ RUN node .orchestrator/scripts/prepare-verification.mjs
 
 FROM dependencies AS verify
 COPY --from=tmux-build /usr/local/bin/tmux /usr/local/bin/tmux
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json tsconfig.base.json eslint.config.mjs README.md LICENSE ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json tsconfig.base.json eslint.config.mjs .jscpd.json README.md LICENSE ./
 COPY packages/ packages/
 COPY docs/ docs/
 COPY skills/ skills/

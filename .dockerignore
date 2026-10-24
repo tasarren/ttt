@@ -6,6 +6,7 @@
 !tsconfig.json
 !tsconfig.base.json
 !eslint.config.mjs
+!.jscpd.json
 !README.md
 !LICENSE
 !packages/

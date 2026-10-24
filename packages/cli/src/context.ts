@@ -9,6 +9,7 @@ import { CliError, usageError } from "./cli-error.ts"
 import { generateSeatName, mailboxNames } from "./commands/tmux/names.ts"
 import { resolveSettings } from "./settings.ts"
 import type { Settings } from "./settings.ts"
+import { assertTmuxEnabled } from "./tmux-context.ts"
 
 /** Everything a command needs, wired once per invocation. */
 export interface Context {
@@ -46,6 +47,7 @@ export const NOTIFIER_NAME = "ttt"
 
 export async function createContext(overrides: GlobalOverrides, binPath: string): Promise<Context> {
   const settings = await resolveSettings()
+  assertTmuxEnabled(settings)
   const tmux = new Tmux(settings.tmux)
 
   let session: string

@@ -14,14 +14,15 @@ import { StringDecoder } from "node:string_decoder"
 import { Board, assertName, isErrno, withDirectoryLock } from "@ttt/board"
 import type { BoardObservation, MessageReceipt } from "@ttt/board"
 import { Tmux, ControlClient, OptionScope, createRunner, resolveAgent } from "@ttt/tmux"
-import type { TmuxServer } from "@ttt/tmux"
+import type { TmuxRunner, TmuxServer } from "@ttt/tmux"
 import { parseJsonc, validateContract, timeline, receiptStates } from "@ttt/ui"
 import type { LayoutFile, SettingsFile, InboxSummary, TimelineEntry } from "@ttt/ui"
 import { WebAction, ACTION_SCHEMA, SOURCE_WRITE_SCHEMA, INPUT_SCHEMA, serializeState, boardViews } from "@ttt/webapp"
 import type { ActionRequest, WebState, TerminalEvent, SourceDocument } from "@ttt/webapp"
-import { resolveSettings, readSettingsFile, applySettings, defaultSettings } from "./settings.ts"
+import { resolveSettings, readConfigFile, applySettings, defaultSettings } from "./settings.ts"
 import type { Settings } from "./settings.ts"
 import { listLayouts, layoutPath, parseLayout } from "./layout.ts"
+import { assertTmuxEnabled } from "./tmux-context.ts"
 
 const validator = new Ajv2020({ allErrors: true })
 const validAction = validator.compile<ActionRequest>(ACTION_SCHEMA)
@@ -36,7 +37,9 @@ const object = (value: unknown): value is Record<string, unknown> => typeof valu
 /** Local host composition: settings stay CLI-owned; board observation never marks agent mail read. */
 export async function createWebApp(initialSettings?: Settings, server: TmuxServer = {}) {
   let settings = initialSettings ?? await resolveSettings()
-  const runTmux = createRunner(server)
+  const run = createRunner(server)
+  // Re-read settings may disable tmux at any time; refuse before any tmux process starts.
+  const runTmux: TmuxRunner = async args => { assertTmuxEnabled(settings); return run(args) }
   let tmux = new Tmux(settings.tmux, runTmux)
   const token = randomUUID()
   let revision = 0
@@ -76,7 +79,7 @@ export async function createWebApp(initialSettings?: Settings, server: TmuxServe
       throw error
     })
     const boardNames = names.filter(entry => entry.isDirectory() && /^[A-Za-z0-9_-]+$/.test(entry.name)).map(entry => entry.name).sort()
-    const sessions = await Promise.all((await tmux.inventory.listSessions()).map(session => tmux.inventory.tree(session.name).catch(() => undefined)))
+    const sessions = !settings.tmux.enabled ? [] : await Promise.all((await tmux.inventory.listSessions()).map(session => tmux.inventory.tree(session.name).catch(() => undefined)))
     const live = sessions.filter((session): session is NonNullable<typeof session> => session !== undefined)
     const unreadCounts: Record<string, number> = {}
     if (pageName === "sessions") for (const session of live) {
@@ -170,7 +173,7 @@ export async function createWebApp(initialSettings?: Settings, server: TmuxServe
       const parsed = parseJsonc<LayoutFile>(source)
       if (!parsed.errors.length && !validateContract("LayoutFile", parsed.value).length && parsed.value) layouts[name] = { source, value: parsed.value, etag: digest(source) }
     }
-    const found = await readSettingsFile(settings.home)
+    const found = await readConfigFile(settings.home)
     const source = found?.text ?? "{}\n"
     const value = parseJsonc<SettingsFile>(source).value ?? {}
     const geometry: Record<string, string> = {}
@@ -229,12 +232,12 @@ export async function createWebApp(initialSettings?: Settings, server: TmuxServe
   app.put("/api/settings", async c => {
     const request = await body(c)
     if (!validSource(request)) throw new Error("source and etag required; no additional fields allowed")
-    const found = await readSettingsFile(settings.home)
-    const path = found?.file ?? join(settings.home, "settings.jsonc")
+    const found = await readConfigFile(settings.home)
+    const path = found?.file ?? join(settings.home, "config.jsonc")
     const source = request["source"]
     const etag = request["etag"]
     const saved = await withDirectoryLock(`${path}.web.lock`, settings.lock, async() => {
-      const current = await readSettingsFile(settings.home)
+      const current = await readConfigFile(settings.home)
       if (digest(current?.text ?? "{}\n") !== etag || (current && current.file !== path)) return false
       applySettings(defaultSettings(settings.home), path, source)
       await atomicSource(path, source)

@@ -30,6 +30,7 @@ catalogs:
     eslint-plugin-import-x: 4.17.1
     eslint-plugin-unused-imports: 4.4.1
     globals: 17.11.0
+    jscpd: 5.3.3
     tsdown: 0.23.2
     drizzle-kit: 1.0.0-rc.5
     typescript: 6.0.3

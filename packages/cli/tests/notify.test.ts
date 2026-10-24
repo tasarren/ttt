@@ -75,6 +75,25 @@ for (const action of ["arrival", "read", "wait", "replacement"] as const) {
   })
 }
 
+/** A fresh home whose board holds one message from A to B, plus a context that runs as `sender`. */
+async function sentToB(body: string, urgent = false) {
+  const home = await mkdtemp(join(tmpdir(), "ttt-notify-"))
+  homes.push(home)
+  const sessionRoot = join(home, "boards", "work")
+  const board = new Board({ sessionRoot, notifySeconds: 0, lock: { timeoutMs: 2_000, staleMs: 60_000 } })
+  const sent = await board.send("A", ["B"], body, {
+    kind: MessageKind.Message,
+    priority: urgent ? MessagePriority.Urgent : MessagePriority.Normal,
+    replyExpected: true,
+  })
+  const context = (tmux: Tmux, sender = "ttt"): Context => ({
+    settings: defaultSettings(home), session: "work", senderName: sender, windowName: sender,
+    senderId: "", senderPane: "", claimed: false, actor: undefined, via: "override",
+    tmux, board, binPath: join(home, "no-such-bin.mjs"),
+  })
+  return { sessionRoot, board, sent, context }
+}
+
 /** A tmux server that lists window B but fails every paste. */
 function failingTmux(): Tmux {
   return new Tmux(NO_WAIT, async(args) => {
@@ -84,31 +103,9 @@ function failingTmux(): Tmux {
 }
 
 test("a failed paste re-arms a live marker instead of stranding the burst", async() => {
-  const home = await mkdtemp(join(tmpdir(), "ttt-notify-"))
-  homes.push(home)
-  const sessionRoot = join(home, "boards", "work")
-  const board = new Board({ sessionRoot, notifySeconds: 0, lock: { timeoutMs: 2_000, staleMs: 60_000 } })
-  const sent = await board.send("A", ["B"], "hi", {
-    kind: MessageKind.Message,
-    priority: MessagePriority.Normal,
-    replyExpected: true,
-  })
+  const { sessionRoot, board, sent, context } = await sentToB("hi")
   const token = sent.notifications[0]!.token
-  const ctx: Context = {
-    settings: defaultSettings(home),
-    session: "work",
-    senderName: "ttt",
-    windowName: "ttt",
-    senderId: "",
-    senderPane: "",
-    claimed: false,
-    actor: undefined,
-    via: "override",
-    tmux: failingTmux(),
-    board,
-    binPath: join(home, "no-such-bin.mjs"),
-  }
-  await notify(["--target", "B", "--token", token], ctx)
+  await notify(["--target", "B", "--token", token], context(failingTmux()))
   const marker = JSON.parse(await readFile(join(sessionRoot, "state", "B.notification.json"), "utf8")) as { token: string }
   assert.notEqual(marker.token, token, "a fresh token owns the burst after the failed paste")
   assert.equal(await board.unreadCount("B"), 1, "the message stays unread")
@@ -129,33 +126,11 @@ function countingTmux(pasted: { count: number }, gui = false): Tmux {
 }
 
 test("a notifier that fires while the target waits pastes nothing and drops the marker", async() => {
-  const home = await mkdtemp(join(tmpdir(), "ttt-notify-"))
-  homes.push(home)
-  const sessionRoot = join(home, "boards", "work")
-  const board = new Board({ sessionRoot, notifySeconds: 0, lock: { timeoutMs: 2_000, staleMs: 60_000 } })
-  const sent = await board.send("A", ["B"], "hi", {
-    kind: MessageKind.Message,
-    priority: MessagePriority.Normal,
-    replyExpected: true,
-  })
+  const { sessionRoot, board, sent, context } = await sentToB("hi")
   const token = sent.notifications[0]!.token
   const withdraw = await board.announcePresence("B", "any")
   const pasted = { count: 0 }
-  const ctx: Context = {
-    settings: defaultSettings(home),
-    session: "work",
-    senderName: "ttt",
-    windowName: "ttt",
-    senderId: "",
-    senderPane: "",
-    claimed: false,
-    actor: undefined,
-    via: "override",
-    tmux: countingTmux(pasted),
-    board,
-    binPath: join(home, "no-such-bin.mjs"),
-  }
-  await notify(["--target", "B", "--token", token], ctx)
+  await notify(["--target", "B", "--token", token], context(countingTmux(pasted)))
   assert.equal(pasted.count, 0, "the waiter delivers its own mail")
   await assert.rejects(readFile(join(sessionRoot, "state", "B.notification.json"), "utf8"), "the marker is dropped")
   assert.equal(await board.unreadCount("B"), 1, "the message stays unread and unnotified")
@@ -163,64 +138,19 @@ test("a notifier that fires while the target waits pastes nothing and drops the 
 })
 
 test("a gui seat swallows the batched paste and its marker without a re-arm", async() => {
-  const home = await mkdtemp(join(tmpdir(), "ttt-notify-"))
-  homes.push(home)
-  const sessionRoot = join(home, "boards", "work")
-  const board = new Board({ sessionRoot, notifySeconds: 0, lock: { timeoutMs: 2_000, staleMs: 60_000 } })
-  const sent = await board.send("A", ["B"], "hi", {
-    kind: MessageKind.Message,
-    priority: MessagePriority.Normal,
-    replyExpected: true,
-  })
+  const { sessionRoot, board, sent, context } = await sentToB("hi")
   const token = sent.notifications[0]!.token
   const pasted = { count: 0 }
-  const ctx: Context = {
-    settings: defaultSettings(home),
-    session: "work",
-    senderName: "ttt",
-    windowName: "ttt",
-    senderId: "",
-    senderPane: "",
-    claimed: false,
-    actor: undefined,
-    via: "override",
-    tmux: countingTmux(pasted, true),
-    board,
-    binPath: join(home, "no-such-bin.mjs"),
-  }
-  await notify(["--target", "B", "--token", token], ctx)
+  await notify(["--target", "B", "--token", token], context(countingTmux(pasted, true)))
   assert.equal(pasted.count, 0, "a gui seat has no reader on its pane")
   await assert.rejects(readFile(join(sessionRoot, "state", "B.notification.json"), "utf8"), "the marker is cancelled, not re-armed")
   assert.equal(await board.unreadCount("B"), 1, "the message waits unread for a background read")
 })
 
 test("an urgent paste is skipped for a gui seat and the mail waits unread", async() => {
-  const home = await mkdtemp(join(tmpdir(), "ttt-notify-"))
-  homes.push(home)
-  const sessionRoot = join(home, "boards", "work")
-  const board = new Board({ sessionRoot, notifySeconds: 0, lock: { timeoutMs: 2_000, staleMs: 60_000 } })
-  const sent = await board.send("A", ["B"], "now", {
-    kind: MessageKind.Message,
-    priority: MessagePriority.Urgent,
-    replyExpected: true,
-  })
-  const message = sent.message
+  const { board, sent, context } = await sentToB("now", true)
   const pasted = { count: 0 }
-  const ctx: Context = {
-    settings: defaultSettings(home),
-    session: "work",
-    senderName: "A",
-    windowName: "A",
-    senderId: "",
-    senderPane: "",
-    claimed: false,
-    actor: undefined,
-    via: "override",
-    tmux: countingTmux(pasted, true),
-    board,
-    binPath: join(home, "no-such-bin.mjs"),
-  }
-  await pushUrgent(ctx, message, new Map([["B", {
+  await pushUrgent(context(countingTmux(pasted, true), "A"), sent.message, new Map([["B", {
     window: { id: "@2", name: "B" },
     seat: { windowId: "@2", windowName: "B", paneId: "%5", registered: false },
   }]]))

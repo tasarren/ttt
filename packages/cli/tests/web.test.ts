@@ -11,7 +11,7 @@ import { defaultSettings } from "../src/settings.ts"
 test("local Webapp validates requests and preserves JSONC with conflict protection", async() => {
   const home = await mkdtemp(join(tmpdir(), "ttt-web-"))
   const source = "{\n  // human comment\n  \"notifySeconds\": 5\n}\n"
-  await writeFile(join(home, "settings.jsonc"), source)
+  await writeFile(join(home, "config.jsonc"), source)
   const settings = defaultSettings(home)
   const board = new Board({ sessionRoot: join(settings.boardRoot, "probe"), notifySeconds: settings.notifySeconds, lock: settings.lock })
   for (let index = 0; index < 55; index++) await board.send("sender", ["recipient"], `body ${index}`, { kind: "message", replyExpected: false, priority: index === 0 ? "urgent" : "normal" })
@@ -56,7 +56,7 @@ test("local Webapp validates requests and preserves JSONC with conflict protecti
     const next = source.replace(": 5", ": 6")
     const result = await host.app.request("http://127.0.0.1/api/settings", { method: "PUT", headers, body: JSON.stringify({ source: next, etag: state.settings.etag }) })
     assert.equal(result.status, 200)
-    assert.equal(await readFile(join(home, "settings.jsonc"), "utf8"), next)
+    assert.equal(await readFile(join(home, "config.jsonc"), "utf8"), next)
     assert.equal((await host.app.request("http://127.0.0.1/api/settings", { method: "PUT", headers, body: JSON.stringify({ source, etag: state.settings.etag }) })).status, 409)
     const latest = await host.state(new URL("http://127.0.0.1/settings"))
     const concurrent = await Promise.all([7, 8].map(async value => host.app.request("http://127.0.0.1/api/settings", { method: "PUT", headers, body: JSON.stringify({ source: source.replace(": 5", `: ${value}`), etag: latest.settings.etag }) })))

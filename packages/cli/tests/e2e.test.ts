@@ -50,7 +50,7 @@ async function paneShows(window: string, needle: string, timeoutMs = 10_000): Pr
 
 before(async() => {
   home = await mkdtemp(join(tmpdir(), "ttt-e2e-"))
-  await writeFile(join(home, "settings.jsonc"), `{
+  await writeFile(join(home, "config.jsonc"), `{
     // fast timings for the test
     "notifySeconds": 1,
     "tmux": { "inputSettleMs": 50, "postPasteMs": 50, "enterPresses": 1, "postSendMs": 50 },
@@ -392,7 +392,7 @@ test("duplicate names flag the loser; around shows context", async() => {
 })
 
 test("per-window notify overrides change the send receipt", async() => {
-  const settings = join(home, "settings.jsonc")
+  const settings = join(home, "config.jsonc")
   const original = await readFile(settings, "utf8")
   await writeFile(settings, "{\"notifySeconds\": 1, \"notifyOverrides\": {\"B\": 7}}")
   const queued = await ttt("A", "send", "B", "--", "override probe")
@@ -401,7 +401,8 @@ test("per-window notify overrides change the send receipt", async() => {
   assert.match(await ttt("A", "send", "B", "--", "backoff probe"), /joins pending batch|notify in ~1s/)
 })
 
-test("send --wait returns the reply in-turn and no paste reaches the waiter", async() => {
+/** Empties both mailboxes and clears both panes, so paste assertions see only this test's output. */
+async function quietPanes(): Promise<void> {
   await ttt("A", "ack", "--all").catch(() => undefined)
   await ttt("B", "ack", "--all").catch(() => undefined)
   await ttt("A", "read").catch(() => undefined)
@@ -410,6 +411,10 @@ test("send --wait returns the reply in-turn and no paste reaches the waiter", as
     await tmux("clear-history", "-t", pane)
     await tmux("send-keys", "-t", pane, "clear", "Enter")
   }
+}
+
+test("send --wait returns the reply in-turn and no paste reaches the waiter", async() => {
+  await quietPanes()
 
   // A asks and blocks. Meanwhile B receives a normal notification, reads, replies.
   const asking = ttt("A", "send", "B", "--wait", "--timeout", "20", "--", "what is the answer?")
@@ -513,7 +518,7 @@ test("read --wait is never pasted: direct, pre-armed, and urgent mail all arrive
 
   // Pre-armed: the marker for an idle mailbox dies when the wait starts, so a thread waiter's
   // other-thread mail never prompts either.
-  const settings = join(home, "settings.jsonc")
+  const settings = join(home, "config.jsonc")
   const original = await readFile(settings, "utf8")
   await writeFile(settings, original.replace("\"notifySeconds\": 1,", "\"notifySeconds\": 6,"))
   try {
@@ -542,7 +547,7 @@ test("read --wait is never pasted: direct, pre-armed, and urgent mail all arrive
 })
 
 test("empty read --waits ramp the next wait to the cap; arrival resets", async() => {
-  const settings = join(home, "settings.jsonc")
+  const settings = join(home, "config.jsonc")
   const original = await readFile(settings, "utf8")
   await writeFile(settings, "{\"notifySeconds\": 1, \"wait\": {\"seconds\": 2, \"maxSeconds\": 4}}")
   try {
@@ -566,7 +571,7 @@ test("empty read --waits ramp the next wait to the cap; arrival resets", async()
 })
 
 test("read --wait exits idle after maxIdle empty waits; pending mail still delivers", async() => {
-  const settings = join(home, "settings.jsonc")
+  const settings = join(home, "config.jsonc")
   const original = await readFile(settings, "utf8")
   await writeFile(settings, "{\"notifySeconds\": 1, \"wait\": {\"seconds\": 2, \"maxSeconds\": 4, \"maxIdle\": 2}}")
   try {
@@ -687,7 +692,7 @@ test("tmux setup creates a normalized session, the hook normalizes new windows, 
     assert.match(report, /^warn clients: no client attached/m)
     if (firstHistory < 10_000) assert.match(report, new RegExp(`keeps only ${firstHistory} lines of history`))
     assert.match(report, /^ok {3}window HUMAN: unregistered: pane 1 receives until something there runs ttt$/m)
-    assert.match(report, /^ok {3}harnesses: shell, codex; declared in .*settings\.jsonc; default shell$/m)
+    assert.match(report, /^ok {3}harnesses: shell, codex; declared in .*config\.jsonc; default shell$/m)
     assert.match(report, /^ok {3}harness shell: \/.*\/sh$/m, "the declared bin is resolved on PATH")
     assert.doesNotMatch(report, /^FAIL/m)
     await assert.rejects(outside("--session", "team", "tmux", "doctor", "--strict"), /doctor found problems in team/)
@@ -766,7 +771,7 @@ test("tmux setup creates a normalized session, the hook normalizes new windows, 
     assert.match(await outside("--session", "team", "create", "--window", "CODER", "--harness", "shell"), /^created CODER @\d+ pane %\d+ \(shell, ready after \d+\.\ds\)$/)
     await assert.rejects(outside("--session", "team", "create", "--window", "CODER", "--", "sh"), /window already exists: team:CODER/)
     await assert.rejects(outside("--session", "team", "create", "--window", "THIRTEEN-CHAR"), /longer than 12 characters/)
-    await assert.rejects(outside("--session", "team", "create", "--window", "X", "--harness", "nope"), /unknown harness "nope"; declared in .*settings\.jsonc: shell, codex/)
+    await assert.rejects(outside("--session", "team", "create", "--window", "X", "--harness", "nope"), /unknown harness "nope"; declared in .*config\.jsonc: shell, codex/)
     await assert.rejects(outside("--session", "team", "create", "--window", "X", "--ready", "x"), /shells do not wait; readiness options need --harness or -- COMMAND/)
     await assert.rejects(outside("--session", "team", "create"), /create needs exactly one of --window or --pane/)
     await assert.rejects(outside("--session", "team", "create", "--window", "X", "--pane", "t"), /exactly one of/)
@@ -845,14 +850,7 @@ test("tmux setup creates a normalized session, the hook normalizes new windows, 
 })
 
 test("cancel retracts unread mail: no paste, empty-read count, --replace batch, replies", async() => {
-  await ttt("A", "ack", "--all").catch(() => undefined)
-  await ttt("B", "ack", "--all").catch(() => undefined)
-  await ttt("A", "read").catch(() => undefined)
-  await ttt("B", "read").catch(() => undefined)
-  for (const pane of [panes["A"]!, panes["B"]!]) {
-    await tmux("clear-history", "-t", pane)
-    await tmux("send-keys", "-t", pane, "clear", "Enter")
-  }
+  await quietPanes()
   await sleep(200)
 
   // A cancels within the batching window: the notifier fires, finds nothing fresh, and paints nothing.
@@ -972,7 +970,7 @@ test("create and tmux help work without settings or a tmux context", async() => 
   const env: NodeJS.ProcessEnv = { ...process.env, TTT_HOME: helpHome }
   delete env["TMUX"]
   delete env["TMUX_PANE"]
-  await writeFile(join(helpHome, "settings.jsonc"), "{invalid settings")
+  await writeFile(join(helpHome, "config.jsonc"), "{invalid settings")
   try {
     for (const command of ["create", "tmux"]) {
       for (const flag of ["--help", "-h"]) {

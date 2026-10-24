@@ -351,9 +351,14 @@ errors.
 
 ## Settings
 
-Optional file `~/.ttt/settings.jsonc` (or `settings.json`). Comments and trailing commas are allowed.
-Unknown keys are rejected so typos surface immediately. `TTT_HOME` moves the whole directory.
-Copy the example below to `~/.ttt/settings.jsonc` for every general setting and its default value.
+Optional file `~/.ttt/config.jsonc` (or `config.json`). Comments and trailing commas are allowed.
+`config.jsonc` wins when both exist; if it is malformed the command fails rather than falling back to
+`config.json`. Unknown keys are rejected so typos surface immediately. `TTT_HOME` moves the whole
+directory; boards always live in `<TTT_HOME>/boards`. Old `settings.jsonc`/`settings.json` files are no
+longer read; they are input for migration only, and their `boardRoot` and `lock` keys have no replacement.
+Each command reads the current file. A running daemon keeps the revision it started with until
+`ttt daemon restart`. Reading config never rewrites it; edits are yours.
+Copy the example below to `~/.ttt/config.jsonc` for every general setting and its default value.
 Harness presets inherit `bin` and `ready`; add either key to override it. The example selects
 `opencode2` as default; remove `harnesses` for no default.
 
@@ -368,15 +373,14 @@ vocabulary (agent, seat, second agent, registered, scratch window) is stated in
   "notifySeconds": 20,
   "notifyOverrides": {},                  // per-window batching windows, e.g. { "WATCHER": 10 }
   "readMax": 10,
-  "boardRoot": "~/.ttt/boards",
   "capture": { "lines": 40, "maxLines": 500 },
-  "lock": { "timeoutMs": 10000, "staleMs": 60000 },
   "wait": {
     "seconds": 120,         // default --timeout for --wait
     "maxSeconds": 300,      // upper bound for --timeout
     "maxIdle": 5            // consecutive empty read --waits before the next one exits idle
   },
   "tmux": {
+    "enabled": true,        // false refuses every tmux operation before it has any effect
     "inputSettleMs": 800,   // after clearing the target's input line
     "postPasteMs": 500,     // after the paste and between Enter presses
     "enterPresses": 3,      // slow TUIs swallow the first Enter
@@ -394,17 +398,15 @@ vocabulary (agent, seat, second agent, registered, scratch window) is stated in
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `boardRoot` | string | `~/.ttt/boards` | Boards live at `<boardRoot>/<session>`. `~/` is expanded. |
 | `notifySeconds` | integer | `20` | Batching window for normal messages. |
 | `notifyOverrides` | object | `{}` | Per-window batching windows (`{ NAME: seconds }`), else `notifySeconds`. |
 | `readMax` | integer >= 1 | `10` | Default `--max` for `ttt read`. |
 | `capture.lines` | integer >= 1 | `40` | Default `--lines` for `ttt capture`. |
 | `capture.maxLines` | integer >= 1 | `500` | Upper bound for `--lines`. |
-| `lock.timeoutMs` | integer | `10000` | How long a command waits for a busy mailbox. |
-| `lock.staleMs` | integer | `60000` | A lock older than this is treated as abandoned. |
 | `wait.seconds` | integer >= 1 | `120` | Default `--timeout` for `--wait`. |
 | `wait.maxSeconds` | integer >= 1 | `300` | Upper bound for `--timeout`; keeps an agent from freezing indefinitely. |
 | `wait.maxIdle` | integer >= 1 | `5` | Consecutive empty `read --wait`s before the next one exits idle instead of waiting. |
+| `tmux.enabled` | boolean | `true` | `false` makes `ttt create` and `ttt tmux` commands fail with exit 2 before any effect; help still works. |
 | `tmux.inputSettleMs` | integer | `800` | See above. |
 | `tmux.postPasteMs` | integer | `500` | See above. |
 | `tmux.enterPresses` | integer | `3` | See above. |
@@ -434,10 +436,10 @@ allowed before the command; `--from` is rejected; running outside tmux is fine.
 `@ttt_setup` marker and session record; every profile option (assert-only ones warn, pinned ones
 FAIL with a `tmux set-option ...` fix); the hook; the hook binary path; run-shell failures from
 `tmux show-messages`; the harnesses section
-(`ok harnesses: opencode2, opencode, claude, codex; declared in /home/haze/.ttt/settings.jsonc; default opencode2`
+(`ok harnesses: opencode2, opencode, claude, codex; declared in /home/haze/.ttt/config.jsonc; default opencode2`
 — or `; shipped presets (no harnesses section in settings); default none (a bare --harness is refused)`
 — then per harness `ok harness opencode2: /home/haze/.config/scripts/bin/opencode2` or
-`warn harness gemini: bin "gemini" not found on PATH`, fix `install it, or set harnesses.gemini.bin in settings`);
+`warn harness gemini: bin "gemini" not found on PATH`, fix `install it, or set harnesses.gemini.bin in config`);
 per window (`ok window MUSE: unregistered: pane 1 receives until something there runs ttt` — ok, no
 fix; `warn window X: pane %id is stamped @ttt_agent=Y, also the name of window @id; messages to Y
 land here, not there` — a second agent named like a window; fix: clear the stamp, then register it

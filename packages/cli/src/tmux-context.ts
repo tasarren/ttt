@@ -3,6 +3,7 @@ import { Tmux } from "@ttt/tmux"
 import { TTT_VERSION } from "./version.ts"
 import type { TmuxContext } from "@ttt/tmux"
 
+import { CliError } from "./cli-error.ts"
 import { resolveSettings } from "./settings.ts"
 import type { Settings } from "./settings.ts"
 
@@ -26,8 +27,14 @@ export interface TmuxVerbContext {
 
 export type TmuxVerb = (argv: string[], ctx: TmuxVerbContext) => Promise<void>
 
+/** Every tmux consumer calls this before constructing a client, detecting a pane or running tmux. */
+export function assertTmuxEnabled(settings: Settings): void {
+  if (!settings.tmux.enabled) throw new CliError("tmux is disabled by tmux.enabled: false in config", 2)
+}
+
 export async function createTmuxContext(sessionOverride: string | undefined, binPath: string): Promise<TmuxVerbContext> {
   const settings = await resolveSettings()
+  assertTmuxEnabled(settings)
   const tmux = new Tmux(settings.tmux)
   await tmux.requireVersion()
   // Outside tmux there is nothing to detect; `setup` is expected to run from there.
