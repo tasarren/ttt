@@ -212,3 +212,17 @@ export const operationResultBodies = sqliteTable("operation_result_bodies", {
   check("operation_result_bodies_position", sql`${t.position} >= 0`),
   index("operation_result_bodies_message").on(t.messageId),
 ])
+
+/** One completed offline import; exact source evidence remains alongside normalized domain rows. */
+export const importLedger = sqliteTable("import_ledger", {
+  id: integer("id").primaryKey(),
+  importedAt: text("imported_at").notNull(),
+  sourceDigest: text("source_digest").notNull(),
+  sourceManifest: text("source_manifest").notNull(),
+  identityMapping: text("identity_mapping").notNull(),
+  report: text("report").notNull(),
+}, (t) => [
+  check("import_ledger_singleton", sql`${t.id} = 1`),
+  check("import_ledger_imported_at", stamp(t.importedAt)),
+  check("import_ledger_source_digest", sha256(t.sourceDigest)),
+])

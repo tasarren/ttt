@@ -7,6 +7,8 @@ the `0.2.0` date records local release preparation, pending publication.
 
 ### Added
 
+- Atomic offline JSON import through the internal migrations library, with source preservation and an
+  eleven-table schema including provenance. The public migration command is not switched yet.
 - Shared SQLite-owner lifecycle commands: `daemon start`, `status`, `stop`, `restart`, and foreground
   `--daemon`. Startup uses canonical-home ownership and a temporary guardian; instance-targeted control
   remains available when the application store cannot be opened. Existing message commands remain on

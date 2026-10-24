@@ -82,6 +82,10 @@ shutdown timeout does not prove the owner stopped. The daemon log lives at `TTT_
 See [CHANGELOG.md](https://github.com/tasarren/ttt/blob/main/CHANGELOG.md) for release history,
 unreleased changes, and upgrade notes.
 
+The `@ttt/migrations` library creates an eleven-table SQLite store atomically from validated JSON
+history, including import provenance, while preserving source files. The public migration command is
+not switched yet. See [development](docs/development.md) for current library boundaries.
+
 Check a checkout with the same isolated Docker matrix as CI (no host Node/tmux setup needed):
 
 ```sh

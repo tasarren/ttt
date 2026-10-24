@@ -3,6 +3,8 @@ import type { SessionBoards } from "./manifest.ts"
 
 export { CURRENT_SCHEMA_VERSION, MIGRATION_STEPS, PRE_LEDGER_VERSION }
 export type { MigrationStep, SessionBoards } from "./manifest.ts"
+export { importBoards } from "./import.ts"
+export type { ImportReport } from "./import.ts"
 
 export interface MigrateOptions {
   dryRun: boolean
