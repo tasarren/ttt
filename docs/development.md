@@ -135,6 +135,22 @@ All generated files and private tmux servers stay in disposable containers; Dock
 and build cache for subsequent runs. CI runs the same script; release verification reuses that workflow.
 The required `check` job aggregates the matrix and succeeds only when every version passes.
 
+For repeated focused tests, `dev-test` runs the prepared image with the live repository mounted. Named
+volumes hold dependencies, build output and scratch space, so the host repository and host `node_modules`
+stay untouched. Start it once, then repeat commands through `exec`:
+
+```sh
+docker compose up -d --build dev-test
+docker compose exec dev-test sh .orchestrator/scripts/verification/foundation-store/source-tests.sh packages/cli/tests/recovery.test.ts
+docker compose exec dev-test pnpm run typecheck
+docker compose down          # keep the dependency volumes for the next run
+```
+
+The first start seeds the dependency volume with `pnpm install --offline --frozen-lockfile` from the
+image store; the container has no external network. Rebuild the image and rerun `up -d --build dev-test`
+after a manifest or lock change. `docker compose down -v` discards the dependency volumes; use it only to
+reset a broken dependency state. The `verify` service remains the clean, no-host-mount check.
+
 The product stage bootstraps the checksum-verified pnpm release because Node 26 does not bundle Corepack.
 The separate historical-fixture stage retains Node 24.11.0, explicit Corepack pnpm 11.24.0 and each fixture's
 frozen lockfile. It prepares dependencies and generated imports without running experiments. Offline test

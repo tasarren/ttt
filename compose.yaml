@@ -8,3 +8,35 @@ services:
         TMUX_VERSION: ${TMUX_VERSION:-3.4}
     init: true
     network_mode: none
+
+  # Developer focused-test loop over the live worktree. Only source, tests, scripts and root config are
+  # bind-mounted, so dependencies, build output and scratch space stay inside the container.
+  # Start once with `docker compose up -d dev-test`, then repeat `docker compose exec dev-test ...`.
+  # Rebuild the image after a manifest or lock change.
+  dev-test:
+    image: ttt-verify:tmux-${TMUX_VERSION:-3.4}
+    init: true
+    network_mode: none
+    working_dir: /workspace
+    environment:
+      # The image already holds the frozen dependency tree; never reinstall during a run.
+      PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: "false"
+    volumes:
+      - ./package.json:/workspace/package.json
+      - ./tsconfig.json:/workspace/tsconfig.json
+      - ./tsconfig.base.json:/workspace/tsconfig.base.json
+      - ./eslint.config.mjs:/workspace/eslint.config.mjs
+      - ./.jscpd.json:/workspace/.jscpd.json
+      - ./.orchestrator/scripts:/workspace/.orchestrator/scripts
+      - ./packages/board/src:/workspace/packages/board/src
+      - ./packages/board/tests:/workspace/packages/board/tests
+      - ./packages/board/migrations:/workspace/packages/board/migrations
+      - ./packages/cli/src:/workspace/packages/cli/src
+      - ./packages/cli/tests:/workspace/packages/cli/tests
+      - ./packages/migrations/src:/workspace/packages/migrations/src
+      - ./packages/migrations/tests:/workspace/packages/migrations/tests
+      - ./packages/tmux/src:/workspace/packages/tmux/src
+      - ./packages/tmux/tests:/workspace/packages/tmux/tests
+      - ./packages/ui-lib/src:/workspace/packages/ui-lib/src
+      - ./packages/webapp/src:/workspace/packages/webapp/src
+    command: ["sleep", "infinity"]
