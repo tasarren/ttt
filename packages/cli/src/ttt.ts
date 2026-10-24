@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto"
 import { resolve } from "node:path"
 
 import { CliError } from "./cli-error.ts"
+import { config } from "./commands/config.ts"
 import { candidate, guardian } from "./daemon/guardian.ts"
 import { daemonStatus, restartDaemon, startDaemon, stopDaemon } from "./daemon/start.ts"
 import { main } from "./main.ts"
@@ -13,6 +14,10 @@ const DAEMON_USAGE = "usage: ttt daemon start|status|stop|restart\n       ttt --
 
 async function run(argv: string[], binPath: string): Promise<void> {
   const [command, ...args] = argv
+  if (command === "config") {
+    await config(args)
+    return
+  }
   if (command === "--ttt-guardian" || command === "--ttt-candidate") {
     const [home, instanceId, configRevision] = args
     if (args.length !== 3 || !home?.startsWith("/") || !isUuid(instanceId)

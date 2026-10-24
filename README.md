@@ -79,15 +79,14 @@ Stop targets the observed daemon instance and waits for positive ownership-relea
 unreachable or incompatible owner is reported, never replaced or killed from a PID file. A startup or
 shutdown timeout does not prove the owner stopped. The daemon log lives at `TTT_HOME/logs/daemon.log`.
 
+The internal daemon transport serves versioned mailbox operations and observations with bounded queues,
+exact replay and validated body streams. Its SQLite schema has eleven tables, including an offline-import
+provenance ledger. The `@ttt/migrations` library can create an imported store atomically from validated JSON
+history while preserving source files. Public message and migration command cutover follows separately;
+see [development](docs/development.md) for the current library boundaries.
+
 See [CHANGELOG.md](https://github.com/tasarren/ttt/blob/main/CHANGELOG.md) for release history,
 unreleased changes, and upgrade notes.
-
-The internal daemon transport serves versioned mailbox operations and observations with bounded queues,
-exact replay and validated body streams. Public message command cutover follows separately.
-
-The `@ttt/migrations` library creates an eleven-table SQLite store atomically from validated JSON
-history, including import provenance, while preserving source files. The public migration command is
-not switched yet. See [development](docs/development.md) for current library boundaries.
 
 Check a checkout with the same isolated Docker matrix as CI (no host Node/tmux setup needed):
 
@@ -365,6 +364,18 @@ directory; boards always live in `<TTT_HOME>/boards`. Old `settings.jsonc`/`sett
 longer read; they are input for migration only, and their `boardRoot` and `lock` keys have no replacement.
 Each command reads the current file. A running daemon keeps the revision it started with until
 `ttt daemon restart`. Reading config never rewrites it; edits are yours.
+
+```sh
+ttt config show       # validated effective values as JSON, including defaults
+ttt config validate   # prints "Configuration valid." or an error naming the selected file/key
+ttt config --help
+```
+
+These diagnostics work without tmux or a daemon and do not create a missing home. Help also works with
+malformed config. `show` represents harness regular expressions with their `source` and `flags`; it omits
+process PATH/pane hints and retired board-root/lock settings. Unknown options and literal arguments after
+`--` remain usage errors. Validation errors exit with code 2.
+
 Copy the example below to `~/.ttt/config.jsonc` for every general setting and its default value.
 Harness presets inherit `bin` and `ready`; add either key to override it. The example selects
 `opencode2` as default; remove `harnesses` for no default.
@@ -407,13 +418,13 @@ vocabulary (agent, seat, second agent, registered, scratch window) is stated in
 |---|---|---|---|
 | `notifySeconds` | integer | `20` | Batching window for normal messages. |
 | `notifyOverrides` | object | `{}` | Per-window batching windows (`{ NAME: seconds }`), else `notifySeconds`. |
-| `readMax` | integer >= 1 | `10` | Default `--max` for `ttt read`. |
+| `readMax` | integer 1–1,000 | `10` | Default `--max` for `ttt read`. |
 | `capture.lines` | integer >= 1 | `40` | Default `--lines` for `ttt capture`. |
 | `capture.maxLines` | integer >= 1 | `500` | Upper bound for `--lines`. |
 | `wait.seconds` | integer >= 1 | `120` | Default `--timeout` for `--wait`. |
 | `wait.maxSeconds` | integer >= 1 | `300` | Upper bound for `--timeout`; keeps an agent from freezing indefinitely. |
 | `wait.maxIdle` | integer >= 1 | `5` | Consecutive empty `read --wait`s before the next one exits idle instead of waiting. |
-| `tmux.enabled` | boolean | `true` | `false` makes `ttt create` and `ttt tmux` commands fail with exit 2 before any effect; help still works. |
+| `tmux.enabled` | boolean | `true` | `false` refuses tmux-backed command contexts before detection, registration or terminal effects; local config and daemon controls remain available. |
 | `tmux.inputSettleMs` | integer | `800` | See above. |
 | `tmux.postPasteMs` | integer | `500` | See above. |
 | `tmux.enterPresses` | integer | `3` | See above. |

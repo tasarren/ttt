@@ -11,6 +11,8 @@ the `0.2.0` date records local release preparation, pending publication.
   streams. Existing message commands still use JSON until their separate cutover.
 - Atomic offline JSON import through the internal migrations library, with source preservation and an
   eleven-table schema including provenance. The public migration command is not switched yet.
+- Local read-only `config show` and `config validate` commands. They validate the selected config without
+  starting a daemon, using tmux, creating a missing home or rewriting files. Their help works with invalid config.
 - Shared SQLite-owner lifecycle commands: `daemon start`, `status`, `stop`, `restart`, and foreground
   `--daemon`. Startup uses canonical-home ownership and a temporary guardian; instance-targeted control
   remains available when the application store cannot be opened. Existing message commands remain on
@@ -21,7 +23,8 @@ the `0.2.0` date records local release preparation, pending publication.
 - Read configuration from `~/.ttt/config.jsonc` (or `config.json`); `config.jsonc` wins and a malformed
   one fails instead of falling back. `settings.jsonc`/`settings.json` are no longer read. `boardRoot` and
   `lock` are removed (boards live in `<TTT_HOME>/boards`). New `tmux.enabled` (default `true`): `false`
-  refuses `ttt create` and `ttt tmux` before any effect.
+  refuses tmux-backed contexts before detection, registration or terminal effects. Numeric config rejects
+  unsafe integers, overflowing pacing arithmetic and `readMax` above 1,000.
 - Raise the Node.js minimum to 26.12.1 for the Foundation SQLite runtime.
 - Package internal store code and generated schema resources alongside the single `ttt` executable;
   portable installations retain the complete package directory.

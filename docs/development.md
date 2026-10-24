@@ -8,7 +8,7 @@ packages/
                                 inventory, sessions, windows, panes, input, screen, options, hooks,
                                 profile, setup, composed by the `Tmux` root
   board/       @ttt/board       the message board on disk: messages, receipts, locks, notification markers
-  migrations/  @ttt/migrations  ordered schema steps over a session root; rerunnable, with a version ledger
+  migrations/  @ttt/migrations  offline JSON import and retained legacy schema steps until CLI cutover
   cli/         @tasarren/ttt    the `ttt` bin: settings, argument parsing, commands, output
   ui-lib/      @ttt/ui          Vue components, UI contracts, and Histoire stories
   webapp/      @ttt/webapp      desktop Vue SSR/client, Pinia, routing, xterm, HTTP/SSE contract
@@ -24,7 +24,7 @@ Ownership rules:
 - `@ttt/migrations` orchestrates `@ttt/board` over a session root and owns the version ledger
   (`state/schema.json`). Steps are idempotent; unknown newer versions are a hard error, never a fallback.
 - Foundation store: `@ttt/board` owns `src/schema.ts`, `src/database.ts` and generated `migrations/`,
-  exported beside the JSON `Board`. `openWriter` initializes the ten-table schema and metadata in one
+  exported beside the JSON `Board`. `openWriter` initializes the eleven-table schema and metadata in one
   immediate Drizzle transaction; `openReader` cannot create or initialize a store. Callers hold home ownership.
   Both validate the packaged SQL digest and refuse incompatible stores. Synchronous `write` callbacks return
   `{value, changed}` to update the newer-write counter atomically; `read` callbacks enforce `query_only`.
@@ -36,16 +36,34 @@ Ownership rules:
   `bodyChunk` returns bounded immutable bytes for oversized history. `settleExpired` separately changes at most
   100 overdue unread receipts. Request/result declarations and decoders live in `src/operations/`.
   Existing consumers keep JSON exports
-  until switched; TASK-30 removes unused old paths. Future offline import belongs to `@ttt/migrations`,
-  which calls Board. No build writes both stores. Contract: `.orchestrator/plans/v0.2.1/SPEC.md`.
+  until switched; TASK-30 removes unused old paths.
+- `@ttt/migrations` exports `importBoards({boardsRoot, databasePath, now})` for offline library callers
+  holding home ownership. It scans without changing source files, validates historical facts, maps distinct
+  capitalized/suffixed names and reports missing receipts. Board's `createImportedStore` creates generated
+  schema, imported rows, provenance ledger and initial metadata in one immediate transaction. Existing
+  destinations and sidecars refuse. The import starts with a new incarnation and zero newer writes.
+  A post-commit close failure reports `ImportStoreError.committed = true` and retains the database.
+  The library does not replace the existing `ttt migrate` command yet; CLI, force/config/cleanup and
+  installed-upgrade integration follow their assigned tasks. Board never imports migrations.
 - Daemon lifecycle lives in CLI `daemon/`: `ownership.ts` retains the separate SQLite lifetime lock;
   `start.ts` performs client control/election; `guardian.ts` supervises candidate activation; `serve.ts`
   owns sockets and one writer/two reader workers. Application SQL stays in `worker.ts`. Control protocol
   compatibility is independent of application schema readability. The owner releases its lock only after
   worker exits, client closure, listener closure and owned socket cleanup. Only separate clients may probe
   `owner.db`; opening/closing it elsewhere in the owning process can release POSIX locks.
-  Application dispatch and durable client recovery remain their next tasks. Status/stop bypass settings
+  `dispatch.ts` routes versioned calls to a fair single-writer queue and two reader lanes. It accounts
+  partial, queued and executing input before admission and reserves output before posting work. Ordinary
+  frames are at most 8 MiB; streams use at most 64 KiB raw chunks with ordered offset/digest validation.
+  Each socket has 8 MiB application output plus one 64 KiB control slot. Global output stays within
+  64 MiB, including 8 MiB reserved control headroom. Disconnect does not cancel an admitted mutation.
+  `client/connection.ts` correlates fresh call IDs, bounds pending calls and validates complete responses
+  before success. Durable client envelopes and recover commands remain TASK-16. Status/stop bypass config
   parsing; start/restart retain a semantic effective-settings revision from the sole environment boundary.
+- Local `config show` / `config validate` dispatch before any tmux or daemon context. They reuse
+  `resolveSettings`; diagnostics do not write config or initialize a home. Runtime config uses
+  `config.jsonc` before `config.json`, rejects a malformed selected file, and ignores old settings files.
+  Running daemons retain their revision until restart. Changed revisions reject new admission while
+  exact retained replay and result-only inspection remain available.
 - `@ttt/tmux` never reads settings or the board. It takes `TmuxOptions` and an injectable command
   runner — the only injection point. Every failure surfaces as a typed `TmuxError` over the closed
   `TmuxFailure` vocabulary (`no_server`, `no_session`, `no_target`, `pane_dead`, `bad_option`,
@@ -97,6 +115,7 @@ stripping. No enums, namespaces, or parameter properties.
 pnpm install
 pnpm run typecheck   # server and UI TypeScript projects
 pnpm run lint        # eslint (stylistic + typescript-eslint strict, copied from the harness workspace)
+pnpm run check:code  # density report and zero-threshold duplicate detection
 pnpm run test        # node --test packages/*/tests/*.test.ts
 pnpm run build       # CLI, tmux library, Vue UI library, and Webapp client/SSR
 pnpm run check       # all of the above, in order
@@ -134,6 +153,11 @@ User config, `.git`, host dependencies, and build/scratch output are excluded by
 All generated files and private tmux servers stay in disposable containers; Docker retains images
 and build cache for subsequent runs. CI runs the same script; release verification reuses that workflow.
 The required `check` job aggregates the matrix and succeeds only when every version passes.
+
+The verify image includes the minimal vendored density auditor and checksum-pinned `scc` executable.
+`check:code` runs `agent-loader codebase-audit report --format=json` and jscpd with the copied harness
+configuration. Its source/dependency hashes and local-only provenance are recorded under
+`.orchestrator/vendor/density/`. Clean verification does not need the external harness checkout.
 
 For repeated focused tests, `dev-test` runs the prepared image with the live repository mounted. Named
 volumes hold dependencies, build output and scratch space, so the host repository and host `node_modules`
