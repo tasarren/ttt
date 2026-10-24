@@ -19,6 +19,8 @@
 .orchestrator/**
 !.orchestrator/scripts/
 !.orchestrator/scripts/**
+!.orchestrator/vendor/
+!.orchestrator/vendor/**
 **/node_modules
 **/dist
 **/*.tsbuildinfo

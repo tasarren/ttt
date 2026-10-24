@@ -37,6 +37,25 @@ COPY packages/ packages/
 COPY docs/ docs/
 COPY skills/ skills/
 COPY --from=verification-inputs /workspace/.orchestrator/scripts/ .orchestrator/scripts/
+COPY .orchestrator/vendor/density/ /opt/density/
+RUN node /workspace/.orchestrator/scripts/verification/density/verify-artifacts.mjs \
+    && node /workspace/.orchestrator/scripts/verification/density/download-scc.mjs
+ENV PATH=/opt/density:$PATH
 ENV TMPDIR=/workspace/.orchestrator/tmp
 RUN mkdir -p "$TMPDIR"
 CMD ["sh", ".orchestrator/scripts/check-container.sh"]
+
+# Developer-only stage: bundle the pinned local auditor sources from an extra build context.
+# Usage: docker build --build-context agl=/opt/coding/agl-harness --target density .
+FROM dependencies AS density
+ARG AGL_REVISION=unrecorded
+ENV AGL_REVISION=${AGL_REVISION}
+COPY --from=agl packages/auditors /agl/packages/auditors
+COPY --from=agl packages/core /agl/packages/core
+COPY .orchestrator/scripts/verification/density/ /density/
+RUN mkdir -p /density/app /out && cd /density/app \
+    && pnpm add --config.node-linker=hoisted execa@9.6.1 zod@4.1.8 gray-matter@4.0.3 yaml@2.9.0 drizzle-orm@1.0.0-rc.4 @modelcontextprotocol/sdk@1.29.0 rolldown@1.2.15 \
+    && ln -s /density/app/node_modules /density/node_modules \
+    && cp /density/build-auditor.mjs /density/app/ \
+    && node /density/app/build-auditor.mjs \
+    && node /density/record-inventory.mjs
