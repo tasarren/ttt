@@ -3,7 +3,7 @@
  * start/guardian copy process.execArgv, and a node:test flag would spawn another test process.
  */
 import assert from "node:assert/strict"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { spawn } from "node:child_process"
 import type { ChildProcess } from "node:child_process"
 import { DatabaseSync } from "node:sqlite"
@@ -15,6 +15,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { after, test } from "node:test"
 
 import { acquireOwnership, canonicalHome, probeOwnership, socketPath } from "../src/daemon/ownership.ts"
+import { daemonSettings } from "../src/settings.ts"
 
 const BIN = new URL("../src/ttt.ts", import.meta.url).pathname
 const LIMIT = 64 * 1024
@@ -219,7 +220,7 @@ test("foreground daemon stops and leaves ownership available", async() => {
 
 test("status and stop do not parse an invalid settings file", async() => {
   const home = await freshHome()
-  await writeFile(join(home, "settings.jsonc"), "{ not json")
+  await writeFile(join(home, "config.jsonc"), "{ not json")
   const status = await finished(launch(home, ["daemon", "status"]), 2000)
   assert.equal(status.code, 0, status.stderr)
   const value: unknown = JSON.parse(status.stdout)
@@ -265,16 +266,9 @@ test("stale stop does not replace the live owner", async() => {
   const started = await finished(launch(home, ["daemon", "start"]), 8000)
   assert.equal(started.code, 0, started.stderr)
   const status = statusOf(started.stdout)
-  const stale = await new Promise<string>((resolve, reject) => {
-    const socket = createConnection(join(home, "run", "ttt.sock"))
-    let buffer = ""
-    socket.once("error", reject)
-    socket.setEncoding("utf8")
-    socket.on("data", (chunk: string) => { buffer += chunk })
-    socket.once("end", () => { resolve(buffer) })
-    socket.write(`${JSON.stringify({ v: 1, callId: randomUUID(), op: "stop", instanceId: "00000000-0000-4000-8000-000000000000" })}\n`)
-  })
-  assert.match(stale, /STALE_INSTANCE/)
+  const stale = await exchange(home, Buffer.from(`${JSON.stringify({ v: 1, callId: randomUUID(), op: "stop", instanceId: "00000000-0000-4000-8000-000000000000" })}\n`))
+  assert.equal(stale.closed, false)
+  assert.equal(firstFrame(stale.text)["code"], "STALE_INSTANCE")
   const still = await finished(launch(home, ["daemon", "status"]), 2000)
   assert.equal(statusOf(still.stdout).instanceId, status.instanceId)
   const stopped = await finished(launch(home, ["daemon", "stop"]), 12_000)
@@ -292,7 +286,7 @@ test("config revision stays stable across home and changes with settings", async
   assert.equal(statusOf(second.stdout).configRevision, revision)
   await finished(launch(home, ["daemon", "stop"]), 12_000)
   await released(home)
-  await writeFile(join(home, "settings.jsonc"), "{\"notifySeconds\":9}\n")
+  await writeFile(join(home, "config.jsonc"), "{\"notifySeconds\":9}\n")
   const changed = await finished(launch(home, ["daemon", "start"]), 8000)
   assert.equal(changed.code, 0, changed.stderr)
   assert.notEqual(statusOf(changed.stdout).configRevision, revision)
@@ -302,6 +296,81 @@ test("config revision stays stable across home and changes with settings", async
 
 const PRELOAD = new URL("../../../.orchestrator/scripts/verification/foundation-store/daemon-preload.mjs", import.meta.url).pathname
 const TRACE_DIR = new URL("../../../.orchestrator/tmp/task-14/", import.meta.url).pathname
+
+/** Writes raw bytes on a fresh socket; `closed` is whether the daemon closed it within 1 s of its first frame. */
+function exchange(home: string, frame: Buffer): Promise<{ text: string; closed: boolean }> {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection(socketPath(home))
+    let text = ""
+    let grace: ReturnType<typeof setTimeout> | undefined
+    const deadline = setTimeout(() => { socket.destroy(); reject(new Error("daemon neither answered nor closed")) }, 7000)
+    const finish = (closed: boolean): void => { clearTimeout(deadline); clearTimeout(grace); resolve({ text, closed }); socket.destroy() }
+    socket.setEncoding("utf8")
+    socket.on("data", (chunk: string) => {
+      text += chunk
+      if (grace === undefined && text.includes("\n")) grace = setTimeout(() => { finish(false) }, 1000)
+    })
+    socket.once("close", () => { finish(true) })
+    socket.on("error", (error: NodeJS.ErrnoException) => { if (error.code !== "EPIPE" && error.code !== "ECONNRESET") reject(error) })
+    socket.write(frame)
+  })
+}
+function firstFrame(text: string): Record<string, unknown> {
+  assert.ok(text.includes("\n"), `no complete frame: ${text}`)
+  return JSON.parse(text.slice(0, text.indexOf("\n"))) as Record<string, unknown>
+}
+
+type Peer = { send: (frame: unknown) => void; next: (limit?: number) => Promise<Record<string, unknown>>; closed: Promise<void>; destroy: () => void }
+/** A persistent raw socket with queued newline frames, so one connection can carry several answers. */
+function peer(home: string): Peer {
+  const socket = createConnection(socketPath(home))
+  const lines: Record<string, unknown>[] = []
+  const waiters: ((line: Record<string, unknown>) => void)[] = []
+  let text = ""
+  socket.setEncoding("utf8")
+  socket.on("data", (chunk: string) => {
+    text += chunk
+    for (let newline = text.indexOf("\n"); newline >= 0; newline = text.indexOf("\n")) {
+      const line = JSON.parse(text.slice(0, newline)) as Record<string, unknown>
+      text = text.slice(newline + 1)
+      const waiter = waiters.shift()
+      if (waiter === undefined) lines.push(line)
+      else waiter(line)
+    }
+  })
+  const closed = new Promise<void>((resolve) => { socket.once("close", () => { resolve() }) })
+  socket.on("error", () => { socket.destroy() })
+  return {
+    send: (frame) => { socket.write(`${JSON.stringify(frame)}\n`) },
+    next: (limit = 8000) => new Promise((resolve, reject) => {
+      const queued = lines.shift()
+      if (queued !== undefined) { resolve(queued); return }
+      const timer = setTimeout(() => { reject(new Error("no daemon answer on the persistent socket")) }, limit)
+      waiters.push((line) => { clearTimeout(timer); resolve(line) })
+    }),
+    closed,
+    destroy: () => { socket.destroy() },
+  }
+}
+
+/** Starts a traced daemon with an optional test fault and returns its candidate (socket owner) PID. */
+async function tracedStart(home: string, fault?: string): Promise<{ trace: string; started: Result; pid: number }> {
+  const trace = await tracePath()
+  const started = await finished(launch(home, ["daemon", "start"], {
+    NODE_OPTIONS: `--import ${PRELOAD}`, TTT_TEST_DAEMON_TRACE: trace, ...fault === undefined ? {} : { TTT_TEST_DAEMON_FAULT: fault },
+  }), 8000)
+  assert.equal(started.code, 0, started.stderr)
+  const lines = (await readFile(trace, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { event: string; pid: number; mode?: string })
+  const candidate = lines.find((line) => line.event === "process-start" && line.mode === "--ttt-candidate")
+  assert.ok(candidate)
+  return { trace, started, pid: candidate.pid }
+}
+
+async function ownershipReleased(home: string): Promise<void> {
+  const deadline = Date.now() + 8000
+  while (probeOwnership(home) === "held" && Date.now() < deadline) await sleep(25)
+  assert.equal(probeOwnership(home), "available")
+}
 
 test("restore marker stays unavailable and does not start readers", async() => {
   const home = await freshHome()
@@ -323,18 +392,9 @@ test("restore marker stays unavailable and does not start readers", async() => {
 
 test("unexpected writer exit releases ownership", async() => {
   const home = await freshHome()
-  const trace = await tracePath()
-  const started = await finished(launch(home, ["daemon", "start"], {
-    NODE_OPTIONS: `--import ${PRELOAD}`, TTT_TEST_DAEMON_TRACE: trace, TTT_TEST_DAEMON_FAULT: "kill-writer",
-  }), 8000)
-  assert.equal(started.code, 0, started.stderr)
-  const lines = () => readFile(trace, "utf8").then((text) => text.trim().split("\n").map((line) => JSON.parse(line) as { event: string; pid: number; mode?: string }))
-  const candidate = (await lines()).find((line) => line.event === "process-start" && line.mode === "--ttt-candidate")
-  assert.ok(candidate)
-  process.kill(candidate.pid, "SIGUSR2")
-  const deadline = Date.now() + 8000
-  while (probeOwnership(home) === "held" && Date.now() < deadline) await sleep(25)
-  assert.equal(probeOwnership(home), "available")
+  const { pid } = await tracedStart(home, "kill-writer")
+  process.kill(pid, "SIGUSR2")
+  await ownershipReleased(home)
   const after = await finished(launch(home, ["daemon", "status"]), 2000)
   const value: unknown = JSON.parse(after.stdout)
   assert.equal((value as { state?: unknown }).state, "stopped")
@@ -395,7 +455,8 @@ test("late prepared is killed by the guardian", async() => {
   await released(home)
 })
 
-function fakeStatus(home: string, control: { min: number; max: number }, api: { min: number; max: number }): Promise<() => Promise<void>> {
+/** A fake owner answering status (and stop, as draining) with the given ranges; `instanceId` omitted means a new one per reply. */
+function fakeStatus(home: string, control: { min: number; max: number }, api: { min: number; max: number }, instanceId?: string): Promise<() => Promise<void>> {
   return new Promise((resolve, reject) => {
     const server = createServer((socket) => {
       let buffer = Buffer.alloc(0)
@@ -403,12 +464,12 @@ function fakeStatus(home: string, control: { min: number; max: number }, api: { 
         buffer = Buffer.concat([buffer, chunk])
         const newline = buffer.indexOf(10)
         if (newline < 0) return
-        const request = JSON.parse(buffer.subarray(0, newline).toString()) as { callId: string }
-        socket.end(`${JSON.stringify({
-          v: 1, callId: request.callId, kind: "status", home, instanceId: randomUUID(), packageVersion: "0.2.0",
-          configRevision: "ab".repeat(32), control, api, state: "ready",
-          application: { kind: "unavailable", code: "STARTING" },
-        })}\n`)
+        const request = JSON.parse(buffer.subarray(0, newline).toString()) as { callId: string; op: string }
+        const id = instanceId ?? randomUUID()
+        socket.end(`${JSON.stringify(request.op === "stop"
+          ? { v: 1, callId: request.callId, kind: "stop", instanceId: id, state: "draining" }
+          : { v: 1, callId: request.callId, kind: "status", home, instanceId: id, packageVersion: "0.2.0",
+            configRevision: "ab".repeat(32), control, api, state: "ready", application: { kind: "unavailable", code: "STARTING" } })}\n`)
       })
     })
     server.once("error", reject)
@@ -435,18 +496,9 @@ test("api range outside 1 still answers status; control range outside 1 does not
 
 test("unexpected reader exit releases ownership", async() => {
   const home = await freshHome()
-  const trace = await tracePath()
-  const started = await finished(launch(home, ["daemon", "start"], {
-    NODE_OPTIONS: `--import ${PRELOAD}`, TTT_TEST_DAEMON_TRACE: trace, TTT_TEST_DAEMON_FAULT: "kill-reader",
-  }), 8000)
-  assert.equal(started.code, 0, started.stderr)
-  const lines = (await readFile(trace, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { event: string; pid: number; mode?: string })
-  const candidate = lines.find((line) => line.event === "process-start" && line.mode === "--ttt-candidate")
-  assert.ok(candidate)
-  process.kill(candidate.pid, "SIGUSR2")
-  const deadline = Date.now() + 8000
-  while (probeOwnership(home) === "held" && Date.now() < deadline) await sleep(25)
-  assert.equal(probeOwnership(home), "available")
+  const { pid } = await tracedStart(home, "kill-reader")
+  process.kill(pid, "SIGUSR2")
+  await ownershipReleased(home)
   const restarted = await finished(launch(home, ["daemon", "start"]), 8000)
   assert.equal(restarted.code, 0, restarted.stderr)
   await finished(launch(home, ["daemon", "stop"]), 12_000)
@@ -455,14 +507,7 @@ test("unexpected reader exit releases ownership", async() => {
 
 test("delayed reader close still stops within the shutdown deadline", async() => {
   const home = await freshHome()
-  const trace = await tracePath()
-  const started = await finished(launch(home, ["daemon", "start"], {
-    NODE_OPTIONS: `--import ${PRELOAD}`, TTT_TEST_DAEMON_TRACE: trace, TTT_TEST_DAEMON_FAULT: "delay-reader-close",
-  }), 8000)
-  assert.equal(started.code, 0, started.stderr)
-  const lines = (await readFile(trace, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { event: string; pid: number; mode?: string })
-  const candidate = lines.find((line) => line.event === "process-start" && line.mode === "--ttt-candidate")
-  assert.ok(candidate)
+  const { trace, pid } = await tracedStart(home, "delay-reader-close")
   const stopping = finished(launch(home, ["daemon", "stop"]), 12_000)
   const seen = Date.now() + 4000
   while (Date.now() < seen) {
@@ -472,7 +517,7 @@ test("delayed reader close still stops within the shutdown deadline", async() =>
   }
   assert.match(await readFile(trace, "utf8"), /worker-close-blocked/)
   assert.equal(probeOwnership(home), "held")
-  process.kill(candidate.pid, "SIGUSR1")
+  process.kill(pid, "SIGUSR1")
   const stopped = await stopping
   assert.equal(stopped.code, 0, stopped.stderr)
   await released(home)
@@ -508,20 +553,13 @@ test("twelve contenders admit one instance", async() => {
 
 test("paused owner stays the only owner", async() => {
   const home = await freshHome()
-  const trace = await tracePath()
-  const started = await finished(launch(home, ["daemon", "start"], {
-    NODE_OPTIONS: `--import ${PRELOAD}`, TTT_TEST_DAEMON_TRACE: trace,
-  }), 8000)
-  assert.equal(started.code, 0, started.stderr)
-  const lines = (await readFile(trace, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { event: string; pid: number; mode?: string })
-  const candidate = lines.find((line) => line.event === "process-start" && line.mode === "--ttt-candidate")
-  assert.ok(candidate)
-  process.kill(candidate.pid, "SIGSTOP")
+  const { started, pid } = await tracedStart(home)
+  process.kill(pid, "SIGSTOP")
   try {
     assert.equal(probeOwnership(home), "held")
     const raced = await finished(launch(home, ["daemon", "start"]), 8000)
     assert.notEqual(raced.code, 0, raced.stdout)
-  } finally { process.kill(candidate.pid, "SIGCONT") }
+  } finally { process.kill(pid, "SIGCONT") }
   const still = await finished(launch(home, ["daemon", "status"]), 2000)
   assert.equal(statusOf(still.stdout).instanceId, statusOf(started.stdout).instanceId)
   await finished(launch(home, ["daemon", "stop"]), 12_000)
@@ -697,26 +735,22 @@ test("bad control frames leave the owner ready", async() => {
   const home = await freshHome()
   const started = await finished(launch(home, ["daemon", "start"]), 8000)
   assert.equal(started.code, 0, started.stderr)
-  const frames = [
-    Buffer.from([0xc3, 0x28, 10]),
-    Buffer.from(`${JSON.stringify({ v: 1, callId: randomUUID(), op: "status", extra: true })}\n`),
-    Buffer.concat([Buffer.alloc(64 * 1024, 0x61), Buffer.from("\n")]),
-    Buffer.alloc(64 * 1024 + 1, 0x62),
+  const cases: [Buffer, string | null, boolean][] = [
+    [Buffer.from([0xc3, 0x28, 10]), "INVALID_UTF8", true],
+    [Buffer.from(`${JSON.stringify({ v: 1, callId: randomUUID(), op: "status", extra: true })}\n`), "INVALID_CONTROL", false],
+    [Buffer.concat([Buffer.alloc(64 * 1024, 0x61), Buffer.from("\n")]), "INVALID_REQUEST", true],
+    // An incomplete frame below the request limit is closed by the 5 s partial-frame deadline, silently.
+    [Buffer.alloc(64 * 1024 + 1, 0x62), null, true],
   ]
-  for (const frame of frames) {
-    await new Promise<void>((resolve, reject) => {
-      const socket = createConnection(socketPath(home))
-      let buffer = Buffer.alloc(0)
-      const timer = setTimeout(() => { socket.destroy(); reject(new Error("control frame timed out")) }, 2000)
-      const done = (): void => { clearTimeout(timer); resolve() }
-      socket.on("data", (chunk: Buffer) => {
-        buffer = Buffer.concat([buffer, chunk])
-        if (buffer.includes("INVALID_CONTROL")) done()
-      })
-      socket.once("close", done)
-      socket.once("error", done)
-      socket.write(frame)
-    })
+  for (const [frame, code, closed] of cases) {
+    const reply = await exchange(home, frame)
+    assert.equal(reply.closed, closed, String(code))
+    if (code === null) assert.equal(reply.text, "")
+    else {
+      const parsed = firstFrame(reply.text)
+      assert.equal(parsed["code"], code)
+      if (closed) assert.equal(parsed["callId"], null)
+    }
   }
   const still = await finished(launch(home, ["daemon", "status"]), 2000)
   assert.equal(statusOf(still.stdout).state, "ready")
@@ -729,26 +763,7 @@ test("stop is allowed when the api range is 2..2", async() => {
   await canonicalHome(home, true)
   const release = acquireOwnership(home)
   release()
-  const instanceId = randomUUID()
-  const close = await new Promise<() => Promise<void>>((resolve, reject) => {
-    const server = createServer((socket) => {
-      let buffer = Buffer.alloc(0)
-      socket.on("data", (chunk: Buffer) => {
-        buffer = Buffer.concat([buffer, chunk])
-        const newline = buffer.indexOf(10)
-        if (newline < 0) return
-        const request = JSON.parse(buffer.subarray(0, newline).toString()) as { callId: string; op: string }
-        const body = request.op === "stop"
-          ? { v: 1, callId: request.callId, kind: "stop", instanceId, state: "draining" }
-          : { v: 1, callId: request.callId, kind: "status", home, instanceId, packageVersion: "0.2.0",
-            configRevision: "ab".repeat(32), control: { min: 1, max: 1 }, api: { min: 2, max: 2 }, state: "ready",
-            application: { kind: "unavailable", code: "STARTING" } }
-        socket.end(`${JSON.stringify(body)}\n`)
-      })
-    })
-    server.once("error", reject)
-    server.listen(socketPath(home), () => { resolve(() => new Promise((done) => { server.close(() => { done() }) })) })
-  })
+  const close = await fakeStatus(home, { min: 1, max: 1 }, { min: 2, max: 2 }, randomUUID())
   const stopped = await finished(launch(home, ["daemon", "stop"]), 12_000)
   assert.equal(stopped.code, 0, stopped.stderr)
   await close()
@@ -774,19 +789,252 @@ test("stop with the previous instance id is stale and the new owner stays", asyn
   const second = await finished(launch(home, ["daemon", "start"]), 8000)
   const current = statusOf(second.stdout).instanceId
   assert.notEqual(current, oldId)
-  const stale = await new Promise<string>((resolve, reject) => {
-    const socket = createConnection(socketPath(home))
-    let buffer = ""
-    socket.setEncoding("utf8")
-    socket.once("error", reject)
-    socket.on("data", (chunk: string) => { buffer += chunk })
-    socket.once("end", () => { resolve(buffer) })
-    socket.write(`${JSON.stringify({ v: 1, callId: randomUUID(), op: "stop", instanceId: oldId })}\n`)
-  })
-  assert.match(stale, /STALE_INSTANCE/)
+  const stale = await exchange(home, Buffer.from(`${JSON.stringify({ v: 1, callId: randomUUID(), op: "stop", instanceId: oldId })}\n`))
+  assert.equal(firstFrame(stale.text)["code"], "STALE_INSTANCE")
   const still = await finished(launch(home, ["daemon", "status"]), 2000)
   assert.equal(statusOf(still.stdout).instanceId, current)
   assert.equal(statusOf(still.stdout).state, "ready")
   await finished(launch(home, ["daemon", "stop"]), 12_000)
   await released(home)
+})
+
+/** Seeds one session and two teammates so the daemon admits application frames. */
+function seeded(home: string, revision: string): void {
+  const db = new DatabaseSync(join(home, "ttt.sqlite"))
+  const stamp = "2026-10-23T12:00:00.000Z"
+  const session = "00000000-0000-4000-8000-000000000001"
+  db.exec(`insert into sessions values ('${session}','Alpha','alpha','${stamp}');
+    insert into teammates values ('00000000-0000-4000-8000-000000000002','${session}','Alice','alice','tmux','${stamp}'),
+      ('00000000-0000-4000-8000-000000000003','${session}','Bob','bob','tmux','${stamp}')`)
+  db.close()
+  assert.match(revision, /^[0-9a-f]{64}$/)
+}
+
+type Seeded = { home: string; incarnation: string; configRevision: string }
+/** Starts a daemon over a seeded store and publishes the typed values an application frame needs. */
+async function applicationDaemon(): Promise<Seeded> {
+  const home = await freshHome()
+  const trace = await tracePath()
+  const started = await finished(launch(home, ["daemon", "start"]), 8000)
+  assert.equal(started.code, 0, started.stderr)
+  const status = JSON.parse(started.stdout) as { state: string; configRevision: string; application: { incarnation: string } }
+  assert.equal(status.state, "ready")
+  await finished(launch(home, ["daemon", "stop"]), 12_000)
+  await ownershipReleased(home)
+  seeded(home, status.configRevision)
+  const again = await finished(launch(home, ["daemon", "start"]), 8000)
+  assert.equal(again.code, 0, again.stderr)
+  const ready = JSON.parse(again.stdout) as { state: string; configRevision: string; application: { incarnation: string } }
+  assert.equal(ready.state, "ready")
+  assert.ok(trace.endsWith(".jsonl"))
+  return { home, incarnation: ready.application.incarnation, configRevision: ready.configRevision }
+}
+function mutation(store: Seeded, body: string, requestId = randomUUID()): Record<string, unknown> {
+  return { v: 1, callId: randomUUID(), inputVersion: 1, resultVersion: 1, requestId, incarnation: store.incarnation, configRevision: store.configRevision,
+    caller: { mode: "explicit" }, op: "send", input: { actor: { sessionId: "00000000-0000-4000-8000-000000000001", teammateId: "00000000-0000-4000-8000-000000000002" },
+      targets: [{ sessionId: "00000000-0000-4000-8000-000000000001", teammateId: "00000000-0000-4000-8000-000000000003" }], body, subject: null,
+      priority: "normal", replyExpected: false, replaceKey: null, ttlSeconds: null, audit: null } }
+}
+function control(callId: string, op: "status" | "stop", instanceId?: string): Record<string, unknown> {
+  return op === "status" ? { v: 1, callId, op } : { v: 1, callId, op, instanceId }
+}
+
+test("status answers on the writer's own socket and on a fresh socket while that writer is paused", async() => {
+  const store = await applicationDaemon()
+  const held = new DatabaseSync(join(store.home, "ttt.sqlite"))
+  held.exec("BEGIN IMMEDIATE")
+  const writer = peer(store.home)
+  const queued = mutation(store, "queued behind the lock")
+  writer.send(queued)
+  await sleep(250)
+  writer.send(control(randomUUID(), "status"))
+  const own = await writer.next()
+  assert.equal(own["kind"], "status", JSON.stringify(own))
+  assert.equal(own["state"], "ready")
+  const fresh = await exchange(store.home, Buffer.from(`${JSON.stringify(control(randomUUID(), "status"))}\n`))
+  assert.equal(firstFrame(fresh.text)["state"], "ready")
+  assert.equal(fresh.closed, false)
+  held.exec("COMMIT")
+  held.close()
+  const committed = await writer.next()
+  assert.equal(committed["callId"], queued["callId"])
+  assert.equal(committed["outcome"], "committed")
+  writer.destroy()
+  await finished(launch(store.home, ["daemon", "stop"]), 12_000)
+  await ownershipReleased(store.home)
+})
+
+test("a duplicate call id closes that connection and leaves the owner ready", async() => {
+  const store = await applicationDaemon()
+  const conn = peer(store.home)
+  const callId = randomUUID()
+  conn.send({ ...mutation(store, "first"), callId })
+  conn.send({ ...mutation(store, "second"), callId })
+  const refusal = await conn.next()
+  assert.equal(refusal["code"], "INVALID_REQUEST")
+  assert.equal(refusal["callId"], null)
+  await conn.closed
+  const still = await finished(launch(store.home, ["daemon", "status"]), 2000)
+  assert.equal(statusOf(still.stdout).state, "ready")
+  await finished(launch(store.home, ["daemon", "stop"]), 12_000)
+  await ownershipReleased(store.home)
+})
+
+test("an incomplete frame past the request limit is refused, and a disconnected writer still commits", async() => {
+  const store = await applicationDaemon()
+  const oversized = await exchange(store.home, Buffer.alloc(6 * 1_048_576 + 65_536 + 1, 0x20))
+  assert.equal(oversized.closed, true)
+  assert.equal(firstFrame(oversized.text)["code"], "FRAME_TOO_LARGE")
+  assert.equal(firstFrame(oversized.text)["callId"], null)
+
+  const held = new DatabaseSync(join(store.home, "ttt.sqlite"))
+  held.exec("BEGIN IMMEDIATE")
+  const request = mutation(store, "admitted then disconnected")
+  const requestId = request["requestId"] as string
+  const writer = peer(store.home)
+  writer.send(request)
+  await sleep(250)
+  writer.destroy()
+  held.exec("COMMIT")
+  held.close()
+
+  const reader = peer(store.home)
+  const deadline = Date.now() + 8000
+  let outcome: Record<string, unknown>
+  do {
+    await sleep(100)
+    reader.send({ v: 1, callId: randomUUID(), incarnation: store.incarnation, op: "result", input: { requestId } })
+    outcome = await reader.next()
+  } while (outcome["kind"] === "missing" && Date.now() < deadline)
+  assert.equal(outcome["outcome"], "observed")
+  assert.equal(((outcome["result"] as { data: { message: { messageId: string } } }).data.message.messageId).length > 0, true)
+  reader.destroy()
+  await finished(launch(store.home, ["daemon", "stop"]), 12_000)
+  await ownershipReleased(store.home)
+})
+
+test("the ninth outstanding job on one connection is refused as busy and the socket stays open", async() => {
+  const store = await applicationDaemon()
+  const held = new DatabaseSync(join(store.home, "ttt.sqlite"))
+  held.exec("BEGIN IMMEDIATE")
+  const writer = peer(store.home)
+  for (let index = 0; index < 8; index += 1) writer.send(mutation(store, `queued ${index}`))
+  await sleep(400)
+  writer.send(control(randomUUID(), "status"))
+  const answered = await writer.next()
+  assert.equal(answered["kind"], "status", JSON.stringify(answered))
+  const ninth = randomUUID()
+  writer.send(mutation(store, "ninth", ninth))
+  const refused = await writer.next()
+  assert.equal(refused["code"], "BUSY")
+  assert.equal(refused["requestId"], ninth)
+  held.exec("COMMIT")
+  held.close()
+  const seen = new Set<unknown>()
+  for (let index = 0; index < 8; index += 1) {
+    const frame = await writer.next()
+    assert.equal(frame["outcome"], "committed")
+    seen.add(frame["callId"])
+  }
+  assert.equal(seen.size, 8)
+  writer.destroy()
+  await finished(launch(store.home, ["daemon", "stop"]), 12_000)
+  await ownershipReleased(store.home)
+})
+
+test("a running owner keeps its config revision while a changed config refuses new admission and still replays the original", async() => {
+  const store = await applicationDaemon()
+  const client = peer(store.home)
+  const original = mutation(store, "committed under the first config")
+  client.send(original)
+  const committed = await client.next()
+  assert.equal(committed["outcome"], "committed")
+  assert.equal(committed["requestId"], original["requestId"])
+  await writeFile(join(store.home, "config.jsonc"), "{ \"notifySeconds\": 45 }\n")
+  const changed = await daemonSettings({ ...process.env, TTT_HOME: store.home })
+  assert.notEqual(changed.configRevision, store.configRevision)
+  const reported = firstFrame((await exchange(store.home, Buffer.from(`${JSON.stringify(control(randomUUID(), "status"))}\n`))).text)
+  assert.equal(reported["configRevision"], store.configRevision)
+  const refused = randomUUID()
+  const stale: Record<string, unknown> = { ...mutation(store, "new admission", refused), configRevision: changed.configRevision }
+  client.send(stale)
+  const rejection = await client.next()
+  assert.equal(rejection["code"], "CONFIG_REVISION_MISMATCH")
+  assert.equal(rejection["requestId"], refused)
+  assert.equal(rejection["callId"], stale["callId"])
+  const absent = { v: 1, callId: randomUUID(), incarnation: store.incarnation, op: "result", input: { requestId: refused } }
+  client.send(absent)
+  assert.equal((await client.next())["kind"], "missing")
+  client.send({ ...original, callId: randomUUID() })
+  const replayed = await client.next()
+  assert.equal(replayed["outcome"], "replay")
+  assert.deepEqual(replayed["result"], committed["result"])
+  const lookup = { v: 1, callId: randomUUID(), incarnation: store.incarnation, op: "result", input: { requestId: original["requestId"] } }
+  client.send(lookup)
+  const observed = await client.next()
+  assert.equal(observed["outcome"], "observed")
+  assert.deepEqual(observed["result"], committed["result"])
+  client.destroy()
+  await finished(launch(store.home, ["daemon", "stop"]), 12_000)
+  await ownershipReleased(store.home)
+})
+
+test("a paused consumer still receives one complete body stream while control answers", async() => {
+  const store = await applicationDaemon()
+  const body = "x".repeat(8 * 1_048_576 + 1)
+  const sha256 = createHash("sha256").update(body).digest("hex")
+  const sender = peer(store.home)
+  sender.send(mutation(store, "oversized body holder"))
+  const acknowledged = await sender.next()
+  assert.equal(acknowledged["outcome"], "committed")
+  const result = acknowledged["result"] as { data: { message: { messageId: string } } }
+  const messageId = result.data.message.messageId
+  sender.destroy()
+  const db = new DatabaseSync(join(store.home, "ttt.sqlite"))
+  db.prepare("update messages set body = ?, body_bytes = ?, body_sha256 = ?, source_meta = '{}' where id = ?")
+    .run(body, Buffer.byteLength(body), sha256, messageId)
+  db.close()
+
+  const socket = createConnection(socketPath(store.home))
+  socket.setEncoding("utf8")
+  const callId = randomUUID()
+  socket.write(`${JSON.stringify({ v: 1, queryVersion: 1, callId, incarnation: store.incarnation, op: "peek",
+    input: { actor: { sessionId: "00000000-0000-4000-8000-000000000001", teammateId: "00000000-0000-4000-8000-000000000003" },
+      max: 10, latest: false, only: [messageId], from: null, headersOnly: false, after: null } })}\n`)
+  const statusCall = randomUUID()
+  socket.write(`${JSON.stringify(control(statusCall, "status"))}\n`)
+  // Read nothing for a moment: the body stream cannot flush, so the answer queue must keep its order.
+  socket.pause()
+  await sleep(500)
+  const bytes: number[] = []
+  let offset = 0
+  const state = { ended: false, answered: false }
+  let text = ""
+  socket.on("data", (chunk: string) => {
+    text += chunk
+    for (let newline = text.indexOf("\n"); newline >= 0; newline = text.indexOf("\n")) {
+      const frame = JSON.parse(text.slice(0, newline)) as Record<string, unknown>
+      text = text.slice(newline + 1)
+      if (frame["callId"] === statusCall && frame["kind"] === "status") state.answered = true
+      if (frame["callId"] !== callId) continue
+      if (frame["kind"] === "result-chunk") {
+        assert.equal(frame["messageId"], messageId)
+        assert.equal(frame["offset"], offset, "chunk offsets stay contiguous")
+        const chunkBytes = Buffer.from(frame["data"] as string, "base64")
+        bytes.push(...chunkBytes)
+        offset += chunkBytes.length
+      }
+      if (frame["kind"] === "result-end") state.ended = true
+    }
+  })
+  socket.resume()
+  const deadline = Date.now() + 20_000
+  while ((!state.ended || !state.answered) && Date.now() < deadline) await sleep(50)
+  socket.destroy()
+  assert.equal(state.ended, true, "body stream ended")
+  assert.equal(state.answered, true, "control answered on the same socket")
+  assert.equal(offset, Buffer.byteLength(body))
+  assert.equal(createHash("sha256").update(Buffer.from(bytes)).digest("hex"), sha256)
+  await finished(launch(store.home, ["daemon", "stop"]), 12_000)
+  await ownershipReleased(store.home)
 })

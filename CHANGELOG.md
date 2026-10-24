@@ -7,6 +7,8 @@ the `0.2.0` date records local release preparation, pending publication.
 
 ### Added
 
+- Versioned internal daemon transport with bounded queues, fair admission, exact replay and validated body
+  streams. Existing message commands still use JSON until their separate cutover.
 - Atomic offline JSON import through the internal migrations library, with source preservation and an
   eleven-table schema including provenance. The public migration command is not switched yet.
 - Shared SQLite-owner lifecycle commands: `daemon start`, `status`, `stop`, `restart`, and foreground

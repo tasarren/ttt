@@ -3,10 +3,10 @@ import {
   BULK_LIMIT, OperationCode, OperationError, actorRef, array, audit, boolean, canonicalJson, choice, digest, fail,
   messageId, nullable, parseJson, parseObject, sequence, stamp, text, unique, uuid,
 } from "./boundary.ts"
-import type { BodyV1, BulkCursorV1, IdentityViewV1, MessageViewV1, ReceiptViewV1, RequestV1, RetainedResultV1 } from "./boundary.ts"
+import type { BodyV1, BulkCursorV1, IdentityViewV1, MessageHeaderV1, MessageViewV1, PageKeyV1, ReceiptViewV1, RequestV1, RetainedResultV1 } from "./boundary.ts"
 import { bodyReferences } from "./views.ts"
 
-function identityView(value: unknown): IdentityViewV1 {
+export function identityView(value: unknown): IdentityViewV1 {
   const o = parseObject(value, ["sessionId", "teammateId", "session", "teammate"])
   const ref = actorRef({ sessionId: o["sessionId"], teammateId: o["teammateId"] })
   return { ...ref, session: text(o["session"]), teammate: text(o["teammate"]) }
@@ -24,20 +24,31 @@ function bodyView(value: unknown): BodyV1 {
   return { kind, messageId: messageId(o["messageId"]), bytes: sequence(o["bytes"]), sha256: digest(o["sha256"]) }
 }
 
-function message(value: unknown): MessageViewV1 {
-  const o = parseObject(value, ["messageId", "threadId", "creatorSessionId", "sender", "recipients", "timestamp", "kind", "priority", "replyExpected", "inReplyTo", "subject", "replaceKey", "expiresAt", "body"])
-  const result: MessageViewV1 = {
+const MESSAGE_FIELDS = ["messageId", "threadId", "creatorSessionId", "sender", "recipients", "timestamp", "kind", "priority", "replyExpected", "inReplyTo", "subject", "replaceKey", "expiresAt"] as const
+
+function messageFields(o: Record<string, unknown>): Omit<MessageViewV1, "body"> {
+  return {
     messageId: messageId(o["messageId"]), threadId: messageId(o["threadId"]), creatorSessionId: nullable(o["creatorSessionId"], uuid),
     sender: identityView(o["sender"]), recipients: unique(array(o["recipients"], identityView), (i) => i.teammateId), timestamp: stamp(o["timestamp"]),
     kind: choice(o["kind"], Object.values(MessageKind)), priority: choice(o["priority"], Object.values(MessagePriority)), replyExpected: boolean(o["replyExpected"]),
     inReplyTo: nullable(o["inReplyTo"], text), subject: nullable(o["subject"], text), replaceKey: nullable(o["replaceKey"], text),
-    expiresAt: nullable(o["expiresAt"], stamp), body: bodyView(o["body"]),
+    expiresAt: nullable(o["expiresAt"], stamp),
   }
+}
+
+export function message(value: unknown): MessageViewV1 {
+  const o = parseObject(value, [...MESSAGE_FIELDS, "body"])
+  const result: MessageViewV1 = { ...messageFields(o), body: bodyView(o["body"]) }
   if (result.body.kind === "reference" && result.body.messageId !== result.messageId) fail(OperationCode.InvalidRequest)
   return result
 }
 
-function receipt(value: unknown): ReceiptViewV1 {
+export function messageHeader(value: unknown): MessageHeaderV1 {
+  const o = parseObject(value, [...MESSAGE_FIELDS, "preview", "previewTruncated"])
+  return { ...messageFields(o), preview: text(o["preview"]), previewTruncated: boolean(o["previewTruncated"]) }
+}
+
+export function receipt(value: unknown): ReceiptViewV1 {
   const o = parseObject(value, ["messageId", "recipientId", "seq", "state", "enqueuedAt", "notifiedAt", "readAt", "readBy", "ackedAt", "ackedBy", "ackNote", "cancelledAt", "cancelledBy", "supersededAt", "supersededBy"])
   return {
     messageId: messageId(o["messageId"]), recipientId: uuid(o["recipientId"]), seq: nullable(o["seq"], (v) => sequence(v, Number.MIN_SAFE_INTEGER)),
@@ -87,7 +98,7 @@ function decode(value: unknown): RetainedResultV1 {
         return { message: msg, receipt: r }
       }), (item) => item.message.messageId)
       const empty = boolean(d["empty"])
-      if (empty !== (items.length === 0)) fail(OperationCode.InvalidRequest)
+      if (empty !== (items.length === 0) || !chronological(items.map((item) => key(item.message, item.receipt.seq ?? 0)))) fail(OperationCode.InvalidRequest)
       return { resultVersion: 1, op, kind, data: { actor, items, empty, remaining: sequence(d["remaining"]), cancelled: sequence(d["cancelled"]), selection: choice(d["selection"], ["oldest", "latest"]) } }
     }
     case "ack": {
@@ -118,13 +129,39 @@ function decode(value: unknown): RetainedResultV1 {
   }
 }
 
+/** Read/peek order key: timestamp, coalesced recipient sequence, message ID. */
+export function key(message: { timestamp: string; messageId: string }, seq: number): PageKeyV1 {
+  return { timestamp: message.timestamp, seq, messageId: message.messageId }
+}
+/** True when `a` sorts strictly before `b` in that order. */
+export function before(a: PageKeyV1, b: PageKeyV1): boolean {
+  return a.timestamp < b.timestamp || a.timestamp === b.timestamp && (a.seq < b.seq || a.seq === b.seq && a.messageId < b.messageId)
+}
+/** Strictly increasing chronological order, as every rendered read/peek/thread page is. */
+export function chronological(keys: PageKeyV1[]): boolean {
+  return keys.every((item, index) => index === 0 || before(keys[index - 1]!, item))
+}
+
+function incompatible(error: unknown): never {
+  if (error instanceof OperationError && error.code === OperationCode.IncompatibleResult) throw error
+  throw new OperationError(OperationCode.IncompatibleResult, "invalid retained result", { cause: error })
+}
+
+/** Closed shape and kind/reference agreement, for result-only lookup without the original request. */
+export function decodeRetained(value: unknown): RetainedResultV1 {
+  try {
+    const result = decode(value)
+    const references = bodyReferences(result)
+    if (result.kind === "body-refs" ? result.op !== "read" || references.length === 0 : references.length !== 0) fail(OperationCode.InvalidRequest)
+    return result
+  } catch(error) { return incompatible(error) }
+}
+
 /** Decode retained historical data; never reapply fresh-write timestamp rules to imported ACK facts. */
 export function decodeResult(value: unknown, request: RequestV1, committedAt: string): RetainedResultV1 {
   try {
-    const result = decode(value)
+    const result = decodeRetained(value)
     if (result.op !== request.op) fail(OperationCode.InvalidRequest)
-    const references = bodyReferences(result)
-    if (result.kind === "body-refs" ? result.op !== "read" || references.length === 0 : references.length !== 0) fail(OperationCode.InvalidRequest)
     const actor = request.input.actor
     const sameActor = (view: IdentityViewV1): boolean => view.teammateId === actor.teammateId && view.sessionId === actor.sessionId
     switch (result.op) {
@@ -144,15 +181,9 @@ export function decodeResult(value: unknown, request: RequestV1, committedAt: st
       case "read": {
         if (request.op !== "read" || !sameActor(result.data.actor) || result.data.items.length > request.input.max || result.data.selection !== (request.input.latest ? "latest" : "oldest")
           || request.input.only !== null && result.data.items.some((item) => !request.input.only!.includes(item.message.messageId))) fail(OperationCode.InvalidRequest)
-        for (const [index, item] of result.data.items.entries()) {
+        for (const item of result.data.items) {
           if (item.receipt.readAt !== committedAt || canonicalJson(item.receipt.readBy) !== canonicalJson(request.input.audit)
             || item.message.expiresAt !== null && item.message.expiresAt <= committedAt) fail(OperationCode.InvalidRequest)
-          const previous = result.data.items[index - 1]
-          if (previous !== undefined) {
-            const a = previous.message, b = item.message
-            const seqA = previous.receipt.seq ?? 0, seqB = item.receipt.seq ?? 0
-            if (a.timestamp > b.timestamp || a.timestamp === b.timestamp && (seqA > seqB || seqA === seqB && a.messageId >= b.messageId)) fail(OperationCode.InvalidRequest)
-          }
         }
         break
       }
@@ -165,8 +196,5 @@ export function decodeResult(value: unknown, request: RequestV1, committedAt: st
         break
     }
     return result
-  } catch(error) {
-    if (error instanceof OperationError && error.code === OperationCode.IncompatibleResult) throw error
-    throw new OperationError(OperationCode.IncompatibleResult, "invalid retained result", { cause: error })
-  }
+  } catch(error) { return incompatible(error) }
 }

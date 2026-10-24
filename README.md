@@ -61,7 +61,7 @@ node packages/cli/dist/ttt.mjs --help
 ```
 
 `pnpm pack` in `packages/cli` produces a tarball with one `ttt` bin at `dist/ttt.mjs`, an internal
-`dist/database.mjs` module, the daemon worker `dist/daemon-worker.mjs`, shared `dist/model.mjs` code and
+`dist/database.mjs` module, the daemon worker `dist/daemon-worker.mjs`, shared `dist/boundary.mjs` code and
 generated SQL/snapshot files under `migrations/`. Keep the complete package
 directory together; copying only `ttt.mjs` does not include the store resources. The internal module is
 not a second command. This development checkpoint still uses the existing JSON message commands; the
@@ -81,6 +81,9 @@ shutdown timeout does not prove the owner stopped. The daemon log lives at `TTT_
 
 See [CHANGELOG.md](https://github.com/tasarren/ttt/blob/main/CHANGELOG.md) for release history,
 unreleased changes, and upgrade notes.
+
+The internal daemon transport serves versioned mailbox operations and observations with bounded queues,
+exact replay and validated body streams. Public message command cutover follows separately.
 
 The `@ttt/migrations` library creates an eleven-table SQLite store atomically from validated JSON
 history, including import provenance, while preserving source files. The public migration command is

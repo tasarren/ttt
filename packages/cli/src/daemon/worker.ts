@@ -1,10 +1,11 @@
+import { createHash, randomUUID } from "node:crypto"
 import { lstat, opendir, stat } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { parentPort, workerData } from "node:worker_threads"
-import { SCHEMA_DIGEST, SCHEMA_VERSION, StoreError, isErrno, openReader, openWriter } from "@ttt/board"
-import type { BoardDatabase } from "@ttt/board"
+import { MailboxOperations, OperationError, SCHEMA_DIGEST, SCHEMA_VERSION, StoreError, bodyReferences, canonicalJson, isErrno, openReader, openWriter } from "@ttt/board"
+import type { BoardDatabase, BodyReferenceV1 } from "@ttt/board"
 import { ControlCode, UnavailableCode, WorkerRole, isUuid, parseWorkerInput } from "../protocol.ts"
-import type { WorkerMessage } from "../protocol.ts"
+import type { JobDone, StreamHeader, StreamPlan, WorkerJob, WorkerMessage } from "../protocol.ts"
 
 async function present(path: string): Promise<boolean> {
   try { await lstat(path); return true } catch(error) {
@@ -38,6 +39,65 @@ async function barrier(path: string): Promise<UnavailableCode | null> {
   return null
 }
 
+function field(value: unknown, key: string): unknown {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>)[key] : undefined
+}
+function id(value: unknown): string | null { return isUuid(value) ? value : null }
+const quote = (value: string | null): string => JSON.stringify(value)
+type Framed = Omit<JobDone, "kind" | "jobId">
+
+/** Pre-commit refusals keep every readable correlation ID; everything else is a worker failure. */
+function rejection(callId: string, value: unknown, error: OperationError): string {
+  const input = field(value, "input")
+  const requestId = id(field(value, "requestId") ?? field(input, "requestId"))
+  return JSON.stringify({ v: 1, callId, requestId, incarnation: id(field(value, "incarnation")), outcome: "rejected", kind: "error", code: error.code })
+}
+
+/** A body-refs result becomes start metadata plus bounded chunk jobs; the stored result text is embedded unchanged. */
+function framed(header: Omit<StreamHeader, "streamId">, outcome: string, result: unknown, resultText: string, nextRequestId: string | null): Framed {
+  const prefix = `{"v":1,"callId":${quote(header.callId)},"requestId":${quote(header.requestId)},"incarnation":${quote(header.incarnation)},"outcome":${quote(outcome)}`
+  const references = bodyReferences(result)
+  if (references.length === 0) return { frame: `${prefix},"kind":"result","result":${resultText},"nextRequestId":${quote(nextRequestId)}}`, stream: null }
+  const streamId = randomUUID()
+  const metadataSha256 = createHash("sha256").update(resultText).digest("hex")
+  const bodies = references.map(({ messageId, bytes, sha256 }) => ({ messageId, bytes, sha256 }))
+  const stream: StreamPlan = {
+    header: { ...header, streamId }, bodies,
+    end: JSON.stringify({ v: 1, callId: header.callId, requestId: header.requestId, incarnation: header.incarnation, kind: "result-end", streamId, metadataSha256, bodies }),
+  }
+  return { frame: `${prefix},"kind":"result-start","streamId":${quote(streamId)},"result":${resultText},"metadataSha256":${quote(metadataSha256)}}`, stream }
+}
+
+function chunk(ops: MailboxOperations, header: StreamHeader, body: BodyReferenceV1, offset: number): string {
+  const data = Buffer.from(ops.bodyChunk(body, offset)).toString("base64")
+  return JSON.stringify({ v: 1, callId: header.callId, requestId: header.requestId, incarnation: header.incarnation, kind: "result-chunk",
+    streamId: header.streamId, messageId: body.messageId, offset, data })
+}
+
+/** Execute one admitted job against the held store. A domain refusal throws `OperationError` to the caller. */
+function perform(ops: MailboxOperations, job: WorkerJob): Framed {
+  switch (job.type) {
+    case "chunk": return { frame: chunk(ops, job.header, { kind: "reference", ...job.body }, job.offset), stream: null }
+    case "execute": {
+      const reply = ops.execute(job.value)
+      const request = job.value as { requestId: string; incarnation: string }
+      return framed({ callId: job.callId, requestId: request.requestId, incarnation: request.incarnation }, reply.outcome, reply.result, reply.resultText, reply.nextRequestId)
+    }
+    case "query": {
+      const result = ops.query(job.value) // validates the whole query, including its incarnation
+      const { incarnation } = job.value as { incarnation: string }
+      return framed({ callId: job.callId, requestId: null, incarnation }, "observed", result, canonicalJson(result), null)
+    }
+    case "lookup": {
+      // The dispatcher validated this closed lookup shape before admission.
+      const { incarnation, input: { requestId } } = job.value as { incarnation: string; input: { requestId: string } }
+      const found = ops.lookup(requestId, incarnation)
+      if (found === null) return { frame: JSON.stringify({ v: 1, callId: job.callId, requestId, incarnation, outcome: "observed", kind: "missing" }), stream: null }
+      return framed({ callId: job.callId, requestId, incarnation }, "observed", found.result, found.resultText, found.nextRequestId)
+    }
+  }
+}
+
 async function run(): Promise<void> {
   const port = parentPort
   if (port === null) throw new Error("daemon worker requires a parent port")
@@ -50,6 +110,12 @@ async function run(): Promise<void> {
     db?.close()
     port.close()
   }
+  const fatal = (error: unknown): void => {
+    const code = error instanceof StoreError ? error.code : ControlCode.Internal
+    send({ kind: "fatal", code, message: error instanceof Error ? error.message : String(error) })
+    if (!(error instanceof StoreError)) process.exitCode = 1
+    close()
+  }
   try {
     const options = parseWorkerInput(workerData as unknown)
     const blocked = await barrier(options.path)
@@ -58,30 +124,36 @@ async function run(): Promise<void> {
       close()
       return
     }
-    db = options.role === WorkerRole.Writer ? openWriter(options.path) : openReader(options.path)
-    const meta = db.read((tx) => tx.get<{ incarnation: unknown; schema_version: unknown; schema_digest: unknown }>(
+    const store = options.role === WorkerRole.Writer ? openWriter(options.path) : openReader(options.path)
+    db = store
+    const meta = store.read((tx) => tx.get<{ incarnation: unknown; schema_version: unknown; schema_digest: unknown }>(
       "select incarnation,schema_version,schema_digest from store_meta where id=1"))
     if (meta === undefined || !isUuid(meta.incarnation) || meta.schema_version !== SCHEMA_VERSION || meta.schema_digest !== SCHEMA_DIGEST) throw new Error("worker metadata did not match verified schema")
+    const ops = new MailboxOperations(store, { configRevision: options.configRevision })
     port.on("message", (value: unknown) => {
+      if (closed) return
       try {
-        if (typeof value !== "object" || value === null || Object.keys(value).length !== 1 || !("kind" in value) || value.kind !== "close") throw new Error("invalid worker lifecycle command")
-        db?.close()
+        const kind = field(value, "kind")
+        if (kind === "job") {
+          const job = value as WorkerJob
+          if (job.type === "execute" && options.role !== WorkerRole.Writer) throw new Error("mutation sent to a reader")
+          let done: Framed
+          try { done = perform(ops, job) } catch(error) {
+            if (!(error instanceof OperationError) || job.type === "chunk") throw error
+            done = { frame: rejection(job.callId, job.value, error), stream: null }
+          }
+          send({ kind: "done", jobId: job.jobId, ...done })
+          return
+        }
+        if (kind !== "close" || Object.keys(value as object).length !== 1) throw new Error("invalid worker command")
+        store.close()
         send({ kind: "closed" })
         close()
-      } catch(error) {
-        send({ kind: "fatal", code: ControlCode.Internal, message: error instanceof Error ? error.message : String(error) })
-        process.exitCode = 1
-        close()
-      }
+      } catch(error) { fatal(error) }
     })
     port.on("close", close)
     send({ kind: "ready", role: options.role, incarnation: meta.incarnation, schemaVersion: SCHEMA_VERSION, schemaDigest: SCHEMA_DIGEST })
-  } catch(error) {
-    const code = error instanceof StoreError ? error.code : ControlCode.Internal
-    send({ kind: "fatal", code, message: error instanceof Error ? error.message : String(error) })
-    if (!(error instanceof StoreError)) process.exitCode = 1
-    close()
-  }
+  } catch(error) { fatal(error) }
 }
 
 await run()

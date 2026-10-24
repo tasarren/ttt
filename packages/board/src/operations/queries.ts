@@ -7,7 +7,8 @@ import {
   messageId, nullable, parseJson, parseObject, sequence, stamp, unique, uuid,
 } from "./boundary.ts"
 import type { ActorRef, IdentityViewV1, MessageHeaderV1, MessageViewV1, PageKeyV1, ReceiptViewV1 } from "./boundary.ts"
-import { fitResult, fitsResult, identity, messageView, receiptView } from "./views.ts"
+import { before, chronological, identityView, key, message, messageHeader, receipt as receiptView } from "./results.ts"
+import { bodyReferences, fitResult, fitsResult, identity, messageView, receiptView as storedReceipt } from "./views.ts"
 
 export const QueryName = { Peek: "peek", Inbox: "inbox", Status: "status", Thread: "thread" } as const
 export type QueryName = (typeof QueryName)[keyof typeof QueryName]
@@ -67,6 +68,113 @@ export function parseQuery(value: unknown): QueryV1 {
   }
   if (Buffer.byteLength(canonicalJson(query)) + 1 > REQUEST_LIMIT) fail(OperationCode.FrameTooLarge)
   return query
+}
+
+/**
+ * A rendered page is chronological, lies past the request cursor in traversal direction, and continues
+ * exactly when items remain, from the last traversed item.
+ */
+function page(keys: PageKeyV1[], after: PageKeyV1 | null, latest: boolean, next: PageKeyV1 | null, remaining: number, last: PageKeyV1 | undefined): void {
+  const first = keys[0], end = keys.at(-1)
+  if (!chronological(keys) || after !== null && first !== undefined && end !== undefined && (latest ? !before(end, after) : !before(after, first))
+    || (remaining > 0) !== (next !== null) || remaining > 0 && last === undefined
+    || next !== null && last !== undefined && canonicalJson(next) !== canonicalJson(last)) fail(OperationCode.InvalidRequest, "inconsistent page order or continuation")
+}
+
+/** Closed decoding of an observed result for the query that requested it; reuses the retained view decoders. */
+export function decodeObserved(value: unknown, query: QueryV1): ObservedResultV1 {
+  const o = parseObject(parseJson(value), ["queryVersion", "op", "kind", "data"])
+  if (o["queryVersion"] !== 1) fail(OperationCode.UnsupportedVersion)
+  const kind = choice(o["kind"], ["snapshot", "body-refs"])
+  if (o["op"] !== query.op) fail(OperationCode.InvalidRequest, "result op differs from query")
+  const actorOf = (v: unknown, actor: ActorRef): IdentityViewV1 => {
+    const view = identityView(v)
+    if (view.sessionId !== actor.sessionId || view.teammateId !== actor.teammateId) fail(OperationCode.InvalidRequest, "result actor differs from query")
+    return view
+  }
+  const view = (headersOnly: boolean) => (v: unknown): MessageViewV1 | MessageHeaderV1 => headersOnly ? messageHeader(v) : message(v)
+  let result: ObservedResultV1
+  switch (query.op) {
+    case QueryName.Peek: {
+      const d = parseObject(o["data"], ["actor", "items", "unread", "matching", "remaining", "cancelled", "next"])
+      const actor = actorOf(d["actor"], query.input.actor)
+      const items = unique(array(d["items"], (v) => {
+        const item = parseObject(v, ["message", "receipt"])
+        const shown = view(query.input.headersOnly)(item["message"])
+        const fact = receiptView(item["receipt"])
+        if (fact.messageId !== shown.messageId || fact.recipientId !== actor.teammateId) fail(OperationCode.InvalidRequest, "receipt differs from item")
+        return { message: shown, receipt: fact }
+      }), (item) => item.message.messageId)
+      if (items.length > query.input.max) fail(OperationCode.InvalidRequest, "too many items")
+      const { only, from, latest, after } = query.input
+      for (const { message: shown, receipt: fact } of items) {
+        if (fact.state !== ReceiptState.Unread || !shown.recipients.some((r) => r.teammateId === actor.teammateId)
+          || only !== null && !only.includes(shown.messageId)
+          || from !== null && (shown.sender.teammateId !== from.teammateId || shown.sender.sessionId !== from.sessionId)) {
+          fail(OperationCode.InvalidRequest, "item outside the requested mailbox selection")
+        }
+      }
+      const keys = items.map((item) => key(item.message, item.receipt.seq ?? 0))
+      const data = { actor, items, unread: sequence(d["unread"]), matching: sequence(d["matching"]),
+        remaining: sequence(d["remaining"]), cancelled: sequence(d["cancelled"]), next: nullable(d["next"], pageKey) }
+      // Latest traverses newest first, so its continuation is the oldest shown item.
+      page(keys, after, latest, data.next, data.remaining, latest ? keys[0] : keys.at(-1))
+      if (data.matching > data.unread || items.length + data.remaining > data.matching) fail(OperationCode.InvalidRequest, "inconsistent mailbox counts")
+      result = { queryVersion: 1, op: query.op, kind, data }
+      break
+    }
+    case QueryName.Inbox: {
+      const d = parseObject(o["data"], ["actor", "counts", "eligibleUnread"])
+      const c = parseObject(d["counts"], Object.values(ReceiptState))
+      const counts = Object.fromEntries(Object.values(ReceiptState).map((state) => [state, sequence(c[state])])) as Record<ReceiptState, number>
+      const eligibleUnread = sequence(d["eligibleUnread"])
+      if (eligibleUnread > counts.unread) fail(OperationCode.InvalidRequest, "eligible unread exceeds stored unread")
+      result = { queryVersion: 1, op: query.op, kind, data: { actor: actorOf(d["actor"], query.input.actor), counts, eligibleUnread } }
+      break
+    }
+    case QueryName.Status: {
+      const d = parseObject(o["data"], ["message", "receipts", "remaining", "nextPosition"])
+      const header = messageHeader(d["message"])
+      if (header.messageId !== query.input.messageId) fail(OperationCode.InvalidRequest, "result message differs from query")
+      const receipts = unique(array(d["receipts"], (v) => {
+        const item = parseObject(v, ["position", "recipient", "receipt"])
+        const recipient = identityView(item["recipient"])
+        const receipt = nullable(item["receipt"], receiptView)
+        if (receipt !== null && (receipt.messageId !== header.messageId || receipt.recipientId !== recipient.teammateId)) fail(OperationCode.InvalidRequest, "receipt differs from recipient")
+        return { position: sequence(item["position"]), recipient, receipt }
+      }), (item) => String(item.position))
+      if (receipts.length > query.input.max) fail(OperationCode.InvalidRequest, "too many receipts")
+      // Positions need not be contiguous, so check audience membership and order, not an index.
+      const { afterPosition } = query.input
+      let previous = { position: afterPosition ?? -1, index: -1 }
+      for (const item of receipts) {
+        const index = header.recipients.findIndex((r) => r.teammateId === item.recipient.teammateId && r.sessionId === item.recipient.sessionId)
+        if (index <= previous.index || item.position <= previous.position) fail(OperationCode.InvalidRequest, "receipt outside the message audience order")
+        previous = { position: item.position, index }
+      }
+      const remaining = sequence(d["remaining"])
+      const nextPosition = nullable(d["nextPosition"], sequence)
+      if (receipts.length + remaining > header.recipients.length || (remaining > 0) !== (nextPosition !== null)
+        || nextPosition !== null && nextPosition !== receipts.at(-1)?.position) fail(OperationCode.InvalidRequest, "inconsistent status continuation")
+      result = { queryVersion: 1, op: query.op, kind, data: { message: header, receipts, remaining, nextPosition } }
+      break
+    }
+    case QueryName.Thread: {
+      const d = parseObject(o["data"], ["threadId", "creatorSessionId", "messages", "remaining", "next"])
+      const messages = unique(array(d["messages"], view(query.input.headersOnly)), (item) => item.messageId)
+      if (messages.length > query.input.max) fail(OperationCode.InvalidRequest, "too many messages")
+      const data = { threadId: messageId(d["threadId"]), creatorSessionId: nullable(d["creatorSessionId"], uuid),
+        messages, remaining: sequence(d["remaining"]), next: nullable(d["next"], pageKey) }
+      if (messages.some((item) => item.threadId !== data.threadId || item.creatorSessionId !== data.creatorSessionId)) fail(OperationCode.InvalidRequest, "message outside the thread")
+      const keys = messages.map((item) => key(item, 0))
+      page(keys, query.input.after, false, data.next, data.remaining, keys.at(-1))
+      result = { queryVersion: 1, op: query.op, kind, data }
+      break
+    }
+  }
+  const references = bodyReferences(result)
+  if (kind === "body-refs" ? references.length === 0 : references.length !== 0) fail(OperationCode.InvalidRequest, "kind differs from body references")
+  return result
 }
 
 /** One caller-owned read transaction supplies both page content and exact snapshot counts. */
@@ -138,7 +246,7 @@ function peek(tx: BoardTransaction, query: Extract<QueryV1, { op: "peek" }>, now
     data: { actor, items: input.latest ? items.toReversed() : [...items], unread, matching,
       remaining: total - items.length, cancelled, next: total > items.length ? last : null } })
   for (const row of rows) {
-    const receipt = receiptView(tx, row.id, actor.teammateId)
+    const receipt = storedReceipt(tx, row.id, actor.teammateId)
     if (receipt === null) fail(OperationCode.IncompatibleResult, "selected receipt is missing")
     const oldLast = last
     const item = { message: project(tx, row, input.headersOnly), receipt }
@@ -192,7 +300,7 @@ function status(tx: BoardTransaction, query: Extract<QueryV1, { op: "status" }>)
   } })
   for (const row of rows) {
     receipts.push({ position: sequence(row.position), recipient: identity(tx, { sessionId: row.session_id, teammateId: row.teammate_id }),
-      receipt: receiptView(tx, input.messageId, row.teammate_id) })
+      receipt: storedReceipt(tx, input.messageId, row.teammate_id) })
     if (fitsResult(result(), query.incarnation, null)) continue
     receipts.pop()
     if (receipts.length === 0) fail(OperationCode.ResultTooLarge)

@@ -5,11 +5,12 @@ import { join } from "node:path"
 import { Worker } from "node:worker_threads"
 import { isErrno } from "@ttt/board"
 import {
-  CONNECTION_LIMIT, CONTROL_LIMIT, CONTROL_TIMEOUT_MS, STOP_TIMEOUT_MS, ControlCode, ControlError, DaemonState,
-  UnavailableCode, WorkerRole, encodeControlResponse, parseControlRequest, parseWorkerMessage,
+  API_VERSION, CONNECTION_LIMIT, CONTROL_TIMEOUT_MS, STOP_TIMEOUT_MS, ControlCode, DaemonState,
+  TransportCode, UnavailableCode, WorkerRole, parseWorkerMessage,
 } from "../protocol.ts"
-import type { ApplicationState, ControlResponse, WorkerInput } from "../protocol.ts"
+import type { ApplicationState, ControlRequest, ControlResponse, WorkerInput } from "../protocol.ts"
 import { TTT_VERSION } from "../version.ts"
+import { Dispatcher } from "./dispatch.ts"
 
 type ServeOptions = {
   home: string; instanceId: string; configRevision: string; workerUrl: URL; activate: Promise<void>
@@ -65,6 +66,9 @@ export async function serve(options: ServeOptions): Promise<void> {
             if (!handle.closing || handle.closed) throw new Error("unexpected worker close acknowledgment")
             handle.closed = true
             break
+          case "done":
+            dispatcher.done(worker, message)
+            break
           case "fatal": {
             const expected = Object.values(UnavailableCode).find((code) => code !== UnavailableCode.Starting && code === message.code)
             if (!readyDone && expected !== undefined) {
@@ -97,48 +101,24 @@ export async function serve(options: ServeOptions): Promise<void> {
     return handle
   }
 
-  const reply = (socket: Socket, response: ControlResponse): void => {
-    const frame = encodeControlResponse(response)
-    socket.end(frame)
+  const control = (request: ControlRequest): ControlResponse => {
+    if (request.op === "status") {
+      return { v: 1, callId: request.callId, kind: "status", home: options.home, instanceId: options.instanceId,
+        packageVersion: TTT_VERSION, configRevision: options.configRevision, control: { min: 1, max: 1 }, api: { min: API_VERSION, max: API_VERSION }, state, application }
+    }
+    if (request.instanceId !== options.instanceId) return { v: 1, callId: request.callId, kind: "error", code: ControlCode.Stale, instanceId: options.instanceId }
+    requestStop() // Only marks draining; the reply is written before the asynchronous shutdown starts.
+    return { v: 1, callId: request.callId, kind: "stop", instanceId: options.instanceId, state: DaemonState.Draining }
   }
+  // Admit application work only after the guardian grant, with a verified store.
+  const unavailable = (): TransportCode | null => state === DaemonState.Ready ? null : TransportCode.Unavailable
+  const dispatcher = new Dispatcher({ instanceId: options.instanceId, control, unavailable })
   const server = createServer((socket) => {
     if (lifecycle.stopping || sockets.size >= CONNECTION_LIMIT) { socket.destroy(); return }
     let resolveClose!: () => void
     sockets.set(socket, new Promise<void>((resolve) => { resolveClose = resolve }))
-    const inputDeadline = setTimeout(() => { socket.destroy() }, CONTROL_TIMEOUT_MS)
-    socket.once("close", () => { clearTimeout(inputDeadline); sockets.delete(socket); resolveClose() })
-    socket.on("error", () => { socket.destroy() })
-    const chunks: Buffer[] = []
-    let bytes = 0
-    let answered = false
-    socket.on("data", (chunk: Buffer) => {
-      if (answered) { socket.destroy(); return }
-      const newline = chunk.indexOf(10)
-      const length = newline < 0 ? chunk.length : newline + 1
-      if (bytes + length > CONTROL_LIMIT || newline >= 0 && newline !== chunk.length - 1) { socket.destroy(); return }
-      bytes += length
-      chunks.push(chunk)
-      if (newline < 0) return
-      answered = true
-      clearTimeout(inputDeadline)
-      socket.setTimeout(CONTROL_TIMEOUT_MS, () => { socket.destroy() })
-      try {
-        const request = parseControlRequest(Buffer.concat(chunks, bytes).subarray(0, bytes - 1))
-        if (request.op === "status") {
-          reply(socket, { v: 1, callId: request.callId, kind: "status", home: options.home, instanceId: options.instanceId,
-            packageVersion: TTT_VERSION, configRevision: options.configRevision, control: { min: 1, max: 1 }, api: { min: 1, max: 1 }, state, application })
-        } else if (request.instanceId !== options.instanceId) {
-          reply(socket, { v: 1, callId: request.callId, kind: "error", code: ControlCode.Stale, instanceId: options.instanceId })
-        } else {
-          reply(socket, { v: 1, callId: request.callId, kind: "stop", instanceId: options.instanceId, state: DaemonState.Draining })
-          requestStop()
-        }
-      } catch(error) {
-        const refusal = error instanceof ControlError ? error : new ControlError(ControlCode.Internal)
-        try { reply(socket, { v: 1, callId: refusal.callId, kind: "error", code: refusal.code, instanceId: options.instanceId }) }
-        catch { socket.destroy() }
-      }
-    })
+    socket.once("close", () => { sockets.delete(socket); resolveClose() })
+    dispatcher.accept(socket)
   })
   let inode: { ino: number; dev: number } | undefined
   server.on("error", (error) => { requestStop(error) })
@@ -165,8 +145,11 @@ export async function serve(options: ServeOptions): Promise<void> {
       if (ready.kind === "ready") {
         const readers = [spawn(WorkerRole.Reader), spawn(WorkerRole.Reader)]
         const states = await Promise.race([Promise.all(readers.map((handle) => handle.ready)), stopped.then(() => null)])
-        if (states !== null) for (const reader of states) {
-          if (reader.kind !== "ready" || reader.incarnation !== ready.incarnation || reader.schemaVersion !== ready.schemaVersion || reader.schemaDigest !== ready.schemaDigest) throw new Error("reader metadata differs from writer")
+        if (states !== null) {
+          for (const reader of states) {
+            if (reader.kind !== "ready" || reader.incarnation !== ready.incarnation || reader.schemaVersion !== ready.schemaVersion || reader.schemaDigest !== ready.schemaDigest) throw new Error("reader metadata differs from writer")
+          }
+          dispatcher.attach(writer.worker, readers.map((handle) => handle.worker))
         }
       } else await Promise.race([writer.exit, stopped])
       if (!stopping()) {
@@ -188,6 +171,9 @@ export async function serve(options: ServeOptions): Promise<void> {
       const listenerClosed = lifecycle.listening ? new Promise<void>((resolve, reject) => {
         server.close((error) => { if (error) reject(error); else resolve() })
       }) : Promise.resolve()
+      // Admitted mutations commit and their frames are queued before sockets end and workers close.
+      // Any worker exit ends this wait: its jobs can no longer answer. The watchdog bounds a hung worker.
+      await Promise.race([dispatcher.close(), ...workers.map((handle) => handle.exit)])
       const connections = [...sockets.entries()]
       for (const [socket] of connections) {
         socket.setTimeout(CONTROL_TIMEOUT_MS, () => { socket.destroy() })

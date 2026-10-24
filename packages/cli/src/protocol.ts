@@ -35,6 +35,31 @@ export type WorkerMessage =
   | { kind: "ready"; role: WorkerRole; incarnation: string; schemaVersion: number; schemaDigest: string }
   | { kind: "closed" }
   | { kind: "fatal"; code: string; message: string }
+  | JobDone
+
+// Application transport (messaging API version 1). Selected starting limits from SPEC's resource table.
+export const API_VERSION = 1
+export const CONNECTION_JOB_LIMIT = 8
+export const CONNECTION_INPUT_LIMIT = 16 * 1024 * 1024
+export const GLOBAL_JOB_LIMIT = 128
+export const GLOBAL_INPUT_LIMIT = 64 * 1024 * 1024
+/** Total buffered output per socket: one whole 8 MiB result plus that socket's 64 KiB control/rejection reply slot. */
+export const SOCKET_OUTPUT_LIMIT = 8 * 1024 * 1024 + CONTROL_LIMIT
+/** Total buffered output for all sockets, reply slots included: 128 × 64 KiB control headroom, 56 MiB application. */
+export const GLOBAL_OUTPUT_LIMIT = 64 * 1024 * 1024
+export const CHUNK_FRAME_LIMIT = 128 * 1024
+export const PROGRESS_TIMEOUT_MS = 5000
+export const TransportCode = { Unavailable: "APPLICATION_UNAVAILABLE", Draining: "DRAINING", Internal: "INTERNAL" } as const
+export type TransportCode = (typeof TransportCode)[keyof typeof TransportCode]
+
+export type BodySummary = { messageId: string; bytes: number; sha256: string }
+export type StreamHeader = { callId: string; requestId: string | null; incarnation: string; streamId: string }
+/** Worker-built stream continuation. The main thread schedules one bounded chunk job at a time, then writes `end`. */
+export type StreamPlan = { header: StreamHeader; bodies: BodySummary[]; end: string }
+export type WorkerJob =
+  | { kind: "job"; jobId: number; type: "execute" | "query" | "lookup"; callId: string; value: unknown }
+  | { kind: "job"; jobId: number; type: "chunk"; header: StreamHeader; body: BodySummary; offset: number }
+export type JobDone = { kind: "done"; jobId: number; frame: string; stream: StreamPlan | null }
 
 export class ControlError extends Error {
   readonly code: ControlCode
@@ -158,6 +183,14 @@ export function parseWorkerMessage(value: unknown): WorkerMessage {
     case "closed":
       fields(raw, ["kind"])
       return { kind: "closed" }
+    case "done": {
+      fields(raw, ["kind", "jobId", "frame", "stream"])
+      const stream = raw["stream"]
+      if (!Number.isSafeInteger(raw["jobId"]) || typeof raw["frame"] !== "string"
+        || stream !== null && (typeof stream !== "object" || Array.isArray(stream))) throw new ControlError(ControlCode.Invalid)
+      // The stream plan comes from our own worker module; its shape is fixed by `StreamPlan`.
+      return { kind: "done", jobId: Number(raw["jobId"]), frame: raw["frame"], stream: stream as StreamPlan | null }
+    }
     case "fatal":
       fields(raw, ["kind", "code", "message"])
       if (typeof raw["code"] !== "string" || typeof raw["message"] !== "string") throw new ControlError(ControlCode.Invalid)
