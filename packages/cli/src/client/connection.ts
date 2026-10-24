@@ -17,7 +17,7 @@ export type ApiOutcome =
   | { kind: "missing"; requestId: string; incarnation: string }
   | { kind: "error"; code: string; requestId: string | null; incarnation: string | null }
 /** Receives each validated body slice of a streamed result, in order. */
-export type BodySink = (messageId: string, bytes: Buffer) => void
+export type BodySink = (messageId: string, bytes: Buffer) => void | Promise<void>
 
 type Stream = { streamId: string; metadataSha256: string; start: Extract<ApiOutcome, { kind: "result" }>; refs: BodyReferenceV1[]; body: number; offset: number; hash: ReturnType<typeof createHash>; decoder: TextDecoder }
 type Pending = { call: ApiCall; callId: string; bytes: number; sink: BodySink | undefined; stream: Stream | null; timer: NodeJS.Timeout; resolve: (outcome: ApiOutcome) => void; reject: (error: Error) => void }
@@ -95,7 +95,12 @@ export class DaemonConnection {
 
   private constructor(socket: Socket) {
     this.socket = socket
-    socket.on("data", (chunk: Buffer) => { this.receive(chunk) })
+    socket.on("data", (chunk: Buffer) => {
+      socket.pause()
+      void this.receive(chunk).catch((error: unknown) => {
+        this.fail(error instanceof Error ? error : new Error(String(error)))
+      }).finally(() => { if (this.failure === null) socket.resume() })
+    })
     socket.on("error", (error) => { this.fail(new CliError(`daemon connection failed: ${error.message}; pending outcomes are unknown`, 3)) })
     socket.on("close", () => { this.fail(new CliError("daemon connection closed; pending outcomes are unknown", 3)) })
   }
@@ -148,7 +153,7 @@ export class DaemonConnection {
     }, PROGRESS_TIMEOUT_MS)
   }
 
-  private receive(chunk: Buffer): void {
+  private async receive(chunk: Buffer): Promise<void> {
     let start = 0
     while (start < chunk.length) {
       const newline = chunk.indexOf(10, start)
@@ -163,14 +168,15 @@ export class DaemonConnection {
       const bytes = Buffer.concat(this.buffer)
       this.buffer = []
       this.bytes = 0
-      try { this.deliver(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown, size) } catch(error) {
+      try { await this.deliver(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown, size) } catch(error) {
         this.fail(error instanceof CliError ? error : new CliError(`invalid daemon frame: ${error instanceof Error ? error.message : String(error)}`, 4))
         return
       }
+      if (this.failure !== null) return
     }
   }
 
-  private deliver(value: unknown, size: number): void {
+  private async deliver(value: unknown, size: number): Promise<void> {
     if (typeof value !== "object" || value === null || Array.isArray(value)) invalid("not an object")
     const frame = value as Record<string, unknown>
     if (frame["v"] !== 1) invalid("version")
@@ -229,7 +235,12 @@ export class DaemonConnection {
         stream.decoder.decode(bytes, { stream: true })
         stream.offset += bytes.length
         if (stream.offset === ref.bytes) this.nextBody(stream)
-        pending.sink?.(ref.messageId, bytes)
+        try { await pending.sink?.(ref.messageId, bytes) } catch(error) {
+          // Output failure is not a daemon frame fault; the committed outcome stays recoverable.
+          throw error instanceof CliError ? error : new CliError(`output failed: ${error instanceof Error ? error.message : String(error)}; recovery record retained`, 3)
+        }
+        // A timeout or connection loss during the sink already rejected this call; never revive it.
+        if (this.failure !== null || this.pending.get(pending.callId) !== pending) return
         this.progress(pending)
         return
       }

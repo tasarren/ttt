@@ -5,24 +5,29 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises"
-import { createServer } from "node:net"
-import type { Socket } from "node:net"
+import { mkdir, mkdtemp, lstat, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises"
+import { Readable, Writable } from "node:stream"
+import { bodyRefsQuery, chunkFrames, peerHome, seedLargeBody, startFakePeer } from "./fixtures/recovery-peer.ts"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
+import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import type { TestContext } from "node:test"
 import { promisify } from "node:util"
 
 import { sql } from "drizzle-orm"
-import { MailboxOperations, canonicalJson, openWriter } from "@ttt/board"
+import { MailboxOperations, REQUEST_LIMIT, canonicalJson, openWriter } from "@ttt/board"
 import type { ActorRef, BoardDatabase, PageKeyV1, QueryV1, RequestV1 } from "@ttt/board"
 
 import { CliError } from "../src/cli-error.ts"
+import { MESSAGE_OPTIONS, parseCommandArgs, readMessagePayload } from "../src/args.ts"
+import { RecoveryStore, recordRef } from "../src/client/recovery.ts"
+import { RecoveryOutput } from "../src/client/output.ts"
+import { retrySaved } from "../src/client/invoke.ts"
 import { DaemonConnection } from "../src/client/connection.ts"
-import type { ApiCall, BodySink } from "../src/client/connection.ts"
-import { probeOwnership, socketPath } from "../src/daemon/ownership.ts"
+import type { ApiCall, ApiOutcome, BodySink } from "../src/client/connection.ts"
+import { probeOwnership } from "../src/daemon/ownership.ts"
 
 const run = promisify(execFile)
 const BIN = new URL("../src/ttt.ts", import.meta.url).pathname
@@ -92,35 +97,11 @@ function inbox(store: Pick<Store, "incarnation">, actor: ActorRef): QueryV1 {
   return { v: 1, queryVersion: 1, callId: randomUUID(), incarnation: store.incarnation, op: "inbox", input: { actor } }
 }
 
-/** A fake daemon socket. `answer` sees each decoded frame and returns a raw reply line, or null for silence. */
+/** A fake daemon socket backed by the shared fixture. `answer` returns a raw NDJSON reply line, or null. */
 async function fakePeer(t: TestContext, answer: (frame: Record<string, unknown>) => string | null): Promise<{ home: string; frames: Record<string, unknown>[] }> {
-  const home = await mkdtemp(join(tmpdir(), "ttt-peer-"))
-  await mkdir(join(home, "run"))
-  const frames: Record<string, unknown>[] = []
-  const sockets = new Set<Socket>()
-  const server = createServer((socket) => {
-    sockets.add(socket)
-    let buffer = ""
-    socket.setEncoding("utf8")
-    socket.on("error", () => { socket.destroy() })
-    socket.on("data", (chunk: string) => {
-      buffer += chunk
-      for (let newline = buffer.indexOf("\n"); newline >= 0; newline = buffer.indexOf("\n")) {
-        const frame = JSON.parse(buffer.slice(0, newline)) as Record<string, unknown>
-        buffer = buffer.slice(newline + 1)
-        frames.push(frame)
-        const reply = answer(frame)
-        if (reply !== null) socket.write(`${reply}\n`)
-      }
-    })
-  })
-  await new Promise<void>((resolve) => { server.listen(socketPath(home), resolve) })
-  t.after(async() => {
-    for (const socket of sockets) socket.destroy()
-    await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
-    await rm(home, { recursive: true, force: true })
-  })
-  return { home, frames }
+  const peer = await startFakePeer(await peerHome(), answer)
+  t.after(async() => { await peer.close() })
+  return { home: peer.home, frames: peer.frames }
 }
 
 function failsWith(exitCode: number, message: RegExp): (error: unknown) => boolean {
@@ -351,14 +332,9 @@ test("client validates streamed bodies before reporting success", LIMIT, async(t
   const reply = mail.execute(send(store, "placeholder"), at(1))
   assert.ok(reply.result.op === "send")
   const id = reply.result.data.message.messageId
-  const body = Buffer.alloc(8 * 1_048_576 + 1, 0x78)
+  const body = seedLargeBody(db, id)
   const sha256 = createHash("sha256").update(body).digest("hex")
-  db.write((tx) => {
-    tx.run(sql`update messages set body=${body.toString("utf8")},body_bytes=${body.length},body_sha256=${sha256},source_meta='{}' where id=${id}`)
-    return { value: undefined, changed: true }
-  })
-  const peekQuery: QueryV1 = { v: 1, queryVersion: 1, callId: randomUUID(), incarnation: store.incarnation, op: "peek",
-    input: { actor: BOB, max: 10, latest: false, only: [id], from: null, headersOnly: false, after: null } }
+  const peekQuery = bodyRefsQuery(store.incarnation, BOB, id)
   const result = mail.query(peekQuery, at(2))
   assert.equal(result.kind, "body-refs")
   const metadataSha256 = createHash("sha256").update(canonicalJson(result)).digest("hex")
@@ -370,11 +346,7 @@ test("client validates streamed bodies before reporting success", LIMIT, async(t
       ...chunks(header).map((chunk) => ({ ...chunk, kind: "result-chunk", messageId: id, streamId: chunk["streamId"] ?? streamId })),
       { ...header, kind: "result-end", streamId, metadataSha256, bodies }].map((line) => JSON.stringify(line)).join("\n")
   }
-  const chunksOf = (bytes: Buffer) => (header: Record<string, unknown>): Record<string, unknown>[] => {
-    const out: Record<string, unknown>[] = []
-    for (let offset = 0; offset < bytes.length; offset += 65_536) out.push({ ...header, offset, data: bytes.subarray(offset, offset + 65_536).toString("base64") })
-    return out
-  }
+  const chunksOf = (bytes: Buffer) => (header: Record<string, unknown>): Record<string, unknown>[] => chunkFrames(header, bytes)
   let received = 0
   await served(t, call, stream(chunksOf(body)), null, (_messageId, bytes) => { received += bytes.length })
   assert.equal(received, body.length)
@@ -388,4 +360,389 @@ test("client validates streamed bodies before reporting success", LIMIT, async(t
   await served(t, call, stream((header) => [{ ...header, offset: 0, data: body.subarray(0, 65_536).toString("base64"), streamId: randomUUID() }]), /chunk$/, () => undefined)
   await served(t, call, stream((header) => [...chunksOf(body)(header), { ...header, offset: body.length, data: "eA==" }]), /extra chunk/, () => undefined)
   await served(t, call, stream((header) => [{ ...header, offset: 0, data: `${body.subarray(0, 65_535).toString("base64")}=` }]), /chunk$/, () => undefined)
+})
+
+/** Isolated private recovery home; nothing here starts a daemon or owner. */
+async function recoveryHome(t: TestContext): Promise<{ store: RecoveryStore; home: string }> {
+  const home = await mkdtemp(join(tmpdir(), "ttt-recovery-store-"))
+  t.after(async() => { await rm(home, { recursive: true, force: true }) })
+  return { store: await RecoveryStore.open(home), home }
+}
+
+type CliResult = { code: number; stdout: string; stderr: string }
+function recoveryCli(home: string): (...args: string[]) => Promise<CliResult> {
+  return async(...args) => {
+    try {
+      const result = await run(process.execPath, [BIN, "recover", ...args], { env: { ...process.env, TTT_HOME: home }, timeout: 30_000 })
+      return { code: 0, stdout: result.stdout, stderr: result.stderr }
+    } catch(error) {
+      const failed = error as { code?: number; stdout?: string; stderr?: string }
+      return { code: failed.code ?? -1, stdout: failed.stdout ?? "", stderr: failed.stderr ?? "" }
+    }
+  }
+}
+
+function pending(incarnation = randomUUID(), body = "recovery body"): RequestV1 {
+  return send({ incarnation, configRevision: "a".repeat(64) }, body)
+}
+
+test("publication writes exact canonical bytes with private modes and refuses unsafe records", LIMIT, async(t) => {
+  const { store, home } = await recoveryHome(t)
+  const request = pending()
+  const saved = await store.publish(request)
+  const folder = join(home, "recovery", request.incarnation)
+  const path = join(folder, `${request.requestId}.json`)
+  assert.equal(saved.text, canonicalJson(request))
+  assert.equal(await readFile(path, "utf8"), saved.text)
+  assert.equal(saved.text.includes("\n"), false)
+  assert.equal((await stat(path)).mode & 0o777, 0o600)
+  assert.equal((await stat(folder)).mode & 0o777, 0o700)
+  assert.equal((await stat(join(home, "recovery"))).mode & 0o777, 0o700)
+  assert.deepEqual((await store.load(request.requestId, request.incarnation)).request, request)
+  await store.confirm(saved)
+
+  // A second publication of the same key never replaces the first; its staging evidence survives.
+  await assert.rejects(store.publish({ ...request, input: { ...request.input, body: "other body" } }))
+  assert.equal(await readFile(path, "utf8"), saved.text)
+  assert.equal((await readdir(folder)).some((name) => name.includes(".tmp.")), true)
+
+  // Remove is by exact reference and is harmless when repeated.
+  await store.remove(recordRef(saved))
+  await store.remove(recordRef(saved))
+  assert.equal((await readdir(folder)).filter((name) => name.endsWith(".json")).length, 0)
+
+  for (const variant of ["bytes", "symlink", "oversize"] as const) {
+    const fresh = pending()
+    const record = await store.publish(fresh)
+    const file = join(home, "recovery", fresh.incarnation, `${fresh.requestId}.json`)
+    if (variant === "bytes") await writeFile(file, `${record.text} `)
+    if (variant === "symlink") {
+      const target = join(home, "elsewhere.json")
+      await writeFile(target, record.text)
+      await rm(file)
+      await symlink(target, file)
+    }
+    if (variant === "oversize") await writeFile(file, "x".repeat(REQUEST_LIMIT + 1))
+    await assert.rejects(store.load(fresh.requestId, fresh.incarnation),
+      variant === "oversize" ? /unexpected file type, mode or size/ : /invalid recovery record|ELOOP/)
+    await assert.rejects(store.remove(recordRef(record)), /invalid recovery record|ELOOP|cannot|ENOENT/)
+    assert.equal(await readFile(file, "utf8").then(() => true, () => false), true)
+  }
+})
+
+test("staging names need a full UUID and listings stay bounded per page", LIMIT, async(t) => {
+  const { store, home } = await recoveryHome(t)
+  const first = await store.publish(pending())
+  const folder = join(home, "recovery", first.request.incarnation)
+  await writeFile(join(folder, `.${first.request.requestId}.tmp.not-a-uuid`), "garbage")
+  await writeFile(join(folder, "unexpected-entry"), "garbage")
+  const page = await store.list()
+  assert.deepEqual(page.items.map(({ condition }) => condition).sort(), ["invalid", "invalid", "pending"].sort())
+  assert.equal(page.next, null)
+
+  const count = async(records: number, max?: number): Promise<number> => {
+    const { store: s } = await recoveryHome(t)
+    for (let index = 0; index < records; index += 1) await s.publish(pending())
+    let total = 0
+    let after: string | undefined
+    for (;;) {
+      const result = await s.list(after === undefined ? (max === undefined ? {} : { max }) : (max === undefined ? { after } : { after, max }))
+      total += result.items.length
+      assert.equal(new Set(result.items.map(({ path }) => path)).size, result.items.length)
+      if (result.next === null) break
+      after = result.next
+    }
+    return total
+  }
+  const small = await recoveryHome(t)
+  for (let index = 0; index < 51; index += 1) await small.store.publish(pending())
+  assert.equal((await small.store.list({ max: 49 })).items.length, 49)
+  assert.equal((await small.store.list({ max: 50 })).items.length, 50)
+  const defaultPage = await small.store.list()
+  assert.equal(defaultPage.items.length, 50)
+  assert.ok(defaultPage.next !== null)
+  const next = defaultPage.next
+  assert.equal((await small.store.list({ after: next })).items.length, 1)
+  assert.equal(await count(999, 1000), 999)
+  assert.equal(await count(1000, 1000), 1000)
+  assert.equal(await count(1001, 1000), 1001)
+})
+
+test("stdin keeps a leading BOM and the same bytes reach publication and retry", LIMIT, async(t) => {
+  const values = parseCommandArgs([], MESSAGE_OPTIONS).values
+  const stream = Readable.from([Buffer.from("efbbbf6869", "hex")])
+  const payload = await readMessagePayload(values, undefined, stream)
+  assert.equal(payload.body, "\uFEFFhi")
+  const probe = join(await recoveryHome(t).then(({ home }) => home), "bom.txt")
+  await writeFile(probe, Buffer.from("efbbbf6869", "hex"))
+  const fromFile = await readMessagePayload(parseCommandArgs(["--file", probe], MESSAGE_OPTIONS).values, undefined)
+  assert.equal(fromFile.body, "\uFEFFhi")
+
+  const { store } = await recoveryHome(t)
+  const request = pending(randomUUID(), payload.body)
+  const saved = await store.publish(request)
+  assert.equal(saved.text, canonicalJson(request))
+  assert.equal((JSON.parse(saved.text) as { input: { body: string } }).input.body, "\uFEFFhi")
+  const frames: ApiCall[] = []
+  const connection = { call: async(frame: ApiCall) => { frames.push(frame); return committed((frame as Extract<ApiCall, { type: "execute" }>).request, null, null) } } as unknown as DaemonConnection
+  await retrySaved({ store, connection, output: new RecoveryOutput(sink().stream as never), saved })
+  assert.equal(frames.length, 1)
+  const sent = (frames[0] as Extract<ApiCall, { type: "execute" }>).request
+  assert.equal(sent.op, "send")
+  assert.equal(sent.input.body, "\uFEFFhi")
+  assert.equal((await store.list()).items.length, 0)
+  await assert.rejects(readMessagePayload(values, undefined, Readable.from([Buffer.from("c3280a", "hex")])), /not valid UTF-8/)
+  await assert.rejects(readMessagePayload(values, undefined, Readable.from([Buffer.alloc(REQUEST_LIMIT + 1)])), /exceeds/)
+})
+
+function cancel(incarnation: string, previousRequestId: string | null): RequestV1 {
+  return { v: 1, inputVersion: 1, resultVersion: 1, requestId: randomUUID(), incarnation, configRevision: "a".repeat(64),
+    caller: { mode: "explicit" }, op: "cancel", input: { actor: ALICE, selection: { kind: "replace", replaceKey: "status" }, audit: null, previousRequestId } }
+}
+
+function committed(request: RequestV1, cursor: string | null, nextRequestId: string | null): ApiOutcome {
+  return { kind: "result", outcome: "committed", requestId: request.requestId, incarnation: request.incarnation, nextRequestId,
+    result: { resultVersion: 1, op: "cancel", kind: "snapshot", data: { actor: ALICE, items: [], cursor } } }
+}
+
+function sink(): { stream: NodeJS.WritableStream; text: () => string } {
+  const chunks: string[] = []
+  const stream = new Writable({ write(chunk: Buffer, _encoding, done) { chunks.push(chunk.toString("utf8")); done() } })
+  return { stream, text: () => chunks.join("") }
+}
+
+test("bulk retry follows local successors, keeps rivals and removes only delivered envelopes", LIMIT, async(t) => {
+  const { store } = await recoveryHome(t)
+  const incarnation = randomUUID()
+  const root = await store.publish(cancel(incarnation, null))
+  const child = await store.publish(cancel(incarnation, root.request.requestId))
+  const calls: ApiCall[] = []
+  const connection = {
+    call: async(frame: ApiCall): Promise<ApiOutcome> => {
+      calls.push(frame)
+      const request = (frame as Extract<ApiCall, { type: "execute" }>).request
+      return request.requestId === root.request.requestId ? committed(request, "page-1", child.request.requestId) : committed(request, null, null)
+    },
+  } as unknown as DaemonConnection
+  const out = sink()
+  await retrySaved({ store, connection, output: new RecoveryOutput(out.stream as never), saved: root })
+  assert.equal(calls.length, 2)
+  assert.equal(out.text().trim().split("\n").length, 2)
+  assert.equal((await store.list()).items.length, 0)
+
+  // Two local successors of one parent refuse before a second dispatch; both envelopes survive.
+  const rivals = await recoveryHome(t)
+  const root2 = await rivals.store.publish(cancel(incarnation, null))
+  await rivals.store.publish(cancel(incarnation, root2.request.requestId))
+  await rivals.store.publish(cancel(incarnation, root2.request.requestId))
+  const rivalCalls: ApiCall[] = []
+  const rivalConnection = { call: async(frame: ApiCall) => { rivalCalls.push(frame); return committed((frame as Extract<ApiCall, { type: "execute" }>).request, "more", null) } } as unknown as DaemonConnection
+  await assert.rejects(retrySaved({ store: rivals.store, connection: rivalConnection, output: new RecoveryOutput(sink().stream as never), saved: root2 }),
+    /multiple pending successors/)
+  assert.equal(rivalCalls.length, 1)
+  assert.equal((await rivals.store.list()).items.length, 3)
+
+  // A local predecessor cycle refuses without dispatching or deleting anything.
+  const cyclic = await recoveryHome(t)
+  const b = cancel(incarnation, null)
+  const a = cancel(incarnation, b.requestId)
+  ;(b as Extract<RequestV1, { op: "cancel" }>).input.previousRequestId = a.requestId
+  const savedA = await cyclic.store.publish(a)
+  await cyclic.store.publish(b)
+  const cycleCalls: ApiCall[] = []
+  const cycleConnection = { call: async(frame: ApiCall) => { cycleCalls.push(frame); return committed((frame as Extract<ApiCall, { type: "execute" }>).request, null, null) } } as unknown as DaemonConnection
+  await assert.rejects(retrySaved({ store: cyclic.store, connection: cycleConnection, output: new RecoveryOutput(sink().stream as never), saved: savedA }),
+    /form a cycle/)
+  assert.equal(cycleCalls.length, 0)
+  assert.equal((await cyclic.store.list()).items.length, 2)
+})
+
+test("a committed successor without a local envelope is shown and never re-executed", LIMIT, async(t) => {
+  const { store } = await recoveryHome(t)
+  const incarnation = randomUUID()
+  const messageIds = Array.from({ length: 200 }, (_, index) => `ttt-20261001-000000-${index.toString(16).padStart(8, "0")}`)
+  const root = await store.publish({ v: 1, inputVersion: 1, resultVersion: 1, requestId: randomUUID(), incarnation,
+    configRevision: "a".repeat(64), caller: { mode: "explicit" }, op: "cancel",
+    input: { actor: ALICE, selection: { kind: "ids", messageIds }, audit: null, previousRequestId: null } })
+  const childId = randomUUID()
+  const calls: string[] = []
+  const connection = {
+    call: async(frame: ApiCall): Promise<ApiOutcome> => {
+      calls.push(frame.type)
+      if (frame.type === "lookup") {
+        assert.equal(frame.requestId, childId)
+        return { kind: "result", outcome: "observed", requestId: childId, incarnation, nextRequestId: null,
+          result: { resultVersion: 1, op: "cancel", kind: "snapshot", data: { actor: ALICE, items: [], cursor: null } } }
+      }
+      assert.equal(frame.type, "execute")
+      if (frame.request.op !== "cancel" || frame.request.input.selection.kind !== "ids") throw new Error("unexpected request")
+      assert.equal(frame.request.input.selection.messageIds.length, 200)
+      return committed(frame.request, "page-1", childId)
+    },
+  } as unknown as DaemonConnection
+  const out = sink()
+  await retrySaved({ store, connection, output: new RecoveryOutput(out.stream as never), saved: root })
+  assert.deepEqual(calls, ["execute", "lookup"])
+  assert.equal(out.text().trim().split("\n").length, 2)
+  assert.equal((await store.list()).items.length, 0)
+})
+
+test("recover list/show/retry keep local records and never start a daemon for list or an unknown retry", LIMIT, async(t) => {
+  const { store, home } = await recoveryHome(t)
+  const first = await store.publish(pending())
+  const second = await store.publish(pending())
+  const cli = recoveryCli(home)
+  const listed = await cli("list")
+  assert.equal(listed.code, 0, listed.stderr)
+  const page = JSON.parse(listed.stdout) as { items: { requestId: string }[]; next: string | null }
+  assert.deepEqual(page.items.map(({ requestId }) => requestId).sort(), [first.request.requestId, second.request.requestId].sort())
+  assert.equal(page.next, null)
+  const limited = await cli("list", "--max", "1")
+  const single = JSON.parse(limited.stdout) as { items: unknown[]; next: string | null }
+  assert.equal(single.items.length, 1)
+  assert.ok(single.next !== null)
+  const rest = await cli("list", "--after", single.next)
+  assert.equal((JSON.parse(rest.stdout) as { items: unknown[] }).items.length, 1)
+
+  const shown = await cli("show", first.request.requestId)
+  assert.equal(shown.code, 0, shown.stderr)
+  const view = JSON.parse(shown.stdout) as { local: { kind: string }; server: { kind: string } }
+  assert.equal(view.local.kind, "pending")
+  assert.equal(view.server.kind, "unavailable")
+  const absent = await cli("show", "00000000-0000-4000-8000-00000000dead")
+  assert.equal(absent.code, 0, absent.stderr)
+  assert.equal((JSON.parse(absent.stdout) as { local: { kind: string } }).local.kind, "absent")
+
+  const unknown = await cli("retry", "00000000-0000-4000-8000-00000000beef")
+  assert.equal(unknown.code, 2)
+  assert.match(unknown.stderr, /no valid local envelope/)
+  // list/show/unknown-retry create no daemon state.
+  for (const name of ["run", "ttt.sqlite", "owner.db"]) {
+    await assert.rejects(lstat(join(home, name)), { code: "ENOENT" })
+  }
+  assert.equal((await store.list()).items.length, 2)
+})
+
+test("recover CLI shows retained/absent dispositions and replays an exact envelope against a real daemon", LIMIT, async(t) => {
+  const store0 = await daemon(t)
+  const recovery = await RecoveryStore.open(store0.home)
+  const cli = recoveryCli(store0.home)
+  const snapshot = (): string => {
+    const db = new DatabaseSync(join(store0.home, "ttt.sqlite"), { readOnly: true })
+    try {
+      const meta = db.prepare("select write_count from store_meta where id = 1").get()
+      const receipts = db.prepare("select * from receipts order by rowid").all()
+      const results = db.prepare("select request_id, op, request, result from operation_results order by rowid").all()
+      return JSON.stringify({ meta, receipts, results })
+    } finally { db.close() }
+  }
+  const connection = await DaemonConnection.open(store0.home)
+  const read: RequestV1 = { v: 1, inputVersion: 1, resultVersion: 1, requestId: randomUUID(), incarnation: store0.incarnation,
+    configRevision: store0.configRevision, caller: { mode: "explicit" }, op: "read",
+    input: { actor: CAROL, max: 10, latest: false, only: null, audit: null } }
+  try {
+    const sent = await connection.call({ type: "execute", request: send(store0, "baseline mail") })
+    assert.equal(sent.kind, "result")
+    const committedRead = await connection.call({ type: "execute", request: read })
+    assert.equal(committedRead.kind, "result")
+    assert.equal(committedRead.outcome, "committed")
+  } finally { connection.close() }
+  // Baseline after one committed send and one consuming EMPTY read: show and replay must not change it.
+  const before = snapshot()
+  const unrelated = await recovery.publish(pending())
+
+  const shown = await cli("show", read.requestId)
+  assert.equal(shown.code, 0, shown.stderr)
+  const view = JSON.parse(shown.stdout) as { local: { kind: string }; server: { kind: string; empty?: boolean } }
+  assert.equal(view.local.kind, "absent")
+  assert.equal(view.server.kind, "retained")
+  assert.equal(view.server.empty, true)
+  const absent = await cli("show", "00000000-0000-4000-8000-00000000cafe")
+  assert.equal((JSON.parse(absent.stdout) as { server: { kind: string } }).server.kind, "absent")
+  assert.equal(snapshot(), before, "show never changes receipts, results or write_count")
+
+  // A retained result is still visible after its local envelope is gone.
+  const saved = await recovery.publish(read)
+  await recovery.remove(recordRef(saved))
+  const shownAgain = await cli("show", read.requestId)
+  assert.equal((JSON.parse(shownAgain.stdout) as { local: { kind: string } }).local.kind, "absent")
+  assert.equal((JSON.parse(shownAgain.stdout) as { server: { kind: string } }).server.kind, "retained")
+
+  // Retry with the exact envelope replays the same key, prints a validated result and removes only that file.
+  await recovery.publish(read)
+  const retried = await cli("retry", read.requestId)
+  assert.equal(retried.code, 0, retried.stderr)
+  const lines = retried.stdout.trim().split("\n")
+  assert.equal(lines.length, 1)
+  const outcome = JSON.parse(lines[0] ?? "{}") as { kind: string; outcome?: string }
+  assert.equal(outcome.kind, "result")
+  assert.equal(outcome.outcome, "replay")
+  const remaining = (await recovery.list()).items
+  assert.equal(remaining.length, 1, "retry removes only the selected envelope")
+  assert.equal(remaining[0]?.requestId, unrelated.request.requestId)
+  assert.equal(snapshot(), before, "replay adds no new receipts, results or write_count")
+  const socket = await lstat(join(store0.home, "run", "ttt.sock"))
+  assert.equal(socket.isSocket(), true, "the owned daemon's socket is present, not a stale file")
+  const leftovers = await readdir(join(store0.home, "recovery")).then(() => true, () => false)
+  assert.equal(leftovers, true)
+})
+
+test("list cursors page past backslash entry names without losing later records", LIMIT, async(t) => {
+  const { store, home } = await recoveryHome(t)
+  const saved = await store.publish(pending())
+  const root = join(home, "recovery")
+  await writeFile(join(root, "a\\bad"), "unexpected top-level entry")
+  await writeFile(join(root, saved.request.incarnation, "x\\y.json"), "unexpected child entry")
+  const seen: { path: string; condition: string }[] = []
+  let after: string | undefined
+  for (;;) {
+    const page = await store.list(after === undefined ? { max: 1 } : { max: 1, after })
+    seen.push(...page.items.map(({ path, condition }) => ({ path, condition })))
+    if (page.next === null) break
+    after = page.next
+  }
+  const expected = ["a\\bad", `${saved.request.incarnation}/x\\y.json`,
+    `${saved.request.incarnation}/${saved.request.requestId}.json`].sort()
+  assert.deepEqual(seen.map(({ path }) => path).sort(), expected)
+  assert.equal(seen.some(({ condition }) => condition === "pending"), true)
+  assert.equal(seen.length, 3)
+})
+
+test("list pages respect the 1 MiB output bound before the record count", LIMIT, async(t) => {
+  const { store } = await recoveryHome(t)
+  const targets = Array.from({ length: 16 }, () => ({ sessionId: randomUUID(), teammateId: randomUUID() }))
+  for (let index = 0; index < 1000; index += 1) {
+    const incarnation = randomUUID()
+    await store.publish(send({ incarnation, configRevision: "a".repeat(64) }, `record ${index}`, targets))
+  }
+  const seen = new Set<string>()
+  let after: string | undefined
+  let pages = 0
+  for (;;) {
+    const page = await store.list(after === undefined ? { max: 1000 } : { max: 1000, after })
+    pages += 1
+    assert.ok(Buffer.byteLength(`${JSON.stringify(page)}\n`) <= 1024 * 1024, "page stays within the output bound")
+    for (const item of page.items) {
+      assert.equal(seen.has(item.path), false, `record appears once: ${item.path}`)
+      seen.add(item.path)
+    }
+    assert.ok(page.items.length > 0)
+    if (page.next === null) break
+    after = page.next
+  }
+  assert.equal(seen.size, 1000)
+  assert.ok(pages > 1, "byte bound forces another page")
+})
+
+test("a stalled output callback fails the write and a late callback cannot crash or succeed", LIMIT, async() => {
+  let late: (() => void) | undefined
+  const stream = new Writable({ write(_chunk, _encoding, done) { late = done } })
+  const output = new RecoveryOutput(stream)
+  const started = Date.now()
+  await assert.rejects(output.write("x"), /output stalled/)
+  assert.ok(Date.now() - started >= 4_500)
+  late?.()
+  await sleep(50)
+  await assert.rejects(output.write("y"), /output stalled/)
+  output.close()
 })

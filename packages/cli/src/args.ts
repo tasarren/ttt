@@ -1,9 +1,9 @@
-import { readFile } from "node:fs/promises"
+import { createReadStream } from "node:fs"
 import { resolve } from "node:path"
 import { parseArgs } from "node:util"
 import type { ParseArgsOptionsConfig } from "node:util"
 
-import { MessagePriority } from "@ttt/board"
+import { BODY_LIMIT, MessagePriority, REQUEST_LIMIT } from "@ttt/board"
 
 import { CliError, usageError } from "./cli-error.ts"
 
@@ -61,8 +61,9 @@ export async function readMessagePayload(
   if (values.file !== undefined) {
     if (bodyWords && bodyWords.length > 0) throw usageError("cannot combine --file with an inline message")
     try {
-      body = await readFile(resolve(values.file), "utf8")
+      body = await readStream(createReadStream(resolve(values.file)))
     } catch(error) {
+      if (error instanceof CliError) throw error
       throw new CliError(`cannot read message file ${values.file}: ${error instanceof Error ? error.message : String(error)}`, 2)
     }
   } else if (bodyWords && bodyWords.length > 0) {
@@ -72,6 +73,8 @@ export async function readMessagePayload(
   }
   body = body.trimEnd()
   if (!body.trim()) throw usageError("message cannot be empty")
+  // DEC-111: checked before any envelope is written; the daemon repeats the check.
+  if (Buffer.byteLength(body) > BODY_LIMIT) throw new CliError(`message body exceeds ${String(BODY_LIMIT)} bytes; send a file path instead`, 2)
   if (values.replace !== undefined && !values.replace.trim()) throw usageError("--replace key cannot be empty")
   if (values.subject !== undefined && !values.subject.trim()) throw usageError("--subject cannot be empty")
   let ttlMs: number | undefined
@@ -93,10 +96,25 @@ export async function readMessagePayload(
   }
 }
 
+/**
+ * Capture stdin or a file once, with fatal UTF-8 decoding, before any envelope is published.
+ * ponytail: the raw capture stops at the request-frame bound, so a valid body followed by more than ~5 MiB
+ * of trailing whitespace is refused rather than trimmed; such input cannot be a deliberate message.
+ */
 async function readStream(stream: NodeJS.ReadableStream): Promise<string> {
   const chunks: Buffer[] = []
-  for await (const chunk of stream) chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk)
-  return Buffer.concat(chunks).toString("utf8")
+  let size = 0
+  for await (const chunk of stream) {
+    const bytes = typeof chunk === "string" ? Buffer.from(chunk) : chunk
+    size += bytes.length
+    if (size > REQUEST_LIMIT) throw new CliError(`message input exceeds ${String(BODY_LIMIT)} bytes; send a file path instead`, 2)
+    chunks.push(bytes)
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks))
+  } catch {
+    throw new CliError("message input is not valid UTF-8", 2)
+  }
 }
 
 export function boundedInt(raw: string | undefined, name: string, fallback: number, max: number): number {

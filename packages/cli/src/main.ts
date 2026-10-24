@@ -72,6 +72,7 @@ usage:
   ttt daemon start|status|stop|restart           shared SQLite owner lifecycle
   ttt --daemon                                  run the owner in the foreground
   ttt config show|validate                       read-only local configuration diagnostics
+  ttt recover list|show|retry                    inspect or retry exact saved requests
 
 ${TMUX_USAGE}
 

@@ -4,6 +4,7 @@ import { resolve } from "node:path"
 
 import { CliError } from "./cli-error.ts"
 import { config } from "./commands/config.ts"
+import { recover } from "./commands/recover.ts"
 import { candidate, guardian } from "./daemon/guardian.ts"
 import { daemonStatus, restartDaemon, startDaemon, stopDaemon } from "./daemon/start.ts"
 import { main } from "./main.ts"
@@ -14,6 +15,10 @@ const DAEMON_USAGE = "usage: ttt daemon start|status|stop|restart\n       ttt --
 
 async function run(argv: string[], binPath: string): Promise<void> {
   const [command, ...args] = argv
+  if (command === "recover") {
+    await recover(args, binPath)
+    return
+  }
   if (command === "config") {
     await config(args)
     return

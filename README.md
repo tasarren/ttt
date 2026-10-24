@@ -85,6 +85,29 @@ provenance ledger. The `@ttt/migrations` library can create an imported store at
 history while preserving source files. Public message and migration command cutover follows separately;
 see [development](docs/development.md) for the current library boundaries.
 
+### Durable recovery
+
+The development CLI can inspect and retry immutable SQLite request envelopes under
+`TTT_HOME/recovery/<incarnation>/<request-id>.json`:
+
+```sh
+ttt recover list --max 50
+ttt recover show REQUEST_ID
+ttt recover retry REQUEST_ID --incarnation INCARNATION_ID
+```
+
+List reads local files only. Show inspects an already reachable daemon without starting one or changing
+receipts. Missing server results do not prove an earlier request was never committed. Retry requires the
+original validated local envelope, keeps its exact input and key, and may start the daemon. It accepts no
+replacement body, target or acting identity. These commands do not recover the still-active JSON message
+commands; their durable-envelope cutover remains separate.
+
+Output uses JSON records, with optional body-chunk records before the final validated result. Chunks alone
+do not establish complete output. Failed output keeps recovery evidence. Exit 3 reports unresolved outcome,
+output or local cleanup. Retry exits 4 for an unavailable or incompatible daemon before dispatch. Show
+reports those server conditions in JSON and exits 0 when that output succeeds. List/show never remove
+records. Successful retry removes only reconciled envelopes after complete output.
+
 See [CHANGELOG.md](https://github.com/tasarren/ttt/blob/main/CHANGELOG.md) for release history,
 unreleased changes, and upgrade notes.
 

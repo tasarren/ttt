@@ -57,7 +57,13 @@ Ownership rules:
   Each socket has 8 MiB application output plus one 64 KiB control slot. Global output stays within
   64 MiB, including 8 MiB reserved control headroom. Disconnect does not cancel an admitted mutation.
   `client/connection.ts` correlates fresh call IDs, bounds pending calls and validates complete responses
-  before success. Durable client envelopes and recover commands remain TASK-16. Status/stop bypass config
+  before success. `client/recovery.ts` owns canonical immutable request envelopes, private directories,
+  exclusive hard-link publication and repeated durability checks before dispatch. `client/invoke.ts`
+  reconciles exact results and bulk successors, writes complete output, then removes matching child
+  envelopes before their root. `client/output.ts` awaits bounded writes and keeps output errors sticky.
+  Local `recover list`/`show` bypass ordinary context and never autostart; retry requires saved input and
+  may start the owner. List output is bounded to 1 MiB and 1,000 records with lexical continuation.
+  These paths do not switch ordinary JSON commands. Status/stop bypass config
   parsing; start/restart retain a semantic effective-settings revision from the sole environment boundary.
 - Local `config show` / `config validate` dispatch before any tmux or daemon context. They reuse
   `resolveSettings`; diagnostics do not write config or initialize a home. Runtime config uses
