@@ -1,3 +1,15 @@
+CREATE TABLE `import_ledger` (
+	`id` integer PRIMARY KEY,
+	`imported_at` text NOT NULL,
+	`source_digest` text NOT NULL,
+	`source_manifest` text NOT NULL,
+	`identity_mapping` text NOT NULL,
+	`report` text NOT NULL,
+	CONSTRAINT "import_ledger_singleton" CHECK("id" = 1),
+	CONSTRAINT "import_ledger_imported_at" CHECK("imported_at" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'),
+	CONSTRAINT "import_ledger_source_digest" CHECK(length("source_digest") = 64 and "source_digest" not glob '*[^0-9a-f]*')
+);
+--> statement-breakpoint
 CREATE TABLE `mailbox_sequences` (
 	`teammate_id` text PRIMARY KEY,
 	`next_seq` integer NOT NULL,

@@ -63,6 +63,18 @@ function writeCount(db: BoardDatabase): number {
   return db.read((tx) => tx.get<{ n: number }>(sql`select write_count as n from store_meta`)?.n ?? -1)
 }
 
+/** A caught failure of a nested read keeps the outer read query-only; the seeded row and count survive. */
+function nestedReadStaysQueryOnly(db: BoardDatabase): void {
+  assert.throws(() => {
+    db.read((tx) => {
+      assert.throws(() => db.read(() => 1))
+      tx.run(sql`delete from receipts`)
+    })
+  })
+  assert.equal(db.read((tx) => tx.all(sql`select * from receipts`)).length, 1)
+  assert.equal(writeCount(db), 1)
+}
+
 function seed(db: BoardDatabase): void {
   db.write((tx) => {
     tx.run(sql`insert into sessions values (${SESSION}, 'Demo', 'demo', ${STAMP})`)
@@ -93,7 +105,7 @@ test("fresh store initializes once with WAL, FULL, foreign keys and one metadata
     }])
     const tables = db.read((tx) => tx.all<{ name: string }>(sql`select name from sqlite_master where type = 'table' and name not like 'sqlite_%' order by name`))
     assert.deepEqual(tables.map((row) => row.name), [
-      "mailbox_sequences", "message_recipients", "messages", "operation_result_bodies", "operation_results",
+      "import_ledger", "mailbox_sequences", "message_recipients", "messages", "operation_result_bodies", "operation_results",
       "receipts", "sessions", "store_meta", "teammates", "threads",
     ])
   } finally {
@@ -129,15 +141,7 @@ test("same-version reopen preserves incarnation and rows; readers are query-only
       assert.equal(tx.get<{ query_only: number }>(sql`pragma query_only`)?.query_only, 0)
       return { value: undefined, changed: false }
     })
-    // A caught failure of a nested read keeps the outer read query-only.
-    assert.throws(() => {
-      again.read((tx) => {
-        assert.throws(() => again.read(() => 1))
-        tx.run(sql`delete from receipts`)
-      })
-    })
-    assert.equal(again.read((tx) => tx.all(sql`select * from receipts`)).length, 1)
-    assert.equal(writeCount(again), 1)
+    nestedReadStaysQueryOnly(again)
   } finally {
     reader.close()
     again.close()
@@ -218,15 +222,7 @@ test("a thenable callback rolls back and closes the connection", LIMIT, async() 
   db.close()
   const again = openReader(path)
   try {
-    // A caught failure of a nested read keeps the outer read query-only.
-    assert.throws(() => {
-      again.read((tx) => {
-        assert.throws(() => again.read(() => 1))
-        tx.run(sql`delete from receipts`)
-      })
-    })
-    assert.equal(again.read((tx) => tx.all(sql`select * from receipts`)).length, 1)
-    assert.equal(writeCount(again), 1)
+    nestedReadStaysQueryOnly(again)
   } finally {
     again.close()
   }

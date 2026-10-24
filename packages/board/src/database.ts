@@ -1,19 +1,20 @@
-import { randomUUID } from "node:crypto"
-import { existsSync } from "node:fs"
+import { createHash, randomUUID } from "node:crypto"
+import { closeSync, existsSync, fstatSync, lstatSync, openSync, unlinkSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { sql } from "drizzle-orm"
 import { readMigrationFiles } from "drizzle-orm/migrator"
 import { drizzle } from "drizzle-orm/node-sqlite"
 import type { NodeSQLiteDatabase } from "drizzle-orm/node-sqlite"
-import { storeMeta } from "./schema.ts"
+import { importLedger, mailboxSequences, messageRecipients, messages, receipts, sessions, storeMeta, teammates, threads } from "./schema.ts"
+import { canonicalJson, stamp } from "./operations/boundary.ts"
 
 // Store initialization and version authority: .orchestrator/plans/v0.2.1/SPEC.md#exact-m01-declarations.
 
 export const SCHEMA_VERSION = 1
 export const READER_VERSION = 1
 /** SHA-256 of the one generated migration.sql; regenerating the migration changes it. */
-export const SCHEMA_DIGEST = "90e6cb0696568bdb6d584dbb03621b465ca6b4712802184919ecd77bc35d6595"
+export const SCHEMA_DIGEST = "0dc84c73f27fe28947344e2fe687edc6f45be2acfbb379f4bcd95bcdd313b0db"
 const BUSY_TIMEOUT_MS = 5000
 
 export const StoreErrorCode = {
@@ -276,4 +277,99 @@ export function openReader(path: string): BoardDatabase {
     client.close()
     throw error
   }
+}
+
+/** Validated legacy input; storage derives sizes/digests rather than accepting copied source hashes. */
+export type ImportSeed = {
+  sessions: (typeof sessions.$inferInsert)[]
+  teammates: (typeof teammates.$inferInsert)[]
+  threads: (typeof threads.$inferInsert)[]
+  messages: Omit<typeof messages.$inferInsert, "storeSeq" | "bodyBytes" | "bodySha256">[]
+  recipients: (typeof messageRecipients.$inferInsert)[]
+  receipts: (typeof receipts.$inferInsert)[]
+  sequences: (typeof mailboxSequences.$inferInsert)[]
+  ledger: Omit<typeof importLedger.$inferInsert, "id">
+}
+
+export class ImportStoreError extends Error {
+  readonly committed: boolean
+  constructor(committed: boolean, cause: unknown) {
+    super(committed ? "import committed; closing the imported store failed" : "import did not commit", { cause })
+    this.name = "ImportStoreError"
+    this.committed = committed
+  }
+}
+
+/** Creates schema and imported facts atomically. The caller holds offline ownership of this destination. */
+export function createImportedStore(path: string, seed: ImportSeed): void {
+  const statements = migrationStatements()
+  validateImport(seed)
+  const sidecars = ["-wal", "-shm", "-journal"].map((suffix) => `${path}${suffix}`)
+  // lstat sees dangling links too. Never adopt, recover or delete a pre-existing database/sidecar.
+  for (const candidate of [path, ...sidecars]) if (lstatSync(candidate, { throwIfNoEntry: false }) !== undefined) {
+    throw new Error(`import destination already exists: ${candidate}`)
+  }
+  const reserved = openSync(path, "wx", 0o600)
+  const owned = fstatSync(reserved)
+  closeSync(reserved)
+  let client: DatabaseSync | undefined
+  let committed = false
+  try {
+    const connection = connect(path, false)
+    client = connection.client
+    const { orm } = connection
+    const mode = orm.get<{ journal_mode: string }>(sql`pragma journal_mode = WAL`)
+    if (mode?.journal_mode !== "wal") throw new Error("import store did not enter WAL mode")
+    orm.run(sql`pragma synchronous = FULL`)
+    orm.transaction((tx) => {
+      if (!classify(tx).fresh) throw new Error("import destination changed after reservation")
+      for (const statement of statements) tx.run(sql.raw(statement))
+      for (const row of seed.sessions) tx.insert(sessions).values(row).run()
+      for (const row of seed.teammates) tx.insert(teammates).values(row).run()
+      for (const row of seed.threads) tx.insert(threads).values(row).run()
+      for (const row of seed.messages) tx.insert(messages).values({ ...row,
+        bodyBytes: Buffer.byteLength(row.body), bodySha256: createHash("sha256").update(row.body).digest("hex") }).run()
+      for (const row of seed.recipients) tx.insert(messageRecipients).values(row).run()
+      for (const row of seed.receipts) tx.insert(receipts).values(row).run()
+      for (const row of seed.sequences) tx.insert(mailboxSequences).values(row).run()
+      tx.insert(importLedger).values({ ...seed.ledger, id: 1 }).run()
+      tx.insert(storeMeta).values({ id: 1, schemaVersion: SCHEMA_VERSION, minReaderVersion: READER_VERSION,
+        schemaDigest: SCHEMA_DIGEST, incarnation: randomUUID(), createdAt: seed.ledger.importedAt, writeCount: 0 }).run()
+    }, { behavior: "immediate" })
+    committed = true
+    client.close()
+  } catch(cause) {
+    let failure = cause
+    try { if (client?.isOpen) client.close() } catch(closeError) {
+      failure = new AggregateError([cause, closeError], "import and store close failed")
+    }
+    if (!committed && !client?.isOpen) {
+      const current = lstatSync(path, { throwIfNoEntry: false })
+      // Leftover journals require explicit investigation; never unlink their main file or unknown sidecars.
+      if (current?.isFile() && current.ino === owned.ino && current.dev === owned.dev
+        && sidecars.every((file) => lstatSync(file, { throwIfNoEntry: false }) === undefined)) unlinkSync(path)
+    }
+    throw new ImportStoreError(committed, failure)
+  }
+}
+
+function validateImport(seed: ImportSeed): void {
+  stamp(seed.ledger.importedAt)
+  for (const value of [seed.ledger.sourceManifest, seed.ledger.identityMapping, seed.ledger.report]) {
+    if (canonicalJson(JSON.parse(value) as unknown) !== value) throw new Error("import provenance must be canonical JSON")
+  }
+  if (createHash("sha256").update(seed.ledger.sourceManifest).digest("hex") !== seed.ledger.sourceDigest) throw new Error("import source digest differs from manifest")
+  for (const row of [...seed.sessions, ...seed.teammates, ...seed.threads, ...seed.messages]) stamp(row.createdAt)
+  for (const row of seed.messages) {
+    if (row.sourceMeta === undefined || row.sourceMeta === null || !row.body.isWellFormed()) throw new Error("imported message needs original metadata and valid UTF-8 text")
+    if (row.expiresAt !== undefined && row.expiresAt !== null) stamp(row.expiresAt)
+  }
+  for (const row of seed.receipts) {
+    if (row.sourceRecord === undefined || row.sourceRecord === null) throw new Error("imported receipt needs original source record")
+    if (row.mailboxSeq !== undefined && row.mailboxSeq !== null && !Number.isSafeInteger(row.mailboxSeq)) throw new Error("invalid imported mailbox sequence")
+    for (const value of [row.enqueuedAt, row.notifiedAt, row.readAt, row.ackedAt, row.cancelledAt, row.supersededAt]) {
+      if (value !== undefined && value !== null) stamp(value)
+    }
+  }
+  for (const row of seed.sequences) if (!Number.isSafeInteger(row.nextSeq) || row.nextSeq < 1) throw new Error("next imported mailbox sequence overflows")
 }

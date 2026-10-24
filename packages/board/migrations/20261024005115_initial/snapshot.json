@@ -1,11 +1,15 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "4a425132-3686-43fe-99a6-9d49c3caf629",
+  "id": "5e0ce5a5-4b74-4f97-b8c6-7b9303d273e5",
   "prevIds": [
     "00000000-0000-0000-0000-000000000000"
   ],
   "ddl": [
+    {
+      "name": "import_ledger",
+      "entityType": "tables"
+    },
     {
       "name": "mailbox_sequences",
       "entityType": "tables"
@@ -45,6 +49,66 @@
     {
       "name": "threads",
       "entityType": "tables"
+    },
+    {
+      "table": "import_ledger",
+      "name": "id",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "import_ledger",
+      "name": "imported_at",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "import_ledger",
+      "name": "source_digest",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "import_ledger",
+      "name": "source_manifest",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "import_ledger",
+      "name": "identity_mapping",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "import_ledger",
+      "name": "report",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
     },
     {
       "table": "mailbox_sequences",
@@ -1089,6 +1153,15 @@
       "entityType": "pks"
     },
     {
+      "table": "import_ledger",
+      "name": "import_ledger_pk",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
       "table": "mailbox_sequences",
       "name": "mailbox_sequences_pk",
       "columns": [
@@ -1197,6 +1270,24 @@
       ],
       "nameExplicit": false,
       "entityType": "uniques"
+    },
+    {
+      "table": "import_ledger",
+      "name": "import_ledger_singleton",
+      "value": "\"id\" = 1",
+      "entityType": "checks"
+    },
+    {
+      "table": "import_ledger",
+      "name": "import_ledger_imported_at",
+      "value": "\"imported_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "import_ledger",
+      "name": "import_ledger_source_digest",
+      "value": "length(\"source_digest\") = 64 and \"source_digest\" not glob '*[^0-9a-f]*'",
+      "entityType": "checks"
     },
     {
       "table": "mailbox_sequences",
