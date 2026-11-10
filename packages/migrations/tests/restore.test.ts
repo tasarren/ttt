@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -103,6 +103,11 @@ for (const [step, outcome] of [
     })
     assert.equal(child.signal, "SIGKILL", child.stderr.toString())
     assert.ok(existsSync(restorePath(home)), "an interrupted restore leaves its record")
+    if (outcome === "rolled-back") {
+      // A kill inside replaceIncarnation can leave the staged copy's sidecars; rollback removes them.
+      const { staged } = JSON.parse(readFileSync(restorePath(home), "utf8")) as { staged: string }
+      for (const suffix of ["-wal", "-shm"]) writeFileSync(join(home, `${staged}${suffix}`), "leftover")
+    }
     const result = resumeRestore(home)
     if (outcome === "restored") restored(home, result, before)
     else {

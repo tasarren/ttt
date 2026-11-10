@@ -114,7 +114,8 @@ export function resumeRestore(home: string): RestoreResult {
     renameSync(original, main)
     flushPath(home)
   }
-  if (exists(staged)) unlinkSync(staged)
+  // A kill inside replaceIncarnation can leave sidecars of the staged copy; they belong to this restore only.
+  for (const path of [staged, `${staged}-wal`, `${staged}-shm`, `${staged}-journal`]) rmSync(path, { force: true })
   flushPath(home)
   removeRecord(home)
   return { outcome: "rolled-back", incarnation: record.originalIncarnation, original: null }
