@@ -15,7 +15,7 @@
   },
   "scripts": {
     "db:generate": "rm -rf migrations && drizzle-kit generate --dialect sqlite --schema ./src/schema.ts --out ./migrations --name initial",
-    "test": "node --test tests/*.test.ts"
+    "test": "vitest run --root ../.. --dir packages/board/tests"
   },
   "dependencies": {
     "drizzle-orm": "catalog:runtime"

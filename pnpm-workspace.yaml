@@ -35,6 +35,7 @@ catalogs:
     drizzle-kit: 1.0.0-rc.5
     typescript: 6.0.3
     typescript-eslint: 8.68.0
+    vitest: 5.1.0
 
 # Exact reviewed release; keep release-age checks for every other dependency.
 minimumReleaseAgeExclude:

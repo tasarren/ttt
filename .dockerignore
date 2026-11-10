@@ -30,8 +30,6 @@
 **/.git
 **/*.log
 **/*.tgz
-# Regenerate fixture imports from this build's sources, never host preparation output.
-.orchestrator/scripts/verification/legacy-import/foundation
 packages/cli/README.md
 packages/cli/LICENSE
 packages/cli/skills

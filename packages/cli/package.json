@@ -34,7 +34,7 @@
     "build": "tsdown",
     "prepack": "pnpm build && rm -rf ./README.md ./LICENSE ./skills && cp ../../README.md ./README.md && cp ../../LICENSE ./LICENSE && cp -r ../../skills ./skills",
     "postpack": "rm -rf ./README.md ./LICENSE ./skills ./migrations",
-    "test": "node --test tests/*.test.ts"
+    "test": "vitest run --root ../.. --dir packages/cli/tests"
   },
   "dependencies": {},
   "devDependencies": {

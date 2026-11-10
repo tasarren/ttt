@@ -2,9 +2,12 @@ FROM node:26.12.1-bookworm-slim@sha256:1884ec272c7c06aba7696262fb822dc602f8fa5eb
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git procps libevent-core-2.1-7 libncursesw6 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /workspace
-COPY .orchestrator/scripts/verification/storage-runtime/pnpm-install.ts .orchestrator/scripts/verification/storage-runtime/pnpm-install.ts
-RUN TMPDIR=/workspace/.orchestrator/tmp/bootstrap node .orchestrator/scripts/verification/storage-runtime/pnpm-install.ts 12.15.0 55b5ed0092bd11176c1669598e231ae52e7cedac59de6efd0d415730f37d0598
-RUN rm -rf .orchestrator/tmp
+# Node 26 images ship no corepack: install the pinned pnpm release binary, checked by SHA-256.
+ADD --checksum=sha256:55b5ed0092bd11176c1669598e231ae52e7cedac59de6efd0d415730f37d0598 \
+    https://github.com/pnpm/pnpm/releases/download/v12.15.0/pnpm-linux-x64.tar.gz /tmp/pnpm.tar.gz
+RUN mkdir /tmp/pnpm && tar -xzf /tmp/pnpm.tar.gz -C /tmp/pnpm \
+    && install -m 0755 "$(find /tmp/pnpm -type f -name pnpm | head -n 1)" /usr/local/bin/pnpm \
+    && rm -rf /tmp/pnpm /tmp/pnpm.tar.gz && pnpm --version
 
 FROM base AS tmux-build
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config bison curl libevent-dev libncurses-dev \
@@ -23,20 +26,13 @@ COPY packages/ui-lib/package.json packages/ui-lib/
 COPY packages/webapp/package.json packages/webapp/
 RUN pnpm install --frozen-lockfile
 
-FROM node:24.11.0-bookworm-slim@sha256:76d0ed0ed93bed4f4376211e9d8fddac4d8b3fbdb54cc45955696001a3c91152 AS verification-inputs
-# Historical fixtures retain their independently generated pnpm 11 locks and manifests.
-RUN corepack enable && corepack install --global pnpm@11.24.0
-WORKDIR /workspace
-COPY .orchestrator/scripts/ .orchestrator/scripts/
-RUN node .orchestrator/scripts/prepare-verification.mjs
-
 FROM dependencies AS verify
 COPY --from=tmux-build /usr/local/bin/tmux /usr/local/bin/tmux
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json tsconfig.base.json eslint.config.mjs .jscpd.json README.md LICENSE ./
 COPY packages/ packages/
 COPY docs/ docs/
 COPY skills/ skills/
-COPY --from=verification-inputs /workspace/.orchestrator/scripts/ .orchestrator/scripts/
+COPY .orchestrator/scripts/ .orchestrator/scripts/
 COPY .orchestrator/vendor/density/ /opt/density/
 RUN node /workspace/.orchestrator/scripts/verification/density/verify-artifacts.mjs \
     && node /workspace/.orchestrator/scripts/verification/density/download-scc.mjs

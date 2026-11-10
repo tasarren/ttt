@@ -1,4 +1,4 @@
-import { test } from "node:test"
+import { test } from "vitest"
 import assert from "node:assert/strict"
 import { createRenderer, h, shallowRef, ref, nextTick } from "vue"
 import { makeLayout, serializeLayout } from "@ttt/ui"

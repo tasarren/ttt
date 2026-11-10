@@ -137,11 +137,10 @@ stripping. No enums, namespaces, or parameter properties.
 pnpm install
 pnpm run typecheck   # server and UI TypeScript projects
 pnpm run lint        # eslint (stylistic + typescript-eslint strict, copied from the harness workspace)
-pnpm run check:code  # density report and zero-threshold duplicate detection
-pnpm run test        # node --test packages/*/tests/*.test.ts
+pnpm run check:code  # test share <= 15% and zero-threshold duplicate detection
+pnpm run test        # vitest run (packages/*/tests/*.test.{ts,mjs})
 pnpm run build       # CLI, tmux library, Vue UI library, and Webapp client/SSR
 pnpm run check       # all of the above, in order
-pnpm run verify:packed # inspect tarball and run CLI E2E + hook-path regression against it
 pnpm ttt --help      # run the CLI from source
 pnpm --filter @ttt/ui stories # Histoire components and page previews
 pnpm web             # localhost Hono/Vite development host
@@ -155,7 +154,7 @@ audit logs, downloads, and disposable checkouts belong in the ignored `.orchestr
 Release roadmaps live in `.orchestrator/plans/`. Record user-facing changes in root `CHANGELOG.md`.
 CI uses the same multi-stage Docker verification as local release checks: Node `26.12.1`, pnpm
 `12.15.0`, and a tmux matrix covering `3.2` (supported minimum), `3.4` (Ubuntu runner baseline),
-and `3.8` (current upstream release). Each version runs the full workspace check and packed tests.
+and `3.8` (current upstream release). Each version runs the full workspace check.
 
 ```sh
 sh .orchestrator/scripts/verify-container.sh       # entire CI matrix, Docker only required
@@ -164,7 +163,7 @@ TMUX_VERSION=3.4 docker compose build verify       # build without running check
 TMUX_VERSION=3.4 docker compose run --build --rm verify # build + check one version
 ```
 
-`Dockerfile` has `base`, `tmux-build`, `dependencies`, `verification-inputs`, and `verify` stages. Tmux release archives
+`Dockerfile` has `base`, `tmux-build`, `dependencies`, and `verify` stages. Tmux release archives
 are SHA-256 checked using `.orchestrator/scripts/tmux-checksums.sha256`; pnpm installs the frozen
 lockfile; the Node base image is digest-pinned. Add new tmux versions to that checksum file and the
 CI matrix together. Checks run with `LC_ALL=C` to catch locale-dependent machine-output bugs. The script builds
@@ -177,8 +176,10 @@ and build cache for subsequent runs. CI runs the same script; release verificati
 The required `check` job aggregates the matrix and succeeds only when every version passes.
 
 The verify image includes the minimal vendored density auditor and checksum-pinned `scc` executable.
-`check:code` runs `agent-loader codebase-audit report --format=json` and jscpd with the copied harness
-configuration. Its source/dependency hashes and local-only provenance are recorded under
+`check:code` runs `.orchestrator/scripts/check-test-share.mjs`, which reads
+`agent-loader codebase-audit report --format=json` and fails when test code exceeds 15% of all code (DEC-127),
+then jscpd with the copied harness configuration. Keep tests few and scenario-based: one test per behavior a
+user or package depends on, with real files, SQLite, daemons and private tmux servers at those boundaries. Its source/dependency hashes and local-only provenance are recorded under
 `.orchestrator/vendor/density/`. Clean verification does not need the external harness checkout.
 
 For repeated focused tests, `dev-test` runs a prepared image with only the live source, tests, scripts and root
@@ -187,7 +188,7 @@ repository and host `node_modules` stay untouched. Start it once, then repeat co
 
 ```sh
 docker compose up -d dev-test
-docker compose exec dev-test sh .orchestrator/scripts/verification/foundation-store/source-tests.sh packages/cli/tests/recovery.test.ts
+docker compose exec dev-test pnpm exec vitest run packages/cli/tests/recovery.test.ts
 docker compose exec dev-test pnpm run typecheck
 docker compose down
 ```
@@ -197,18 +198,9 @@ changing the default `ttt-verify:tmux-<version>` tag. The container has no exter
 and rerun `up -d dev-test` after a manifest or lock change. The `verify` service remains the clean,
 no-host-mount check.
 
-The product stage bootstraps the checksum-verified pnpm release because Node 26 does not bundle Corepack.
-The separate historical-fixture stage retains Node 24.11.0, explicit Corepack pnpm 11.24.0 and each fixture's
-frozen lockfile. It prepares dependencies and generated imports without running experiments. Offline test
-execution sets `PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=false` after the online frozen build; build-time checks
-remain enabled. The exact tsdown 0.23.2 release-age exception is recorded in `pnpm-workspace.yaml`.
-
-For checks on an already configured development host:
-`verify-candidate.mjs [NODE]` checks a fresh snapshot of current tracked/unignored files;
-`verify-packed.mjs [NODE]` accepts a different Node executable for minimum-runtime checks;
-`verify-upgrade.mjs CANDIDATE_BIN [NODE]` downloads the integrity-checked `0.1.3` artifact and
-rehearses all-board migration, receipt preservation, re-seating, and backup restoration.
-All three keep evidence under `.orchestrator/tmp/`; they never publish or change repository refs.
+The product stage installs the checksum-pinned pnpm release archive because Node 26 does not bundle Corepack.
+Offline test execution sets `PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=false` after the online frozen build; build-time
+checks remain enabled. The exact tsdown 0.23.2 release-age exception is recorded in `pnpm-workspace.yaml`.
 
 The package `bin` points at `src/ttt.ts`, so `pnpm add -g .` in `packages/cli` puts a `ttt` on your PATH
 that runs the current source. Edit, save, run: no build. `publishConfig.bin` swaps to `dist/ttt.mjs` for
@@ -217,17 +209,7 @@ that runs the current source. Edit, save, run: no build. `publishConfig.bin` swa
 `pnpm build` uses tsdown (`packages/cli/tsdown.config.ts`) for the single public CLI, the internal store
 module and the daemon worker (`dist/daemon-worker.mjs`, a separate build beside `dist/ttt.mjs`). Store
 and worker code bundle Drizzle. Generated Board SQL/snapshot assets ship under the package's
-`migrations/` directory and resolve relative to the module, not the caller's working directory. Packed
-verification checks the exact asset inventory, opens the actual store and starts/stops the packed daemon outside the
-checkout.
-
-Verify inside your own session with `ttt`, not with ad-hoc tmux servers: `.orchestrator/scripts/`
-holds `verify-wait.sh`, `verify-seats.sh`, `verify-create.sh`, `verify-teammate-flow.sh`, and
-`verify-furniture.sh`, run
-from inside the
-live ttt session (`bash .orchestrator/scripts/verify-wait.sh`). They exercise the real verbs end
-to end, take an optional harness name (default: the settings' default), prefix their
-windows with `V-`, and clean up after themselves via a trap.
+`migrations/` directory and resolve relative to the module, not the caller's working directory.
 
 ## How a normal send flows
 

@@ -1,0 +1,114 @@
+import assert from "node:assert/strict"
+import { execFile } from "node:child_process"
+import { randomUUID } from "node:crypto"
+import { DatabaseSync } from "node:sqlite"
+import { mkdtemp, realpath, rm } from "node:fs/promises"
+import { createConnection } from "node:net"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { setTimeout as sleep } from "node:timers/promises"
+import { promisify } from "node:util"
+
+import { openWriter } from "@ttt/board"
+import type { RequestV1 } from "@ttt/board"
+
+import { probeOwnership, socketPath } from "../../src/daemon/ownership.ts"
+
+const exec = promisify(execFile)
+const BIN = new URL("../../src/ttt.ts", import.meta.url).pathname
+export type Run = { code: number; stdout: string; stderr: string }
+export type Status = { state: string; instanceId: string; configRevision: string; application: { kind: string; code?: string; incarnation?: string } }
+export type Frame = Record<string, unknown>
+
+export const SESSION = "00000000-0000-4000-8000-000000000001"
+export const ALICE = { sessionId: SESSION, teammateId: "00000000-0000-4000-8000-000000000002" }
+export const BOB = { sessionId: SESSION, teammateId: "00000000-0000-4000-8000-000000000003" }
+
+export async function tempHome(): Promise<string> { return realpath(await mkdtemp(join(tmpdir(), "ttt-cli-"))) }
+
+/** A store with one session and Alice/Bob; returns its home and incarnation. */
+export async function seededHome(): Promise<{ home: string; incarnation: string }> {
+  const home = await tempHome()
+  const writer = openWriter(join(home, "ttt.sqlite"))
+  const { incarnation } = writer
+  writer.close()
+  const db = new DatabaseSync(join(home, "ttt.sqlite"))
+  const at = "2026-10-23T12:00:00.000Z"
+  db.exec(`insert into sessions values ('${SESSION}','Alpha','alpha','${at}');
+    insert into teammates (id,session_id,name,name_key,origin,created_at) values ('${ALICE.teammateId}','${SESSION}','Alice','alice','tmux','${at}'),
+      ('${BOB.teammateId}','${SESSION}','Bob','bob','tmux','${at}')`)
+  db.close()
+  return { home, incarnation }
+}
+
+export function send(store: { incarnation: string; configRevision: string }, body: string): Extract<RequestV1, { op: "send" }> {
+  return { v: 1, inputVersion: 1, resultVersion: 1, requestId: randomUUID(), incarnation: store.incarnation, configRevision: store.configRevision,
+    caller: { mode: "explicit" }, op: "send", input: { actor: ALICE, targets: [BOB], body, subject: null, priority: "normal",
+      replyExpected: false, replaceKey: null, ttlSeconds: null, audit: null } }
+}
+
+/** Runs the real source CLI against one home; a nonzero exit is returned, not thrown. */
+export async function ttt(home: string, ...args: string[]): Promise<Run> {
+  try {
+    return { code: 0, ...await exec(process.execPath, [BIN, ...args], { env: { ...process.env, TTT_HOME: home }, timeout: 30_000, maxBuffer: 64 << 20 }) }
+  } catch(error) {
+    const failed = error as { code?: unknown; stdout?: string; stderr?: string }
+    return { code: typeof failed.code === "number" ? failed.code : -1, stdout: failed.stdout ?? "", stderr: failed.stderr ?? "" }
+  }
+}
+
+export function status(run: Run): Status {
+  assert.equal(run.code, 0, run.stderr)
+  return JSON.parse(run.stdout) as Status
+}
+
+/** PIDs whose command line matches `pattern` (daemon guardians and candidates carry their home in argv). */
+export async function pids(pattern: string): Promise<number[]> {
+  const { stdout } = await exec("pgrep", ["-f", "--", pattern]).catch(() => ({ stdout: "" }))
+  return stdout.split("\n").filter(Boolean).map(Number)
+}
+
+export async function released(home: string): Promise<void> {
+  for (const deadline = Date.now() + 8000; probeOwnership(home) === "held" && Date.now() < deadline;) await sleep(25)
+  assert.notEqual(probeOwnership(home), "held")
+}
+
+/** Stops the daemon, proves no process naming this home survives and deletes the home. */
+export async function dispose(home: string): Promise<void> {
+  await ttt(home, "daemon", "stop")
+  await released(home)
+  for (const deadline = Date.now() + 5000; (await pids(home)).length > 0 && Date.now() < deadline;) await sleep(50)
+  const left = await pids(home)
+  for (const pid of left) process.kill(pid, "SIGKILL")
+  assert.deepEqual(left, [], `daemon processes outlived stop; home ${home}`)
+  await rm(home, { recursive: true, force: true })
+}
+
+/** A raw NDJSON socket to the daemon; `next` waits for the following frame. */
+export function connect(home: string): { send: (frame: Frame | Buffer) => void; next: () => Promise<Frame>; closed: () => boolean; end: () => void } {
+  const socket = createConnection(socketPath(home))
+  const frames: Frame[] = []
+  let text = ""
+  let closed = false
+  socket.setEncoding("utf8")
+  socket.on("data", (chunk: string) => {
+    text += chunk
+    for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n")) {
+      frames.push(JSON.parse(text.slice(0, at)) as Frame)
+      text = text.slice(at + 1)
+    }
+  })
+  socket.on("close", () => { closed = true })
+  socket.on("error", () => { socket.destroy() })
+  return {
+    send: (frame) => { socket.write(Buffer.isBuffer(frame) ? frame : `${JSON.stringify(frame)}\n`) },
+    next: async() => {
+      for (const deadline = Date.now() + 10_000; frames.length === 0;) { assert.ok(Date.now() < deadline, "no daemon frame"); await sleep(10) }
+      const frame = frames.shift()
+      assert.ok(frame)
+      return frame
+    },
+    closed: () => closed,
+    end: () => { socket.destroy() },
+  }
+}

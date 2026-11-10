@@ -119,7 +119,7 @@ export default defineConfig(
     rules: sharedRules,
   },
   {
-    // node:test's test() returns a promise by design; awaiting it would serialize the suite.
+    // vitest's test.for(...)() registration returns a value that is never awaited.
     files: ["**/tests/**/*.ts"],
     rules: { "@typescript-eslint/no-floating-promises": "off" },
   },

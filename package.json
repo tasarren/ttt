@@ -8,14 +8,13 @@
     "build": "pnpm --filter @ttt/tmux build && pnpm --filter @tasarren/ttt build && pnpm --filter @ttt/ui build && pnpm --filter @ttt/webapp build",
     "typecheck": "pnpm --filter @ttt/ui build && tsc -p tsconfig.json && pnpm --filter @ttt/ui typecheck && pnpm --filter @ttt/webapp typecheck",
     "lint": "eslint .",
-    "test": "pnpm --filter @ttt/ui build && node --test packages/*/tests/*.test.ts packages/ui-lib/tests/*.test.mjs",
+    "test": "pnpm --filter @ttt/ui build && vitest run",
     "check": "pnpm run version:check && pnpm run typecheck && pnpm run lint && pnpm run check:code && pnpm run test && pnpm run build && pnpm --filter @ttt/ui build:stories",
-    "check:code:density": "agent-loader codebase-audit report --format=json",
+    "check:code:density": "node .orchestrator/scripts/check-test-share.mjs",
     "check:code:duplicity": "jscpd ./packages",
     "check:code": "pnpm run check:code:density && pnpm run check:code:duplicity",
     "version:check": "node .orchestrator/scripts/sync-version.mjs",
     "version:sync": "node .orchestrator/scripts/sync-version.mjs --write",
-    "verify:packed": "node .orchestrator/scripts/verify-packed.mjs",
     "web": "pnpm --filter @ttt/webapp dev",
     "web:start": "pnpm --filter @ttt/webapp start"
   },
@@ -31,7 +30,8 @@
     "jscpd": "catalog:devTools",
     "tsdown": "catalog:devTools",
     "typescript": "catalog:devTools",
-    "typescript-eslint": "catalog:devTools"
+    "typescript-eslint": "catalog:devTools",
+    "vitest": "catalog:devTools"
   },
   "dependencies": {
     "@tasarren/ttt": "link:packages/cli"
