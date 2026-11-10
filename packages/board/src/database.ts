@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
-import { closeSync, existsSync, fstatSync, lstatSync, openSync, unlinkSync } from "node:fs"
+import { closeSync, existsSync, fstatSync, fsyncSync, lstatSync, openSync, unlinkSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { sql } from "drizzle-orm"
@@ -452,6 +452,81 @@ export function inspectStore(path: string): StoreInspection {
   } finally {
     client.close()
   }
+}
+
+function closedWithoutSidecars(path: string): void {
+  if (regularFiles(path).sidecars) throw new StoreError(StoreErrorCode.Unknown, `store kept journal sidecars after close: ${path}`)
+}
+
+function flushFile(path: string): void {
+  const fd = openSync(path, "r")
+  try { fsyncSync(fd) } finally { closeSync(fd) }
+}
+
+/**
+ * Snapshot of a stopped store under caller-held ownership. The source must pass schema and integrity
+ * checks; `VACUUM INTO` writes a consistent copy that includes committed WAL pages. The copy is flushed,
+ * then checked again from its own bytes. Returns the copy's facts. `target` must not exist.
+ */
+export function snapshotStore(source: string, target: string): StoreInspection {
+  migrationStatements()
+  if (!regularFiles(source).main) throw new StoreError(StoreErrorCode.Unknown, "store does not exist")
+  if (lstatSync(target, { throwIfNoEntry: false }) !== undefined) throw new Error(`snapshot target already exists: ${target}`)
+  const { client, orm } = connect(source, false)
+  let found: StoreInspection
+  try {
+    found = orm.transaction((tx) => inspection(tx))
+    orm.run(sql`vacuum into ${target}`)
+  } finally {
+    client.close()
+  }
+  closedWithoutSidecars(source)
+  flushFile(target)
+  const copy = inspectStore(target)
+  if (copy.incarnation !== found.incarnation || copy.writeCount !== found.writeCount) throw new StoreError(StoreErrorCode.Unknown, "snapshot differs from its source")
+  return copy
+}
+
+/**
+ * Lets SQLite recover the stopped store's journal, checkpoints any WAL and closes, so the main file holds
+ * every commit and no sidecar remains to replay into a different main file. Any SQLite file qualifies;
+ * restore may replace a store that fails TTT checks. The caller holds offline ownership.
+ */
+export function settleStore(path: string): void {
+  if (!regularFiles(path).main) throw new StoreError(StoreErrorCode.Unknown, "store does not exist")
+  const { client, orm } = connect(path, false)
+  try {
+    orm.get(sql`select count(*) from sqlite_master`)
+    const checkpoint = orm.get<{ busy: number }>(sql`pragma wal_checkpoint(TRUNCATE)`)
+    if (checkpoint?.busy !== 0) throw new StoreError(StoreErrorCode.Unknown, "WAL checkpoint did not complete")
+  } finally {
+    client.close()
+  }
+  closedWithoutSidecars(path)
+}
+
+/**
+ * Gives a checked, closed store copy a new incarnation in one immediate transaction, then flushes and closes
+ * it without sidecars. Restore runs this on its staged copy before installation, so intake never sees the
+ * snapshot's old incarnation. The caller holds offline ownership of this file.
+ */
+export function replaceIncarnation(path: string, incarnation: string): void {
+  migrationStatements()
+  if (!UUID_RE.test(incarnation)) throw new Error("incarnation must be a canonical UUID")
+  const files = regularFiles(path)
+  if (!files.main || files.sidecars) throw new StoreError(StoreErrorCode.Unknown, "store copy is missing or has journal sidecars")
+  const { client, orm } = connect(path, false)
+  try {
+    orm.run(sql`pragma synchronous = FULL`)
+    orm.transaction((tx) => {
+      inspection(tx)
+      tx.update(storeMeta).set({ incarnation }).run()
+    }, { behavior: "immediate" })
+  } finally {
+    client.close()
+  }
+  closedWithoutSidecars(path)
+  flushFile(path)
 }
 
 /**

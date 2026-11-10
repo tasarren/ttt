@@ -7,6 +7,10 @@ the `0.2.0` date records local release preparation, pending publication.
 
 ### Added
 
+- `ttt db backup PATH`, `ttt db restore PATH` and `ttt db restore --resume` for the SQLite store while the
+  daemon is stopped. Backups carry a verified manifest. Restore installs a new incarnation, keeps the
+  replaced store, preserves `run/owner.db` and pending envelopes, and blocks daemon intake until an
+  interrupted restore is resumed.
 - Durable local request envelopes and `recover list`, `recover show` and exact `recover retry` commands.
   List/show do not start the daemon or consume mail. Failed output preserves recovery evidence. Ordinary
   message commands remain on JSON until their separate cutover.
