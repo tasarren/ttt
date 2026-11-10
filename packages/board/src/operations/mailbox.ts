@@ -10,6 +10,8 @@ import {
 import type { AuditV1, BodyReferenceV1, BulkCursorV1, OperationReply, ReceiptViewV1, RequestV1, ResultLookup, RetainedResultV1 } from "./boundary.ts"
 import { applyRegistration, refsOf } from "./identities.ts"
 import { decodeResult } from "./results.ts"
+import { admitRead, admitSendWait, arrived, claimWait, finishWait, openWait, required, sendWait } from "./waits.ts"
+import type { WaitContext } from "./waits.ts"
 import { bodyReferences, bodySlice, fitResult, fitsResult, identity, messageView, receiptView, verifyBody } from "./views.ts"
 import { parseQuery, querySnapshot } from "./queries.ts"
 import type { ObservedResultV1 } from "./queries.ts"
@@ -58,12 +60,21 @@ export class MailboxOperations {
     this.configRevision = digest(options.configRevision)
   }
 
-  execute(value: unknown, now: string = new Date().toISOString()): OperationReply {
+  /** `context` is daemon-stamped connection/clock evidence; wait operations refuse without it. */
+  execute(value: unknown, now: string = new Date().toISOString(), context: WaitContext | null = null): OperationReply {
     const claimed = parseClaimedRequest(value)
     const time = stamp(now)
     return this.db.write<OperationReply>((tx) => {
       const request = claimed.request
       currentIncarnation(tx, request.incarnation)
+      if (request.op === "wait-claim") {
+        // Live socket state, never retained: a retry re-evaluates the claim under the current connection.
+        if (claimed.registration !== null) fail(OperationCode.InvalidRequest, "wait-claim names an existing actor")
+        if (request.configRevision !== this.configRevision) fail(OperationCode.ConfigMismatch)
+        const data = claimWait(tx, request.input.actor, request.input.waitId, required(context))
+        const result: RetainedResultV1 = { resultVersion: 1, op: "wait-claim", kind: "snapshot", data }
+        return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null, resolved: null }, changed: true }
+      }
       const saved = this.retained(tx, request.requestId, request.incarnation)
       if (saved !== null) {
         if (claimed.registration === null) {
@@ -80,11 +91,22 @@ export class MailboxOperations {
       const effective = applied?.request ?? request
       identity(tx, effective.input.actor)
       let result: RetainedResultV1
+      // Wait rows reference this operation's retained result, so they are written after it.
+      let after: (() => void) | null = null
       switch (effective.op) {
-        case "send": case "reply": case "broadcast": result = this.send(tx, effective, time); break
-        case "read": result = this.consume(tx, effective, time); break
+        case "send": case "reply": case "broadcast": ({ result, after } = this.send(tx, effective, time, context)); break
+        case "read": {
+          const waitId = effective.input.waitId
+          const thread = waitId === undefined ? null : admitRead(tx, effective.input.actor, waitId, required(context))
+          result = this.consume(tx, effective, time, thread)
+          if (waitId !== undefined && !result.data.empty) after = () => { arrived(tx, waitId, effective.requestId) }
+          break
+        }
         case "ack": result = this.ack(tx, effective, time); break
         case "ack-all": case "cancel": result = this.bulk(tx, effective, time); break
+        case "wait": ({ result, after } = openWait(tx, effective, time, required(context))); break
+        case "wait-finish": result = { resultVersion: 1, op: "wait-finish", kind: "snapshot", data: finishWait(tx, effective, required(context)) }; break
+        case "wait-claim": fail(OperationCode.InvalidRequest, "wait-claim carries registration")
       }
       fitResult(result, effective.incarnation, effective.requestId, effective.op === "ack-all" || effective.op === "cancel")
       // Decode our own output too: no invalid result may become a durable replay obligation.
@@ -98,6 +120,7 @@ export class MailboxOperations {
         verifyBody(tx, ref)
         tx.insert(operationResultBodies).values({ requestId: effective.requestId, position, messageId: ref.messageId }).run()
       }
+      after?.()
       return { value: { outcome: "committed" as const, result, resultText, nextRequestId: null, resolved: applied?.resolved ?? null }, changed: true }
     })
   }
@@ -164,7 +187,7 @@ export class MailboxOperations {
     }
   }
 
-  private send(tx: BoardTransaction, request: SendRequest, now: string): SendResult {
+  private send(tx: BoardTransaction, request: SendRequest, now: string, context: WaitContext | null): { result: SendResult; after: (() => void) | null } {
     const input = request.input
     for (const target of input.targets) {
       try { identity(tx, target) } catch(error) {
@@ -172,6 +195,8 @@ export class MailboxOperations {
         throw error
       }
     }
+    const audience = input.targets.map((target) => target.teammateId)
+    if (input.wait !== undefined) admitSendWait(tx, input.actor.teammateId, audience, input.wait.waitId, required(context))
     let threadId: string
     let id: string | undefined
     // Three fresh draws, each checked inside the same serialized writer transaction.
@@ -241,12 +266,17 @@ export class MailboxOperations {
       tx.insert(messageRecipients).values({ messageId: id, position, teammateId: target.teammateId }).run()
       tx.insert(receipts).values({ messageId: id, recipientId: target.teammateId, state: "unread", mailboxSeq: seq, enqueuedAt: now }).run()
     }
-    return { resultVersion: 1, op: request.op, kind: "snapshot", data: { message: messageView(tx, id), receipts: input.targets.map((target) => requiredReceipt(tx, id, target.teammateId)), replaced } }
+    const data = { message: messageView(tx, id), receipts: input.targets.map((target) => requiredReceipt(tx, id, target.teammateId)), replaced }
+    if (input.wait === undefined) return { result: { resultVersion: 1, op: request.op, kind: "snapshot", data }, after: null }
+    const opened = sendWait(tx, { requestId: request.requestId, actor: input.actor.teammateId, audience, threadId, waitId: input.wait.waitId, seconds: input.wait.seconds }, required(context))
+    return { result: { resultVersion: 1, op: request.op, kind: "snapshot", data: { ...data, wait: opened.wait } }, after: opened.after }
   }
 
-  private consume(tx: BoardTransaction, request: ReadRequest, now: string): ReadResult {
+  /** `thread` scopes a linked thread-wait read; it filters before `max`, so older unrelated mail never hides a reply. */
+  private consume(tx: BoardTransaction, request: ReadRequest, now: string, thread: string | null): ReadResult {
     const { input } = request
-    const filter = input.only === null ? sql`1` : input.only.length === 0 ? sql`0` : sql`m.id in (${idList(input.only)})`
+    const only = input.only === null ? sql`1` : input.only.length === 0 ? sql`0` : sql`m.id in (${idList(input.only)})`
+    const filter = thread === null ? only : sql`${only} and m.thread_id=${thread}`
     const eligible = sql`r.recipient_id=${input.actor.teammateId} and r.state='unread' and (m.expires_at is null or m.expires_at>${now}) and ${filter}`
     const total = sequence(tx.get<{ n: number }>(sql`select count(*) as n from receipts r join messages m on m.id=r.message_id where ${eligible}`)?.n ?? 0)
     const cancelled = sequence(tx.get<{ n: number }>(sql`select count(*) as n from receipts where recipient_id=${input.actor.teammateId} and state='cancelled'`)?.n ?? 0)

@@ -1,11 +1,15 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "eb63709c-7106-45d9-84f3-ae8773f65221",
+  "id": "b3fe3ed8-3251-48ba-900b-4519902920f6",
   "prevIds": [
     "00000000-0000-0000-0000-000000000000"
   ],
   "ddl": [
+    {
+      "name": "idle_streaks",
+      "entityType": "tables"
+    },
     {
       "name": "import_ledger",
       "entityType": "tables"
@@ -57,6 +61,60 @@
     {
       "name": "tmux_session_bindings",
       "entityType": "tables"
+    },
+    {
+      "name": "waits",
+      "entityType": "tables"
+    },
+    {
+      "table": "idle_streaks",
+      "name": "teammate_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "idle_streaks",
+      "name": "count",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "idle_streaks",
+      "name": "boot_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "idle_streaks",
+      "name": "uptime_ms",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "idle_streaks",
+      "name": "wall_ms",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
     },
     {
       "table": "import_ledger",
@@ -989,6 +1047,166 @@
       "entityType": "columns"
     },
     {
+      "table": "waits",
+      "name": "id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "actor_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "kind",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "thread_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "opened_by",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "audience",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "policy",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "duration_ms",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "boot_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "uptime_deadline_ms",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "wall_deadline_ms",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "claim",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "generation",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "state",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "reason",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "arrival_request_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
       "table": "messages",
       "name": "messages_thread_order",
       "columns": [
@@ -1137,6 +1355,53 @@
       "where": "\"tmux_session_bindings\".\"active\" = 1",
       "origin": "manual",
       "entityType": "indexes"
+    },
+    {
+      "table": "waits",
+      "name": "waits_actor",
+      "columns": [
+        {
+          "value": "actor_id",
+          "isExpression": false
+        },
+        {
+          "value": "state",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "waits",
+      "name": "waits_claim",
+      "columns": [
+        {
+          "value": "claim",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "idle_streaks",
+      "name": "fk_idle_streaks_teammate_id_teammates_id_fk",
+      "columns": [
+        "teammate_id"
+      ],
+      "tableTo": "teammates",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
     },
     {
       "table": "mailbox_sequences",
@@ -1351,6 +1616,66 @@
       "entityType": "fks"
     },
     {
+      "table": "waits",
+      "name": "fk_waits_actor_id_teammates_id_fk",
+      "columns": [
+        "actor_id"
+      ],
+      "tableTo": "teammates",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "waits",
+      "name": "fk_waits_thread_id_threads_id_fk",
+      "columns": [
+        "thread_id"
+      ],
+      "tableTo": "threads",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "waits",
+      "name": "fk_waits_opened_by_operation_results_request_id_fk",
+      "columns": [
+        "opened_by"
+      ],
+      "tableTo": "operation_results",
+      "columnsTo": [
+        "request_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "waits",
+      "name": "fk_waits_arrival_request_id_operation_results_request_id_fk",
+      "columns": [
+        "arrival_request_id"
+      ],
+      "tableTo": "operation_results",
+      "columnsTo": [
+        "request_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
       "table": "message_recipients",
       "name": "message_recipients_pk",
       "columns": [
@@ -1376,6 +1701,15 @@
       "columns": [
         "message_id",
         "recipient_id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "idle_streaks",
+      "name": "idle_streaks_pk",
+      "columns": [
+        "teammate_id"
       ],
       "nameExplicit": false,
       "entityType": "pks"
@@ -1471,6 +1805,15 @@
       "entityType": "pks"
     },
     {
+      "table": "waits",
+      "name": "waits_pk",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
       "table": "message_recipients",
       "name": "message_recipients_teammate",
       "columns": [
@@ -1516,6 +1859,27 @@
       ],
       "nameExplicit": false,
       "entityType": "uniques"
+    },
+    {
+      "table": "waits",
+      "name": "waits_opened_by_unique",
+      "columns": [
+        "opened_by"
+      ],
+      "nameExplicit": false,
+      "entityType": "uniques"
+    },
+    {
+      "table": "idle_streaks",
+      "name": "idle_streaks_key",
+      "value": "\"teammate_id\" is not null",
+      "entityType": "checks"
+    },
+    {
+      "table": "idle_streaks",
+      "name": "idle_streaks_count",
+      "value": "\"count\" >= 0",
+      "entityType": "checks"
     },
     {
       "table": "import_ledger",
@@ -1616,7 +1980,7 @@
     {
       "table": "operation_results",
       "name": "operation_results_op",
-      "value": "\"op\" in ('send', 'reply', 'broadcast', 'read', 'ack', 'ack-all', 'cancel')",
+      "value": "\"op\" in ('send', 'reply', 'broadcast', 'read', 'ack', 'ack-all', 'cancel', 'wait', 'wait-finish', 'wait-claim')",
       "entityType": "checks"
     },
     {
@@ -1851,6 +2215,60 @@
       "table": "tmux_session_bindings",
       "name": "tmux_session_bindings_created_at",
       "value": "\"created_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "waits",
+      "name": "waits_key",
+      "value": "\"id\" is not null",
+      "entityType": "checks"
+    },
+    {
+      "table": "waits",
+      "name": "waits_kind",
+      "value": "\"kind\" in ('any', 'thread')",
+      "entityType": "checks"
+    },
+    {
+      "table": "waits",
+      "name": "waits_thread",
+      "value": "(\"kind\" = 'thread') = (\"thread_id\" is not null)",
+      "entityType": "checks"
+    },
+    {
+      "table": "waits",
+      "name": "waits_state",
+      "value": "\"state\" in ('active', 'arrived', 'timed-out', 'interrupted')",
+      "entityType": "checks"
+    },
+    {
+      "table": "waits",
+      "name": "waits_policy",
+      "value": "\"policy\" in ('default', 'explicit', 'send')",
+      "entityType": "checks"
+    },
+    {
+      "table": "waits",
+      "name": "waits_terminal_claim",
+      "value": "\"state\" = 'active' or \"claim\" is null",
+      "entityType": "checks"
+    },
+    {
+      "table": "waits",
+      "name": "waits_reason",
+      "value": "\"reason\" is null or \"state\" = 'interrupted'",
+      "entityType": "checks"
+    },
+    {
+      "table": "waits",
+      "name": "waits_arrival",
+      "value": "(\"state\" = 'arrived') = (\"arrival_request_id\" is not null)",
+      "entityType": "checks"
+    },
+    {
+      "table": "waits",
+      "name": "waits_numbers",
+      "value": "\"duration_ms\" > 0 and \"generation\" >= 0",
       "entityType": "checks"
     }
   ],

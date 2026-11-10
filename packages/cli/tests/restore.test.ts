@@ -7,6 +7,7 @@ import { test } from "vitest"
 import { inspectStore } from "@ttt/board"
 import { RestoreStep, restoreStore } from "@ttt/migrations"
 import { dispose, seededHome, status, ttt } from "./fixtures/daemon.ts"
+import type { Run } from "./fixtures/daemon.ts"
 
 test("restore publishes a new incarnation; an interrupted restore keeps starters unavailable until explicit resume", async() => {
   const { home, incarnation: before } = await seededHome()
@@ -33,7 +34,13 @@ test("restore publishes a new incarnation; an interrupted restore keeps starters
     } }), /interrupted/)
     const installed = inspectStore(join(home, "ttt.sqlite")).incarnation
     assert.notEqual(installed, first.incarnation)
-    const racers = (await Promise.all([ttt(home, "daemon", "start"), ttt(home, "daemon", "start")])).map(status)
+    // ponytail: a loaded CI host can outlast the 5 s start budget of source-mode starters (TASK-19 tmux 3.8 run).
+    // A timed-out starter is an honest exit 4; its retry still meets the one owner or races a fresh one.
+    const start = async(): Promise<Run> => {
+      const run = await ttt(home, "daemon", "start")
+      return /startup unresolved/.test(run.stderr) ? ttt(home, "daemon", "start") : run
+    }
+    const racers = (await Promise.all([start(), start()])).map(status)
     for (const racer of racers) assert.deepEqual([racer.state, racer.application.code], ["unavailable", "RESTORE_REQUIRED"])
     assert.equal(new Set(racers.map((racer) => racer.instanceId)).size, 1, "one owner")
     assert.equal((await ttt(home, "db", "restore", "--resume")).code, 4, "maintenance waits for the daemon to stop")
