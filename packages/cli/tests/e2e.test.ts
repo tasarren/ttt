@@ -82,7 +82,7 @@ test("mail flow: batched notice, badge, read, ack, reply, urgent, cancel and ref
 
 test("identity follows PID ancestry; a second pane is its own seat; a gui seat gets no paste", async() => {
   await tmux("send-keys", "-t", panes["B"]!, `TTT_HOME=${home} TMUX_PANE=%99999 "${process.execPath}" "${BIN}" whoami`, "Enter")
-  assert.match(await shows(panes["B"]!, "via: pid-walk"), /^name: B$/m)
+  assert.match(await shows(panes["B"]!, "via: pid-walk"), /^name: B *$/m)
   const second = await tmux("split-window", "-t", "work:A", "-P", "-F", "#{pane_id}", "sh")
   await tmux("send-keys", "-t", second, `TTT_HOME=${home} "${process.execPath}" "${BIN}" send B --no-reply -- pane probe`, "Enter")
   await until(async() => option(second, "@ttt_agent"), (name) => name === "A-2")
