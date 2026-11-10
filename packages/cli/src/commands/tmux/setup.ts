@@ -89,6 +89,7 @@ export async function createSession(ctx: TmuxVerbContext, input: CreateSessionIn
   }
   const layoutName = input.layout
   const stored = layoutName === undefined ? undefined : await withRecords(ctx.binPath, (call) => readLayout(call, layoutName))
+  if (layoutName !== undefined && stored === undefined) throw usageError(`no layout named ${layoutName} (run: ttt tmux layouts)`)
   const layout = stored === undefined ? undefined : parseLayout(stored.data, `layout ${stored.name}`)
   if (layout) {
     for (const window of layout.windows) {

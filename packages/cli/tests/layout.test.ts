@@ -178,3 +178,27 @@ test("a legacy JSON home refuses stored layouts and points to migrate", { timeou
     await rm(home, { recursive: true, force: true })
   }
 })
+
+test("restore with a missing layout refuses before any tmux work", { timeout: 120_000 }, async() => {
+  const root = await scratch()
+  const tmuxDir = await mkdtemp(join(tmpdir(), "ttt-restore-tmux-"))
+  const home = await mkdtemp(join(tmpdir(), "ttt-restore-home-"))
+  const env: NodeJS.ProcessEnv = { ...process.env, TTT_HOME: home, TMUX_TMPDIR: tmuxDir }
+  delete env["TMUX"]
+  delete env["TMUX_PANE"]
+  try {
+    await assert.rejects(execFileAsync(process.execPath, [BIN, "tmux", "restore", "missing", "--as", "ghost"], { env, cwd: root }), (error: unknown) => {
+      const failure = error as { code?: number; stderr?: string }
+      assert.equal(failure.code, 2)
+      assert.match(failure.stderr ?? "", /no layout named missing \(run: ttt tmux layouts\)/)
+      return true
+    })
+    const exists = await execFileAsync("tmux", ["has-session", "-t", "ghost"], { env }).then(() => true, () => false)
+    assert.equal(exists, false, "a refused restore never creates the session")
+  } finally {
+    await execFileAsync("tmux", ["kill-server"], { env }).catch(() => undefined)
+    await execFileAsync(process.execPath, [BIN, "daemon", "stop"], { env }).catch(() => undefined)
+    await rm(home, { recursive: true, force: true })
+    await rm(tmuxDir, { recursive: true, force: true })
+  }
+})
