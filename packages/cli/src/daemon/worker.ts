@@ -97,7 +97,7 @@ function perform(ops: MailboxOperations, saved: LayoutOperations, job: WorkerJob
       return framed({ callId: job.callId, requestId: request.requestId, incarnation: request.incarnation }, reply.outcome, reply.result, reply.resultText, reply.nextRequestId, reply.resolved)
     }
     case "query": {
-      const result = ops.query(job.value) // validates the whole query, including its incarnation
+      const result = ops.query(job.value, undefined, context(job.stamp)) // validates the whole query, including its incarnation
       const { incarnation } = job.value as { incarnation: string }
       return framed({ callId: job.callId, requestId: null, incarnation }, "observed", result, canonicalJson(result), null, null)
     }

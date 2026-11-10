@@ -4,6 +4,9 @@
  */
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
+import { randomUUID } from "node:crypto"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { setTimeout as sleep } from "node:timers/promises"
 import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
@@ -11,6 +14,7 @@ import { afterAll, test } from "vitest"
 import { DEFAULT_TMUX_OPTIONS, Tmux, TmuxError, TmuxFailure, createRunner } from "@ttt/tmux"
 import type { TmuxOptions } from "@ttt/tmux"
 import { Delivery, DeliveryKind, DeliveryStaleError } from "../src/daemon/delivery.ts"
+import { ALICE, BOB, connect, dispose, seededHome, send, status, ttt } from "./fixtures/daemon.ts"
 
 const exec = promisify(execFile)
 const SERVERS: string[] = []
@@ -117,4 +121,34 @@ test("a missing tmux executable surfaces as a delivery failure", async() => {
     assert.equal((error as NodeJS.ErrnoException).code, "ENOENT")
     return true
   })
+})
+
+test("ACC-26 through the daemon: a parked thread wait suppresses its notice until its socket closes", async() => {
+  const { home, incarnation } = await seededHome()
+  try {
+    const store = { incarnation, configRevision: status(await ttt(home, "daemon", "start")).configRevision }
+    const binding = randomUUID()
+    const db = new DatabaseSync(join(home, "ttt.sqlite"))
+    db.exec(`insert into runtime_bindings (id,teammate_id,kind,descriptor,active,created_at) values ('${binding}','${ALICE.teammateId}','tmux','d','1','2026-11-11T00:00:00.000Z')`)
+    db.close()
+    const notice = async(socket: ReturnType<typeof connect>) => {
+      socket.send({ v: 1, queryVersion: 1, callId: randomUUID(), incarnation, op: "notices", input: { bindings: [binding], max: 10 } })
+      const [found] = ((await socket.next()) as { result: { data: { bindings: { eligible: number; suppressed: number }[] } } }).result.data.bindings
+      return [found?.eligible, found?.suppressed]
+    }
+    const bob = connect(home)
+    bob.send({ ...send(store, "question"), op: "send", input: { ...send(store, "").input, actor: BOB, targets: [ALICE], body: "q" }, callId: randomUUID() })
+    const asked = (await bob.next()) as { result: { data: { message: { messageId: string } } } }
+    const alice = connect(home)
+    const { subject: _, ...input } = send(store, "answer").input
+    alice.send({ ...send(store, ""), op: "reply", input: { ...input, targets: [BOB], inReplyTo: asked.result.data.message.messageId, audience: "sender", wait: { waitId: randomUUID(), seconds: 60 } }, callId: randomUUID() })
+    const replied = await alice.next()
+    assert.equal(replied["outcome"], "committed", JSON.stringify(replied))
+    const observer = connect(home)
+    assert.deepEqual(await notice(observer), [0, 1], "the live claim covers its thread")
+    alice.end()
+    await sleep(100)
+    assert.deepEqual(await notice(observer), [1, 0], "disconnect exposes the mail at the next lookup")
+    for (const s of [bob, observer]) s.end()
+  } finally { await dispose(home) }
 })

@@ -334,9 +334,9 @@ export class Dispatcher {
       const { plan, body, offset } = job.work
       message = { kind: "job", jobId, type: "chunk", header: plan.header, body: plan.bodies[body]!, offset }
     } else if (job.work.type === "end") throw new Error("stream end has no worker job")
-    else if (job.work.type === "execute") {
+    else if (job.work.type === "execute" || job.work.type === "query") {
       const live = [...this.connections].filter((conn) => !conn.closed).map((conn) => conn.id)
-      message = { kind: "job", jobId, type: "execute", callId: job.call.callId, value: job.work.value, stamp: { socket: job.call.conn.id, live } }
+      message = { kind: "job", jobId, type: job.work.type, callId: job.call.callId, value: job.work.value, stamp: { socket: job.call.conn.id, live } }
     } else message = { kind: "job", jobId, type: job.work.type, callId: job.call.callId, value: job.work.value }
     worker.postMessage(message)
   }

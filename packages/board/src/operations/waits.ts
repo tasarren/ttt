@@ -4,6 +4,7 @@ import { WAIT_RAMP_STEP_S } from "../model.ts"
 import { idleStreaks, waits } from "../schema.ts"
 import { OperationCode, fail } from "./boundary.ts"
 import type { ActorRef, RequestV1, RetainedResultV1, WaitDeadlineV1, WaitViewV1 } from "./boundary.ts"
+import { eligibleReceipt } from "./notices.ts"
 import { identity } from "./views.ts"
 
 /**
@@ -55,12 +56,17 @@ function mutual(tx: BoardTransaction, actor: string, audience: readonly string[]
   const rows = tx.all<Pick<WaitRow, "id" | "bootId" | "uptimeDeadlineMs" | "wallDeadlineMs" | "claim">>(sql`select id, boot_id as bootId, uptime_deadline_ms as uptimeDeadlineMs, wall_deadline_ms as wallDeadlineMs, claim
     from waits where state='active' and kind='thread' and actor_id in (select value from json_each(${JSON.stringify(others)}))
     and exists (select 1 from json_each(waits.audience) where value=${actor})`)
-  return rows.some((row) => row.id !== except && row.claim !== null && context.live.includes(row.claim) && !expired(row, context))
+  return rows.some((row) => row.id !== except && covers(row, context))
+}
+
+/** The one live-wait rule for refusal and notice suppression: claimed by a live socket and not expired. */
+export function covers(row: Pick<WaitRow, "bootId" | "uptimeDeadlineMs" | "wallDeadlineMs" | "claim">, context: WaitContext): boolean {
+  return row.claim !== null && context.live.includes(row.claim) && !expired(row, context)
 }
 
 function eligibleUnread(tx: BoardTransaction, actor: string, now: string): number {
   return tx.get<{ n: number }>(sql`select count(*) as n from receipts r join messages m on m.id=r.message_id
-    where r.recipient_id=${actor} and r.state='unread' and (m.expires_at is null or m.expires_at>${now})`)?.n ?? 0
+    where ${eligibleReceipt(actor, now)}`)?.n ?? 0
 }
 
 /** A streak older than the configured maximum is a new idle period: effective zero, stored count kept. */

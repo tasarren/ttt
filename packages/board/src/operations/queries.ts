@@ -8,15 +8,20 @@ import {
 } from "./boundary.ts"
 import type { ActorRef, IdentityViewV1, MessageHeaderV1, MessageViewV1, PageKeyV1, ReceiptViewV1 } from "./boundary.ts"
 import { before, chronological, identityView, key, message, messageHeader, receipt as receiptView } from "./results.ts"
+import { decodeNotices, eligibleReceipt, notices, parseNotices } from "./notices.ts"
+import type { NoticesData, NoticesInput } from "./notices.ts"
+import { required } from "./waits.ts"
+import type { WaitContext } from "./waits.ts"
 import { bodyReferences, fitResult, fitsResult, identity, messageView, receiptView as storedReceipt } from "./views.ts"
 
-export const QueryName = { Peek: "peek", Inbox: "inbox", Status: "status", Thread: "thread" } as const
+export const QueryName = { Peek: "peek", Inbox: "inbox", Status: "status", Thread: "thread", Notices: "notices" } as const
 export type QueryName = (typeof QueryName)[keyof typeof QueryName]
 type QueryInput =
   | { op: "peek"; input: { actor: ActorRef; max: number; latest: boolean; only: string[] | null; from: ActorRef | null; headersOnly: boolean; after: PageKeyV1 | null } }
   | { op: "inbox"; input: { actor: ActorRef } }
   | { op: "status"; input: { messageId: string; max: number; afterPosition: number | null } }
   | { op: "thread"; input: { messageId: string; max: number; headersOnly: boolean; after: PageKeyV1 | null } }
+  | { op: "notices"; input: NoticesInput }
 export type QueryV1 = QueryInput & { v: 1; queryVersion: 1; callId: string; incarnation: string }
 type PeekItem = { message: MessageViewV1 | MessageHeaderV1; receipt: ReceiptViewV1 }
 type StatusItem = { position: number; recipient: IdentityViewV1; receipt: ReceiptViewV1 | null }
@@ -25,6 +30,7 @@ type ObservedData =
   | { op: "inbox"; data: { actor: IdentityViewV1; counts: Record<ReceiptState, number>; eligibleUnread: number } }
   | { op: "status"; data: { message: MessageHeaderV1; receipts: StatusItem[]; remaining: number; nextPosition: number | null } }
   | { op: "thread"; data: { threadId: string; creatorSessionId: string | null; messages: (MessageViewV1 | MessageHeaderV1)[]; remaining: number; next: PageKeyV1 | null } }
+  | { op: "notices"; data: NoticesData }
 export type ObservedResultV1 = ObservedData & { queryVersion: 1; kind: "snapshot" | "body-refs" }
 type OrderedMessage = { id: string; created_at: string; seq: number; body_bytes: number }
 
@@ -65,6 +71,9 @@ export function parseQuery(value: unknown): QueryV1 {
       query = { ...common, op, input: { messageId: messageId(i["messageId"]), max: sequence(i["max"], 1, 1000), headersOnly: boolean(i["headersOnly"]), after } }
       break
     }
+    case QueryName.Notices:
+      query = { ...common, op, input: parseNotices(o["input"]) }
+      break
   }
   if (Buffer.byteLength(canonicalJson(query)) + 1 > REQUEST_LIMIT) fail(OperationCode.FrameTooLarge)
   return query
@@ -171,6 +180,9 @@ export function decodeObserved(value: unknown, query: QueryV1): ObservedResultV1
       result = { queryVersion: 1, op: query.op, kind, data }
       break
     }
+    case QueryName.Notices:
+      result = { queryVersion: 1, op: query.op, kind, data: decodeNotices(o["data"], query.input) }
+      break
   }
   const references = bodyReferences(result)
   if (kind === "body-refs" ? references.length === 0 : references.length !== 0) fail(OperationCode.InvalidRequest, "kind differs from body references")
@@ -178,13 +190,18 @@ export function decodeObserved(value: unknown, query: QueryV1): ObservedResultV1
 }
 
 /** One caller-owned read transaction supplies both page content and exact snapshot counts. */
-export function querySnapshot(tx: BoardTransaction, query: QueryV1, now: string): ObservedResultV1 {
+export function querySnapshot(tx: BoardTransaction, query: QueryV1, now: string, context: WaitContext | null = null): ObservedResultV1 {
   stamp(now)
   switch (query.op) {
     case QueryName.Peek: return peek(tx, query, now)
     case QueryName.Inbox: return inbox(tx, query, now)
     case QueryName.Status: return status(tx, query)
     case QueryName.Thread: return thread(tx, query)
+    case QueryName.Notices: {
+      const output: ObservedResultV1 = { queryVersion: 1, op: query.op, kind: "snapshot", data: notices(tx, query.input, now, required(context)) }
+      fitResult(output, query.incarnation, null)
+      return output
+    }
   }
 }
 
@@ -218,8 +235,7 @@ function peek(tx: BoardTransaction, query: Extract<QueryV1, { op: "peek" }>, now
   const input = query.input
   const actor = identity(tx, input.actor)
   if (input.from !== null) identity(tx, input.from)
-  const eligible = sql`r.recipient_id = ${actor.teammateId} and r.state = 'unread'
-    and (m.expires_at is null or m.expires_at > ${now})`
+  const eligible = eligibleReceipt(actor.teammateId, now)
   const filter = sql`${eligible} and ${input.from === null ? sql`1` : sql`m.sender_id = ${input.from.teammateId}`}
     and ${input.only === null ? sql`1` : sql`m.id in (select value from json_each(${JSON.stringify(input.only)}))`}`
   if (input.after !== null) {
@@ -276,7 +292,7 @@ function inbox(tx: BoardTransaction, query: Extract<QueryV1, { op: "inbox" }>, n
     where recipient_id = ${actor.teammateId} group by state`)
   for (const row of rows) counts[choice(row.state, Object.values(ReceiptState))] = sequence(row.total)
   const eligibleUnread = count(tx, sql`select count(*) as total from receipts r join messages m on m.id = r.message_id
-    where r.recipient_id = ${actor.teammateId} and r.state = 'unread' and (m.expires_at is null or m.expires_at > ${now})`)
+    where ${eligibleReceipt(actor.teammateId, now)}`)
   const output: ObservedResultV1 = { queryVersion: 1, op: QueryName.Inbox, kind: "snapshot", data: { actor, counts, eligibleUnread } }
   fitResult(output, query.incarnation, null)
   return output
