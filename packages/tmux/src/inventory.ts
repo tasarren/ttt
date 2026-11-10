@@ -204,11 +204,7 @@ export class Inventory {
       throw new IdentityEvidenceError(`cannot stat tmux socket path ${socketPath}`, { cause: error })
     })
     if (!socket.isSocket()) throw new IdentityEvidenceError(`tmux socket path ${socketPath} is not a Unix socket`)
-    const bootId = (await readFile(BOOT_ID_PATH, "utf8").catch((error: unknown) => {
-      throw new IdentityEvidenceError(`cannot read ${BOOT_ID_PATH}`, { cause: error })
-    })).trim()
-    if (!/^[0-9a-f-]{36}$/i.test(bootId)) throw new IdentityEvidenceError(`unexpected boot ID: ${JSON.stringify(bootId)}`)
-    return { socketPath, bootId, pid, startTime: await processStartTime(pid) }
+    return { socketPath, bootId: await bootId(), pid, startTime: await processStartTime(pid) }
   }
 
   private async sessionRows(): Promise<SessionIdentity[]> {
@@ -250,6 +246,17 @@ export class Inventory {
       }
     }
     return [...panes.values()]
+  }
+
+  /**
+   * True only when the recorded server generation is provably gone: another boot, a missing
+   * `/proc` record, a different PID owner, or a different start time. Unreadable evidence and a
+   * still-running matching process are not absence, so they throw or return false.
+   */
+  async serverAbsent(server: ServerIdentity): Promise<boolean> {
+    if (await bootId() !== server.bootId) return true
+    const startTime = await processStartTimeIfGone(server.pid)
+    return startTime === undefined || startTime !== server.startTime
   }
 
   async hasSession(name: string): Promise<boolean> {
@@ -315,11 +322,33 @@ export class Inventory {
   }
 }
 
+/** Reads the host boot ID; a missing or malformed record is uncertainty. */
+async function bootId(): Promise<string> {
+  const value = (await readFile(BOOT_ID_PATH, "utf8").catch((error: unknown) => {
+    throw new IdentityEvidenceError(`cannot read ${BOOT_ID_PATH}`, { cause: error })
+  })).trim()
+  if (!/^[0-9a-f-]{36}$/i.test(value)) throw new IdentityEvidenceError(`unexpected boot ID: ${JSON.stringify(value)}`)
+  return value
+}
+
 /** Field 22 (starttime) of /proc/<pid>/stat; the comm field may contain spaces and parentheses. */
 async function processStartTime(pid: number): Promise<string> {
   const text = await readFile(`/proc/${pid}/stat`, "utf8").catch((error: unknown) => {
     throw new IdentityEvidenceError(`cannot read /proc/${pid}/stat`, { cause: error })
   })
+  return parseStartTime(pid, text)
+}
+
+/** Undefined only when the process record is gone; other read failures stay uncertainty. */
+async function processStartTimeIfGone(pid: number): Promise<string | undefined> {
+  const text = await readFile(`/proc/${pid}/stat`, "utf8").catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined
+    throw new IdentityEvidenceError(`cannot read /proc/${pid}/stat`, { cause: error })
+  })
+  return text === undefined ? undefined : parseStartTime(pid, text)
+}
+
+function parseStartTime(pid: number, text: string): string {
   const close = text.lastIndexOf(")")
   const space = text.indexOf(" ")
   if (close < 0 || space < 0 || Number(text.slice(0, space)) !== pid) {

@@ -53,16 +53,18 @@ export class Screen {
 
   /**
    * Seat-quiet gate: resolves once the seat's screen stops changing (`samples` steady
-   * samples of `sampleMs`) or `capMs` passes. Never fails — a late paste beats a lost one,
-   * and no keystrokes are captured, only screen equality. Urgent callers skip the gate.
+   * samples of `sampleMs`) or `capMs` passes. A failed capture never fails the gate — a late
+   * paste beats a lost one, and no keystrokes are captured, only screen equality. An aborted
+   * `signal` ends the wait with AbortError. Urgent callers skip the gate.
    */
-  async waitForQuiet(target: string, timing?: { sampleMs?: number; samples?: number; capMs?: number }): Promise<void> {
+  async waitForQuiet(target: string, timing?: { sampleMs?: number; samples?: number; capMs?: number }, signal?: AbortSignal): Promise<void> {
     const sampleMs = timing?.sampleMs ?? QUIET_SAMPLE_MS
     const samples = timing?.samples ?? QUIET_SAMPLES
     const deadline = Date.now() + (timing?.capMs ?? QUIET_CAP_MS)
     let steady = 0
     let previous: string | undefined
     for (;;) {
+      signal?.throwIfAborted()
       const text = await this.capture(target, QUIET_LINES, true).catch(() => undefined)
       if (text !== undefined && text === previous) steady += 1
       else {
@@ -71,7 +73,7 @@ export class Screen {
       }
       if (steady >= samples) return
       if (Date.now() >= deadline) return
-      await sleep(Math.min(sampleMs, Math.max(0, deadline - Date.now())))
+      await sleep(Math.min(sampleMs, Math.max(0, deadline - Date.now())), undefined, { signal })
     }
   }
 

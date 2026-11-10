@@ -16,10 +16,13 @@ export type OperationCode = (typeof OperationCode)[keyof typeof OperationCode]
 
 export class OperationError extends Error {
   readonly code: OperationCode
-  constructor(code: OperationCode, message: string = code, options?: ErrorOptions) {
+  /** Extra machine-readable cause for selected refusals (currently the stale tmux server). */
+  readonly detail: unknown
+  constructor(code: OperationCode, message: string = code, options?: ErrorOptions & { detail?: unknown }) {
     super(`${code}: ${message}`, options)
     this.name = "OperationError"
     this.code = code
+    this.detail = options?.detail
   }
 }
 
@@ -39,7 +42,7 @@ export type TmuxSessionEvidenceV1 = { id: string; created: string }
 export type TmuxPaneEvidenceV1 = { id: string; windowId: string }
 export type TmuxEvidenceV1 = { version: 1; server: TmuxServerEvidenceV1; session: TmuxSessionEvidenceV1; pane: TmuxPaneEvidenceV1 }
 /** A first-call registration intent: requested names plus the exact evidence that selected this seat. */
-export type RegistrationClaimV1 = { session: string; teammate: string; evidence: TmuxEvidenceV1 }
+export type RegistrationClaimV1 = { session: string; teammate: string; evidence: TmuxEvidenceV1; absence?: TmuxServerEvidenceV1 }
 /** Optional registration intent on a normal request; input actor/targets then carry placeholders. */
 export type RegistrationV1 = { actor: RegistrationClaimV1; targets: { position: number; claim: RegistrationClaimV1 }[] }
 /** The concrete identities a claim resolved to; the client uses them to validate the result. */
@@ -88,8 +91,8 @@ export type RetainedResultV1 = ResultData & { resultVersion: 1; kind: "snapshot"
 export type OperationReply = { outcome: "committed" | "replay"; result: RetainedResultV1; resultText: string; nextRequestId: string | null; resolved: ResolvedRefsV1 | null }
 export type ResultLookup = (Omit<OperationReply, "outcome"> & { resolved: ResolvedRefsV1 }) | null
 
-export function fail(code: OperationCode, message?: string): never {
-  throw new OperationError(code, message)
+export function fail(code: OperationCode, message?: string, detail?: unknown): never {
+  throw new OperationError(code, message, detail === undefined ? undefined : { detail })
 }
 
 export function parseJson(value: unknown): unknown {
@@ -274,15 +277,21 @@ function digitText(value: unknown): string {
   return result
 }
 
-/** Exact TASK-18 evidence. Anything malformed is an invalid request, never an inferred identity. */
-export function tmuxEvidence(value: unknown): TmuxEvidenceV1 {
-  const evidence = parseObject(value, ["version", "server", "session", "pane"])
-  if (evidence["version"] !== 1) fail(OperationCode.UnsupportedVersion)
-  const server = parseObject(evidence["server"], ["socketPath", "bootId", "pid", "startTime"])
+/** The server generation part of the evidence. Malformed input is a request error, never an inferred identity. */
+export function tmuxServerEvidence(value: unknown): TmuxServerEvidenceV1 {
+  const server = parseObject(value, ["socketPath", "bootId", "pid", "startTime"])
   const socketPath = text(server["socketPath"])
   if (!socketPath.startsWith("/")) fail(OperationCode.InvalidRequest, "socket path must be absolute")
   const bootId = text(server["bootId"])
   if (!/^[0-9a-f-]{36}$/i.test(bootId)) fail(OperationCode.InvalidRequest, "invalid boot ID")
+  return { socketPath, bootId, pid: sequence(server["pid"], 1), startTime: digitText(server["startTime"]) }
+}
+
+/** Exact TASK-18 evidence. Anything malformed is an invalid request, never an inferred identity. */
+export function tmuxEvidence(value: unknown): TmuxEvidenceV1 {
+  const evidence = parseObject(value, ["version", "server", "session", "pane"])
+  if (evidence["version"] !== 1) fail(OperationCode.UnsupportedVersion)
+  const server = tmuxServerEvidence(evidence["server"])
   const session = parseObject(evidence["session"], ["id", "created"])
   const sessionId = text(session["id"])
   if (!/^\$\d+$/.test(sessionId)) fail(OperationCode.InvalidRequest, "invalid tmux session ID")
@@ -293,15 +302,18 @@ export function tmuxEvidence(value: unknown): TmuxEvidenceV1 {
   if (!/^@\d+$/.test(windowId)) fail(OperationCode.InvalidRequest, "invalid tmux window ID")
   return {
     version: 1,
-    server: { socketPath, bootId, pid: sequence(server["pid"], 1), startTime: digitText(server["startTime"]) },
+    server,
     session: { id: sessionId, created: digitText(session["created"]) },
     pane: { id: paneId, windowId },
   }
 }
 
 export function registrationClaim(value: unknown): RegistrationClaimV1 {
-  const claim = parseObject(value, ["session", "teammate", "evidence"])
-  return { session: nameText(claim["session"]), teammate: nameText(claim["teammate"]), evidence: tmuxEvidence(claim["evidence"]) }
+  const claim = record(value)
+  const keys = Object.hasOwn(claim, "absence") ? ["session", "teammate", "evidence", "absence"] : ["session", "teammate", "evidence"]
+  parseObject(claim, keys)
+  const base = { session: nameText(claim["session"]), teammate: nameText(claim["teammate"]), evidence: tmuxEvidence(claim["evidence"]) }
+  return Object.hasOwn(claim, "absence") ? { ...base, absence: tmuxServerEvidence(claim["absence"]) } : base
 }
 
 /**
