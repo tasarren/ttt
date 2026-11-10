@@ -22,6 +22,10 @@ export const OperationName = {
   Ack: "ack",
   AckAll: "ack-all",
   Cancel: "cancel",
+  Wait: "wait",
+  WaitFinish: "wait-finish",
+  /** Never retained: a claim is live socket state, re-evaluated on every call. Listed for the wire vocabulary. */
+  WaitClaim: "wait-claim",
 } as const
 export type OperationName = (typeof OperationName)[keyof typeof OperationName]
 
@@ -257,6 +261,61 @@ export const operationResultBodies = sqliteTable("operation_result_bodies", {
   primaryKey({ columns: [t.requestId, t.position] }),
   check("operation_result_bodies_position", sql`${t.position} >= 0`),
   index("operation_result_bodies_message").on(t.messageId),
+])
+
+export const WaitKind = { Any: "any", Thread: "thread" } as const
+export type WaitKind = (typeof WaitKind)[keyof typeof WaitKind]
+export const WaitState = { Active: "active", Arrived: "arrived", TimedOut: "timed-out", Interrupted: "interrupted" } as const
+export type WaitState = (typeof WaitState)[keyof typeof WaitState]
+/** `default` follows the idle ramp, `explicit` bypasses it, `send` is a send-with-wait duration. */
+export const WaitPolicy = { Default: "default", Explicit: "explicit", Send: "send" } as const
+export type WaitPolicy = (typeof WaitPolicy)[keyof typeof WaitPolicy]
+
+/**
+ * One logical wait: original actor, expectation, frozen policy and deadline, current daemon socket claim
+ * and terminal outcome. `any` waits are opened by a `wait` operation; `thread` waits by a send-with-wait.
+ */
+export const waits = sqliteTable("waits", {
+  id: text("id").primaryKey(),
+  actorId: text("actor_id").notNull().references(() => teammates.id),
+  kind: text("kind").notNull(),
+  threadId: text("thread_id").references(() => threads.id),
+  openedBy: text("opened_by").notNull().unique().references(() => operationResults.requestId),
+  audience: text("audience").notNull(),
+  policy: text("policy").notNull(),
+  durationMs: integer("duration_ms").notNull(),
+  bootId: text("boot_id").notNull(),
+  uptimeDeadlineMs: integer("uptime_deadline_ms").notNull(),
+  wallDeadlineMs: integer("wall_deadline_ms").notNull(),
+  claim: text("claim"),
+  generation: integer("generation").notNull(),
+  state: text("state").notNull(),
+  reason: text("reason"),
+  arrivalRequestId: text("arrival_request_id").references(() => operationResults.requestId),
+}, (t) => [
+  check("waits_key", present(t.id)),
+  check("waits_kind", oneOf(t.kind, WaitKind)),
+  check("waits_thread", sql`(${t.kind} = 'thread') = (${t.threadId} is not null)`),
+  check("waits_state", oneOf(t.state, WaitState)),
+  check("waits_policy", oneOf(t.policy, WaitPolicy)),
+  check("waits_terminal_claim", sql`${t.state} = 'active' or ${t.claim} is null`),
+  check("waits_reason", sql`${t.reason} is null or ${t.state} = 'interrupted'`),
+  check("waits_arrival", sql`(${t.state} = 'arrived') = (${t.arrivalRequestId} is not null)`),
+  check("waits_numbers", sql`${t.durationMs} > 0 and ${t.generation} >= 0`),
+  index("waits_actor").on(t.actorId, t.state),
+  index("waits_claim").on(t.claim),
+])
+
+/** Consecutive empty read-wait completions per teammate, with the clock of the last change. */
+export const idleStreaks = sqliteTable("idle_streaks", {
+  teammateId: text("teammate_id").primaryKey().references(() => teammates.id),
+  count: integer("count").notNull(),
+  bootId: text("boot_id").notNull(),
+  uptimeMs: integer("uptime_ms").notNull(),
+  wallMs: integer("wall_ms").notNull(),
+}, (t) => [
+  check("idle_streaks_key", present(t.teammateId)),
+  check("idle_streaks_count", sql`${t.count} >= 0`),
 ])
 
 /** One completed offline import; exact source evidence remains alongside normalized domain rows. */

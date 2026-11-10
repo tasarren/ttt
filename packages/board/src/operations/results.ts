@@ -3,7 +3,7 @@ import {
   BULK_LIMIT, OperationCode, OperationError, actorRef, array, audit, boolean, canonicalJson, choice, digest, fail,
   messageId, nullable, parseJson, parseObject, sequence, stamp, text, unique, uuid,
 } from "./boundary.ts"
-import type { BodyV1, BulkCursorV1, IdentityViewV1, MessageHeaderV1, MessageViewV1, PageKeyV1, ReceiptViewV1, RequestV1, RetainedResultV1 } from "./boundary.ts"
+import type { BodyV1, BulkCursorV1, IdentityViewV1, MessageHeaderV1, MessageViewV1, PageKeyV1, ReceiptViewV1, RequestV1, RetainedResultV1, WaitDeadlineV1 } from "./boundary.ts"
 import { bodyReferences } from "./views.ts"
 
 export function identityView(value: unknown): IdentityViewV1 {
@@ -70,14 +70,37 @@ function cursor(value: unknown, cancel: boolean): BulkCursorV1 | null {
   return { rootRequestId: uuid(o["rootRequestId"]), upper, after: { storeSeq: sequence(after["storeSeq"], 1, upper), position: sequence(after["position"]) } }
 }
 
+export function waitDeadline(value: unknown): WaitDeadlineV1 {
+  const o = parseObject(value, ["bootId", "uptimeMs", "wallMs"])
+  return { bootId: text(o["bootId"]), uptimeMs: sequence(o["uptimeMs"]), wallMs: sequence(o["wallMs"]) }
+}
+
 function decode(value: unknown): RetainedResultV1 {
   const o = parseObject(parseJson(value), ["resultVersion", "op", "kind", "data"])
   if (o["resultVersion"] !== 1) fail(OperationCode.UnsupportedVersion)
   const kind = choice(o["kind"], ["snapshot", "body-refs"])
-  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel"])
+  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "wait", "wait-claim", "wait-finish"])
   switch (op) {
+    case "wait": {
+      const d = parseObject(o["data"], ["actor", "waitId", "outcome", "policy", "durationMs", "deadline", "emptyStreak"])
+      const outcome = choice(d["outcome"], ["waiting", "idle-exit"])
+      const deadline = nullable(d["deadline"], waitDeadline)
+      if ((outcome === "waiting") !== (deadline !== null)) fail(OperationCode.InvalidRequest)
+      return { resultVersion: 1, op, kind, data: { actor: identityView(d["actor"]), waitId: uuid(d["waitId"]), outcome, policy: choice(d["policy"], ["default", "explicit"]),
+        durationMs: sequence(d["durationMs"], 1), deadline, emptyStreak: sequence(d["emptyStreak"]) } }
+    }
+    case "wait-claim": case "wait-finish": {
+      const d = parseObject(o["data"], ["actor", "waitId", "state", "generation", "arrivalRequestId", "reason"])
+      const state = choice(d["state"], ["active", "arrived", "timed-out", "interrupted"])
+      const arrivalRequestId = nullable(d["arrivalRequestId"], uuid)
+      const reason = nullable(d["reason"], text)
+      if ((state === "arrived") !== (arrivalRequestId !== null) || reason !== null && state !== "interrupted") fail(OperationCode.InvalidRequest)
+      return { resultVersion: 1, op, kind, data: { actor: identityView(d["actor"]), waitId: uuid(d["waitId"]), state, generation: sequence(d["generation"]), arrivalRequestId, reason } }
+    }
     case "send": case "reply": case "broadcast": {
-      const d = parseObject(o["data"], ["message", "receipts", "replaced"])
+      const raw = o["data"]
+      const hasWait = typeof raw === "object" && raw !== null && Object.hasOwn(raw, "wait")
+      const d = parseObject(raw, ["message", "receipts", "replaced", ...(hasWait ? ["wait"] : [])])
       const msg = message(d["message"])
       const list = unique(array(d["receipts"], receipt), (r) => r.recipientId)
       if (msg.kind !== (op === "send" ? "message" : op) || list.length !== msg.recipients.length || list.some((r, i) => r.messageId !== msg.messageId || r.recipientId !== msg.recipients[i]?.teammateId || r.state !== "unread")) fail(OperationCode.InvalidRequest)
@@ -85,7 +108,9 @@ function decode(value: unknown): RetainedResultV1 {
         const ref = parseObject(v, ["messageId", "recipientId"])
         return { messageId: messageId(ref["messageId"]), recipientId: uuid(ref["recipientId"]) }
       }), (r) => `${r.messageId}/${r.recipientId}`)
-      return { resultVersion: 1, op, kind, data: { message: msg, receipts: list, replaced } }
+      if (!hasWait) return { resultVersion: 1, op, kind, data: { message: msg, receipts: list, replaced } }
+      const w = parseObject(d["wait"], ["waitId", "durationMs", "deadline"])
+      return { resultVersion: 1, op, kind, data: { message: msg, receipts: list, replaced, wait: { waitId: uuid(w["waitId"]), durationMs: sequence(w["durationMs"], 1), deadline: waitDeadline(w["deadline"]) } } }
     }
     case "read": {
       const d = parseObject(o["data"], ["actor", "items", "empty", "remaining", "cancelled", "selection"])
@@ -174,6 +199,8 @@ export function decodeResult(value: unknown, request: RequestV1, committedAt: st
         if (msg.timestamp !== committedAt || msg.expiresAt !== expires || result.data.receipts.some((r) => r.enqueuedAt !== committedAt || r.seq === null || r.seq < 1
           || r.readAt !== null || r.readBy !== null || r.ackedAt !== null || r.ackedBy !== null || r.ackNote !== null || r.cancelledAt !== null || r.cancelledBy !== null
           || r.supersededAt !== null || r.supersededBy !== null || r.notifiedAt !== null)) fail(OperationCode.InvalidRequest)
+        const wait = result.data.wait
+        if (request.input.wait === undefined ? wait !== undefined : wait?.waitId !== request.input.wait.waitId || wait.durationMs !== request.input.wait.seconds * 1000) fail(OperationCode.InvalidRequest)
         if (request.op === "reply") { if (msg.inReplyTo !== request.input.inReplyTo) fail(OperationCode.InvalidRequest) }
         else if (msg.threadId !== msg.messageId || msg.subject !== request.input.subject || msg.creatorSessionId !== actor.sessionId || msg.inReplyTo !== null) fail(OperationCode.InvalidRequest)
         break
@@ -189,6 +216,15 @@ export function decodeResult(value: unknown, request: RequestV1, committedAt: st
       }
       case "ack":
         if (request.op !== "ack" || result.data.receipt.messageId !== request.input.messageId || result.data.receipt.recipientId !== actor.teammateId) fail(OperationCode.InvalidRequest)
+        break
+      case "wait": {
+        if (request.op !== "wait" || !sameActor(result.data.actor) || result.data.waitId !== request.input.waitId
+          || result.data.policy !== (request.input.timeoutSeconds === null ? "default" : "explicit")
+          || request.input.timeoutSeconds !== null && result.data.durationMs !== request.input.timeoutSeconds * 1000) fail(OperationCode.InvalidRequest)
+        break
+      }
+      case "wait-claim": case "wait-finish":
+        if (request.op !== result.op || !sameActor(result.data.actor) || result.data.waitId !== request.input.waitId) fail(OperationCode.InvalidRequest)
         break
       case "ack-all": case "cancel":
         if (!sameActor(result.data.actor)) fail(OperationCode.InvalidRequest)

@@ -3,11 +3,13 @@ import type { Worker } from "node:worker_threads"
 import { CHUNK_LIMIT, OperationCode, REQUEST_LIMIT, RESULT_LIMIT } from "@ttt/board"
 import {
   CHUNK_FRAME_LIMIT, CONNECTION_INPUT_LIMIT, CONNECTION_LIMIT, CONNECTION_JOB_LIMIT, CONTROL_LIMIT, GLOBAL_INPUT_LIMIT, GLOBAL_JOB_LIMIT, GLOBAL_OUTPUT_LIMIT,
-  PROGRESS_TIMEOUT_MS, SOCKET_OUTPUT_LIMIT, ControlCode, ControlError, TransportCode, encodeControlResponse, isUuid, parseControlRequest,
+  PROGRESS_TIMEOUT_MS, SOCKET_OUTPUT_LIMIT, WATCH_LIMIT_MS, ControlCode, ControlError, TransportCode, encodeControlResponse, isUuid, parseControlRequest,
 } from "../protocol.ts"
 import type { ControlRequest, ControlResponse, JobDone, StreamPlan, WorkerJob } from "../protocol.ts"
 
 type Connection = {
+  /** Daemon-assigned socket ID; wire input can never supply it. */
+  id: string; watch: Watch | null
   socket: Socket; tail: Buffer | null; partial: Buffer[]; partialBytes: number; partialTimer: NodeJS.Timeout | undefined
   input: number; output: number; writes: number; stallTimer: NodeJS.Timeout | undefined
   jobs: number; calls: Set<string>; closed: boolean
@@ -16,6 +18,10 @@ type Connection = {
 }
 /** One admitted call. Its job slot and callId stay held until its final frame is queued or dropped. */
 type Call = { conn: Connection; callId: string; bytes: number; inputHeld: boolean }
+/** One parked `watch`: a job slot and a small output reservation, no worker and no store access. */
+type Watch = { callId: string; timer: NodeJS.Timeout }
+export const WakeReason = { Commit: "commit", Timeout: "timeout", Drain: "drain" } as const
+export type WakeReason = (typeof WakeReason)[keyof typeof WakeReason]
 type Work =
   | { type: "execute" | "query" | "lookup"; value: unknown }
   | { type: "chunk"; plan: StreamPlan; body: number; offset: number }
@@ -31,6 +37,8 @@ const READ_LIMIT = 64 * 1024
  * stop at the totals minus that headroom, so control and rejection replies always fit without overshoot.
  */
 const REPLY_HEADROOM = CONNECTION_LIMIT * CONTROL_LIMIT
+/** Output held by a parked watch for its one wake frame. */
+const WAKE_LIMIT = 256
 
 function own(value: unknown, key: string): unknown {
   return typeof value === "object" && value !== null && !Array.isArray(value) && Object.hasOwn(value, key) ? (value as Record<string, unknown>)[key] : undefined
@@ -58,6 +66,7 @@ export class Dispatcher {
   private readonly running = new Map<number, { job: Job; worker: Worker; lane: Lane }>()
   private readonly connections = new Set<Connection>()
   private nextJobId = 1
+  private nextSocket = 1
   private input = 0
   private jobs = 0
   private output = 0
@@ -75,7 +84,7 @@ export class Dispatcher {
   }
 
   accept(socket: Socket): void {
-    const conn: Connection = { socket, tail: null, partial: [], partialBytes: 0, partialTimer: undefined, input: 0, output: 0, writes: 0,
+    const conn: Connection = { id: `${this.options.instanceId}:${this.nextSocket++}`, watch: null, socket, tail: null, partial: [], partialBytes: 0, partialTimer: undefined, input: 0, output: 0, writes: 0,
       stallTimer: undefined, jobs: 0, calls: new Set(), closed: false, reply: false }
     this.connections.add(conn)
     socket.on("data", (chunk: Buffer) => {
@@ -99,6 +108,9 @@ export class Dispatcher {
     this.running.delete(message.jobId)
     entry.lane.idle.push(worker)
     const { job } = entry
+    // Any finished mutation is a hint: parked watches wake, and the client's next read decides.
+    // A connection's own mutations never wake it, so an empty linked read cannot spin.
+    if (entry.lane === this.writer) for (const conn of this.connections) if (conn !== job.call.conn) this.wake(conn, WakeReason.Commit)
     this.releaseInput(job.call)
     this.write(job.call.conn, message.frame, job.reserved)
     if (job.work.type === "chunk") {
@@ -119,6 +131,7 @@ export class Dispatcher {
     this.closing = true
     for (const queue of this.readers.queues.values()) for (const job of queue) this.drop(job)
     this.readers.queues.clear()
+    for (const conn of this.connections) this.wake(conn, WakeReason.Drain)
     const done = new Promise<void>((resolve) => { this.drained = resolve })
     this.settle()
     return done
@@ -176,6 +189,7 @@ export class Dispatcher {
     const callId = own(value, "callId")
     // A duplicate callId, control or application, cannot be answered without hijacking the outstanding call.
     if (isUuid(callId) && conn.calls.has(callId)) { this.refuse(conn, OperationCode.InvalidRequest, size); return }
+    if (own(value, "op") === "watch" && own(value, "inputVersion") === undefined) { this.park(conn, callId, value, size); return }
     const type = own(value, "inputVersion") !== undefined ? "execute" : own(value, "queryVersion") !== undefined ? "query" : own(value, "op") === "result" ? "lookup" : null
     if (type === null) { this.control(conn, bytes, size); return }
     if (!isUuid(callId)) { this.refuse(conn, OperationCode.InvalidRequest, size); return }
@@ -193,6 +207,36 @@ export class Dispatcher {
     conn.calls.add(callId)
     this.enqueue(type === "execute" ? this.writer : this.readers, { call: { conn, callId, bytes: size, inputHeld: true }, reserved: 0, work })
     this.pump()
+  }
+
+  /**
+   * Park until the next finished mutation, the timeout, drain or disconnect. Registering before the client's
+   * scan means a commit after that scan always wakes it. The wake is a hint, never a reservation of mail.
+   */
+  private park(conn: Connection, callId: unknown, value: unknown, size: number): void {
+    if (!isUuid(callId)) { this.refuse(conn, OperationCode.InvalidRequest, size); return }
+    const timeout = own(value, "timeoutMs")
+    let code: string | null = own(value, "v") !== 1 ? OperationCode.UnsupportedVersion : this.closing ? TransportCode.Draining : this.options.unavailable()
+    if (code === null && Object.keys(value as object).length !== 4) code = OperationCode.UnknownField
+    if (code === null && (!Number.isSafeInteger(timeout) || (timeout as number) < 1 || (timeout as number) > WATCH_LIMIT_MS || conn.watch !== null)) code = OperationCode.InvalidRequest
+    if (code === null && (conn.jobs >= CONNECTION_JOB_LIMIT || this.jobs >= GLOBAL_JOB_LIMIT || !this.reserve(conn, WAKE_LIMIT))) code = OperationCode.Busy
+    if (code !== null) { this.reject(conn, callId, value, code, size); return }
+    this.release(conn, size)
+    conn.reply = false
+    conn.jobs++
+    this.jobs++
+    conn.calls.add(callId)
+    conn.watch = { callId, timer: setTimeout(() => { this.wake(conn, WakeReason.Timeout); this.settle() }, timeout as number) }
+  }
+
+  private wake(conn: Connection, reason: WakeReason): void {
+    const watch = conn.watch
+    if (watch === null) return
+    conn.watch = null
+    clearTimeout(watch.timer)
+    this.finish({ conn, callId: watch.callId, bytes: 0, inputHeld: false })
+    if (conn.closed) { this.unreserve(conn, WAKE_LIMIT); return }
+    this.write(conn, JSON.stringify({ v: 1, callId: watch.callId, requestId: null, incarnation: null, outcome: "observed", kind: "wake", reason }), WAKE_LIMIT)
   }
 
   /** Existing versioned control stays answerable on the same persistent socket. */
@@ -284,7 +328,10 @@ export class Dispatcher {
       const { plan, body, offset } = job.work
       message = { kind: "job", jobId, type: "chunk", header: plan.header, body: plan.bodies[body]!, offset }
     } else if (job.work.type === "end") throw new Error("stream end has no worker job")
-    else message = { kind: "job", jobId, type: job.work.type, callId: job.call.callId, value: job.work.value }
+    else if (job.work.type === "execute") {
+      const live = [...this.connections].filter((conn) => !conn.closed).map((conn) => conn.id)
+      message = { kind: "job", jobId, type: "execute", callId: job.call.callId, value: job.work.value, stamp: { socket: job.call.conn.id, live } }
+    } else message = { kind: "job", jobId, type: job.work.type, callId: job.call.callId, value: job.work.value }
     worker.postMessage(message)
   }
 
@@ -387,6 +434,8 @@ export class Dispatcher {
     conn.partialBytes = 0
     conn.partial = []
     conn.tail = null
+    // A parked watch ends with its socket. Claims need no release job: a closed socket is never live again.
+    this.wake(conn, WakeReason.Drain)
     // Queries, chunks and stream ends have no effects and are dropped. Queued mutations stay admitted and run.
     for (const job of this.readers.queues.get(conn) ?? []) this.drop(job)
     this.readers.queues.delete(conn)

@@ -7,11 +7,13 @@ import { Writable } from "node:stream"
 import { test } from "vitest"
 
 import { canonicalJson } from "@ttt/board"
-import { executeDurably } from "../src/client/invoke.ts"
+import { setTimeout as sleep } from "node:timers/promises"
+import { continueWait, executeDurably, waitDurably } from "../src/client/invoke.ts"
 import { RecoveryOutput } from "../src/client/output.ts"
 import { RecoveryStore } from "../src/client/recovery.ts"
 import { DaemonConnection } from "../src/client/connection.ts"
-import { dispose, seededHome, send, status, ttt } from "./fixtures/daemon.ts"
+import { BOB, connect, dispose, seededHome, send, status, ttt } from "./fixtures/daemon.ts"
+import type { Frame } from "./fixtures/daemon.ts"
 
 type Show = { local: { kind: string; reason?: string }; server: { kind: string; current?: string } }
 
@@ -68,5 +70,59 @@ test("saved envelopes survive lost output, list/show never dispatch, and retry r
     const left = (await recovery.list()).items.map((item) => `${item.condition}:${item.requestId ?? ""}`).sort()
     assert.deepEqual(left, ["invalid:", `pending:${old.request.requestId}`, "staging:"], "retry removes only its envelope; invalid and staging records stay")
     assert.equal(await readFile(invalidPath, "utf8"), `${invalid.text} `, "invalid records stay diagnosable")
+  } finally { await dispose(home) }
+})
+
+test("ACC-24 waits: one live claimant, watch wake, disconnect release, restart keeps the deadline", async() => {
+  const { home, incarnation } = await seededHome()
+  try {
+    const store = { incarnation, configRevision: status(await ttt(home, "daemon", "start")).configRevision }
+    const recovery = await RecoveryStore.open(home)
+    const lines: Frame[] = []
+    const sink = new RecoveryOutput(new Writable({ write(chunk: Buffer, _encoding, done) { lines.push(...chunk.toString().trim().split("\n").map((l) => JSON.parse(l) as Frame)); done() } }))
+    const opening = (timeoutSeconds: number | null) => ({ ...send(store, ""), op: "wait", input: { actor: BOB, waitId: randomUUID(), timeoutSeconds, policy: { seconds: 120, maxSeconds: 300, maxIdle: 5 } } })
+    const raw = (socket: ReturnType<typeof connect>, op: string, input: object) => { socket.send({ ...send(store, ""), op, input, callId: randomUUID() }); return socket.next() }
+
+    const owner = connect(home)
+    const held = opening(null)
+    assert.equal((await raw(owner, "wait", held.input) as { outcome: string }).outcome, "committed")
+    owner.send({ v: 1, callId: randomUUID(), op: "watch", timeoutMs: 60_000 })
+    const rivals = Array.from({ length: 5 }, () => connect(home))
+    const refused = await Promise.all(rivals.map(async(r) => raw(r, "wait-claim", { actor: BOB, waitId: held.input.waitId })))
+    assert.deepEqual(refused.map((f) => f["code"]), Array(5).fill("CLAIM_CONFLICT"), "six sockets, one claimant")
+    owner.end()
+    await sleep(100)
+    const taken = await raw(rivals[0]!, "wait-claim", { actor: BOB, waitId: held.input.waitId }) as { result: { data: { generation: number } } }
+    assert.equal(taken.result.data.generation, 1, "disconnect during a parked watch releases the claim")
+    for (const r of rivals) r.end()
+    const twice = await DaemonConnection.open(home)
+    const parked = twice.call({ type: "watch", timeoutMs: 200 })
+    assert.equal((await twice.call({ type: "watch", timeoutMs: 200 }) as { code?: string }).code, "INVALID_REQUEST", "a second parked watch is a settled error, not a broken connection")
+    assert.equal((await parked).kind, "wake")
+    twice.close()
+    assert.equal(status(await ttt(home, "daemon", "status")).state, "ready", "the dropped watch left no stuck job")
+
+    const live = await DaemonConnection.open(home)
+    const waiting = waitDurably({ store: recovery, connection: live, output: sink, request: opening(null), read: { max: 10, latest: false } })
+    await sleep(300)
+    await executeDurably({ store: recovery, connection: await DaemonConnection.open(home), output: sink, request: send(store, "wake") })
+    await waiting
+    live.close()
+    const items = lines.flatMap((l) => (l as { result?: { data?: { items?: { message: { body: { text: string } } }[] } } }).result?.data?.items ?? [])
+    assert.deepEqual(items.map((i) => i.message.body.text), ["wake"], "a commit wakes the parked watch and the linked read consumes it")
+    assert.deepEqual((await recovery.list()).items.filter((i) => i.condition === "pending"), [], "terminal output removes the chain")
+
+    const timed = await recovery.publish(opening(1))
+    const first = await DaemonConnection.open(home)
+    await assert.rejects(continueWait({ store: recovery, connection: first, output: new RecoveryOutput(new Writable({ write(_c, _e, done) { done(new Error("closed")) } })), saved: timed, read: { max: 10, latest: false } }))
+    first.close()
+    status(await ttt(home, "daemon", "restart"))
+    lines.length = 0
+    const started = Date.now()
+    await continueWait({ store: recovery, connection: await DaemonConnection.open(home), output: sink, saved: timed, read: { max: 10, latest: false } })
+    assert.ok(Date.now() - started < 3000, "the restarted wait keeps its original deadline")
+    assert.equal(lines[0]?.["outcome"], "replay", "the opening replays; nothing renews")
+    assert.equal((lines.at(-1) as { result: { data: { state: string } } }).result.data.state, "timed-out")
+    sink.close()
   } finally { await dispose(home) }
 })

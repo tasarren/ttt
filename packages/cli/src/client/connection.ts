@@ -14,7 +14,10 @@ export type ApiCall =
   | { type: "execute"; request: ClaimedRequest }
   | { type: "query"; query: QueryV1 }
   | { type: "lookup"; incarnation: string; requestId: string; request: ClaimedRequest | null }
+  /** Park until another connection's commit, the timeout or drain. Has no effect on the store. */
+  | { type: "watch"; timeoutMs: number }
 export type ApiOutcome =
+  | { kind: "wake"; reason: "commit" | "timeout" | "drain" }
   | { kind: "result"; outcome: "committed" | "replay" | "observed"; requestId: string | null; incarnation: string; result: unknown; nextRequestId: string | null }
   | { kind: "missing"; requestId: string; incarnation: string }
   | { kind: "error"; code: string; requestId: string | null; incarnation: string | null; detail?: TmuxServerEvidenceV1 }
@@ -29,6 +32,7 @@ const HEADER = ["v", "callId", "requestId", "incarnation"] as const
 const SHAPES: Record<string, readonly string[]> = {
   "result": [...HEADER, "outcome", "kind", "result", "nextRequestId"],
   "missing": [...HEADER, "outcome", "kind"],
+  "wake": [...HEADER, "outcome", "kind", "reason"],
   "error": [...HEADER, "outcome", "kind", "code"],
   "result-start": [...HEADER, "outcome", "kind", "streamId", "result", "metadataSha256"],
   "result-chunk": [...HEADER, "kind", "streamId", "messageId", "offset", "data"],
@@ -56,7 +60,7 @@ function resolvedRefs(value: unknown): ResolvedRefsV1 {
   return { actor: ref(o["actor"]), targets: o["targets"].map((target: unknown) => ref(target)) }
 }
 function claimed(call: ApiCall): RegistrationV1 | null {
-  const request = call.type === "query" ? null : call.request
+  const request = call.type === "query" || call.type === "watch" ? null : call.request
   return request !== null && "registration" in request ? request.registration ?? null : null
 }
 /** Replace a claimed request's placeholder identities with the concrete refs the daemon committed. */
@@ -67,8 +71,9 @@ function concrete(request: ClaimedRequest, resolved: ResolvedRefsV1): RequestV1 
     : { ...request.input, actor: resolved.actor }
   return { ...rest, input } as RequestV1
 }
-function bound(call: ApiCall): { requestId: string | null; incarnation: string } {
+function bound(call: ApiCall): { requestId: string | null; incarnation: string | null } {
   switch (call.type) {
+    case "watch": return { requestId: null, incarnation: null }
     case "execute": return { requestId: call.request.requestId, incarnation: call.request.incarnation }
     case "query": return { requestId: null, incarnation: call.query.incarnation }
     case "lookup": return { requestId: call.requestId, incarnation: call.incarnation }
@@ -87,6 +92,7 @@ function decodeFor(call: ApiCall, result: unknown, nextRequestId: unknown, resol
   const withResolved = (request: ClaimedRequest): RequestV1 => registration === null || resolved === null ? request : concrete(request, resolved)
   const decode = (): string => {
     switch (call.type) {
+      case "watch": return invalid("result for watch")
       case "query": return decodeObserved(result, call.query).op
       case "execute": return decodeResult(result, withResolved(call.request), committedAt(result)).op
       case "lookup": return (call.request === null ? decodeRetained(result) : decodeResult(result, withResolved(call.request), committedAt(result))).op
@@ -161,6 +167,7 @@ export class DaemonConnection {
       case "execute": frame = canonicalJson({ ...call.request, callId }); break
       case "query": frame = canonicalJson({ ...call.query, callId }); break
       case "lookup": frame = canonicalJson({ v: 1, callId, incarnation: call.incarnation, op: "result", input: { requestId: call.requestId } }); break
+      case "watch": frame = canonicalJson({ v: 1, callId, op: "watch", timeoutMs: call.timeoutMs }); break
     }
     const bytes = Buffer.byteLength(frame) + 1
     if (bytes > REQUEST_LIMIT) return Promise.reject(new CliError("request frame exceeds the daemon limit", 2))
@@ -180,9 +187,10 @@ export class DaemonConnection {
   /** No answer or stream progress within 5 s: the outcome is unknown. Report the key; never resend. */
   private deadline(call: ApiCall): NodeJS.Timeout {
     const { requestId } = bound(call)
+    const limit = PROGRESS_TIMEOUT_MS + (call.type === "watch" ? call.timeoutMs : 0)
     return setTimeout(() => {
-      this.fail(new CliError(`daemon did not answer within ${PROGRESS_TIMEOUT_MS} ms; outcome unknown${requestId === null ? "" : ` for request ${requestId}`}`, 3))
-    }, PROGRESS_TIMEOUT_MS)
+      this.fail(new CliError(`daemon did not answer within ${limit} ms; outcome unknown${requestId === null ? "" : ` for request ${requestId}`}`, 3))
+    }, limit)
   }
 
   private async receive(chunk: Buffer): Promise<void> {
@@ -232,6 +240,13 @@ export class DaemonConnection {
     if (frame["requestId"] !== expect.requestId || frame["incarnation"] !== expect.incarnation) invalid("correlation")
     const resolved = frame["resolved"] === undefined ? null : resolvedRefs(frame["resolved"])
     const outcome = frame["outcome"]
+    if (kind === "wake" || pending.call.type === "watch") {
+      const reason = frame["reason"]
+      if (kind !== "wake" || pending.call.type !== "watch" || outcome !== "observed" || (reason !== "commit" && reason !== "timeout" && reason !== "drain")) invalid("wake")
+      this.settle(pending, { kind: "wake", reason })
+      return
+    }
+    const incarnation = expect.incarnation ?? invalid("correlation")
     const allowed = pending.call.type === "execute" ? outcome === "committed" || outcome === "replay" : outcome === "observed"
     switch (kind) {
       case "missing":
@@ -242,7 +257,7 @@ export class DaemonConnection {
         if (!allowed || pending.stream !== null) invalid("result")
         decodeFor(pending.call, frame["result"], frame["nextRequestId"], resolved)
         if (bodyReferences(frame["result"]).length !== 0) invalid("inline result has body references")
-        this.settle(pending, { kind: "result", outcome: outcome as "committed", requestId: expect.requestId, incarnation: expect.incarnation, result: frame["result"], nextRequestId: frame["nextRequestId"] as string | null })
+        this.settle(pending, { kind: "result", outcome: outcome as "committed", requestId: expect.requestId, incarnation, result: frame["result"], nextRequestId: frame["nextRequestId"] as string | null })
         return
       }
       case "result-start": {
@@ -252,7 +267,7 @@ export class DaemonConnection {
         const refs = bodyReferences(frame["result"])
         if (frame["metadataSha256"] !== metadataSha256 || refs.length === 0) invalid("result-start metadata")
         pending.stream = { streamId: frame["streamId"], metadataSha256, refs, body: 0, offset: 0, hash: createHash("sha256"), decoder: new TextDecoder("utf-8", { fatal: true }),
-          start: { kind: "result", outcome: outcome as "committed", requestId: expect.requestId, incarnation: expect.incarnation, result: frame["result"], nextRequestId: null } }
+          start: { kind: "result", outcome: outcome as "committed", requestId: expect.requestId, incarnation, result: frame["result"], nextRequestId: null } }
         skipEmpty(pending.stream)
         this.progress(pending)
         return

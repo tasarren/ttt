@@ -1,3 +1,14 @@
+CREATE TABLE `idle_streaks` (
+	`teammate_id` text PRIMARY KEY,
+	`count` integer NOT NULL,
+	`boot_id` text NOT NULL,
+	`uptime_ms` integer NOT NULL,
+	`wall_ms` integer NOT NULL,
+	CONSTRAINT `fk_idle_streaks_teammate_id_teammates_id_fk` FOREIGN KEY (`teammate_id`) REFERENCES `teammates`(`id`),
+	CONSTRAINT "idle_streaks_key" CHECK("teammate_id" is not null),
+	CONSTRAINT "idle_streaks_count" CHECK("count" >= 0)
+);
+--> statement-breakpoint
 CREATE TABLE `import_ledger` (
 	`id` integer PRIMARY KEY,
 	`imported_at` text NOT NULL,
@@ -82,7 +93,7 @@ CREATE TABLE `operation_results` (
 	CONSTRAINT `fk_operation_results_actor_id_teammates_id_fk` FOREIGN KEY (`actor_id`) REFERENCES `teammates`(`id`),
 	CONSTRAINT `fk_operation_results_previous_request_id_operation_results_request_id_fk` FOREIGN KEY (`previous_request_id`) REFERENCES `operation_results`(`request_id`),
 	CONSTRAINT "operation_results_key" CHECK("request_id" is not null),
-	CONSTRAINT "operation_results_op" CHECK("op" in ('send', 'reply', 'broadcast', 'read', 'ack', 'ack-all', 'cancel')),
+	CONSTRAINT "operation_results_op" CHECK("op" in ('send', 'reply', 'broadcast', 'read', 'ack', 'ack-all', 'cancel', 'wait', 'wait-finish', 'wait-claim')),
 	CONSTRAINT "operation_results_committed_at" CHECK("committed_at" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z')
 );
 --> statement-breakpoint
@@ -210,6 +221,38 @@ CREATE TABLE `tmux_session_bindings` (
 	CONSTRAINT "tmux_session_bindings_created_at" CHECK("created_at" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z')
 );
 --> statement-breakpoint
+CREATE TABLE `waits` (
+	`id` text PRIMARY KEY,
+	`actor_id` text NOT NULL,
+	`kind` text NOT NULL,
+	`thread_id` text,
+	`opened_by` text NOT NULL UNIQUE,
+	`audience` text NOT NULL,
+	`policy` text NOT NULL,
+	`duration_ms` integer NOT NULL,
+	`boot_id` text NOT NULL,
+	`uptime_deadline_ms` integer NOT NULL,
+	`wall_deadline_ms` integer NOT NULL,
+	`claim` text,
+	`generation` integer NOT NULL,
+	`state` text NOT NULL,
+	`reason` text,
+	`arrival_request_id` text,
+	CONSTRAINT `fk_waits_actor_id_teammates_id_fk` FOREIGN KEY (`actor_id`) REFERENCES `teammates`(`id`),
+	CONSTRAINT `fk_waits_thread_id_threads_id_fk` FOREIGN KEY (`thread_id`) REFERENCES `threads`(`id`),
+	CONSTRAINT `fk_waits_opened_by_operation_results_request_id_fk` FOREIGN KEY (`opened_by`) REFERENCES `operation_results`(`request_id`),
+	CONSTRAINT `fk_waits_arrival_request_id_operation_results_request_id_fk` FOREIGN KEY (`arrival_request_id`) REFERENCES `operation_results`(`request_id`),
+	CONSTRAINT "waits_key" CHECK("id" is not null),
+	CONSTRAINT "waits_kind" CHECK("kind" in ('any', 'thread')),
+	CONSTRAINT "waits_thread" CHECK(("kind" = 'thread') = ("thread_id" is not null)),
+	CONSTRAINT "waits_state" CHECK("state" in ('active', 'arrived', 'timed-out', 'interrupted')),
+	CONSTRAINT "waits_policy" CHECK("policy" in ('default', 'explicit', 'send')),
+	CONSTRAINT "waits_terminal_claim" CHECK("state" = 'active' or "claim" is null),
+	CONSTRAINT "waits_reason" CHECK("reason" is null or "state" = 'interrupted'),
+	CONSTRAINT "waits_arrival" CHECK(("state" = 'arrived') = ("arrival_request_id" is not null)),
+	CONSTRAINT "waits_numbers" CHECK("duration_ms" > 0 and "generation" >= 0)
+);
+--> statement-breakpoint
 CREATE INDEX `messages_thread_order` ON `messages` (`thread_id`,`created_at`,`id`);--> statement-breakpoint
 CREATE INDEX `messages_replacement` ON `messages` (`sender_id`,`replace_key`,`store_seq`) WHERE "messages"."replace_key" is not null;--> statement-breakpoint
 CREATE INDEX `messages_expiry` ON `messages` (`expires_at`) WHERE "messages"."expires_at" is not null;--> statement-breakpoint
@@ -218,4 +261,6 @@ CREATE INDEX `receipts_mailbox` ON `receipts` (`recipient_id`,`state`);--> state
 CREATE UNIQUE INDEX `runtime_bindings_active_teammate` ON `runtime_bindings` (`teammate_id`) WHERE "runtime_bindings"."active" = 1;--> statement-breakpoint
 CREATE UNIQUE INDEX `runtime_bindings_active_descriptor` ON `runtime_bindings` (`kind`,`descriptor`) WHERE "runtime_bindings"."active" = 1;--> statement-breakpoint
 CREATE UNIQUE INDEX `tmux_session_bindings_active_session` ON `tmux_session_bindings` (`session_id`) WHERE "tmux_session_bindings"."active" = 1;--> statement-breakpoint
-CREATE UNIQUE INDEX `tmux_session_bindings_active_descriptor` ON `tmux_session_bindings` (`descriptor`) WHERE "tmux_session_bindings"."active" = 1;
+CREATE UNIQUE INDEX `tmux_session_bindings_active_descriptor` ON `tmux_session_bindings` (`descriptor`) WHERE "tmux_session_bindings"."active" = 1;--> statement-breakpoint
+CREATE INDEX `waits_actor` ON `waits` (`actor_id`,`state`);--> statement-breakpoint
+CREATE INDEX `waits_claim` ON `waits` (`claim`);

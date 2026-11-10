@@ -97,6 +97,7 @@ async function show(options: { store: RecoveryStore; output: RecoveryOutput; req
       })
       switch (found.kind) {
         case "missing": return { kind: "absent" }
+        case "wake": return { kind: "incompatible", reason: "wake frame for a lookup" }
         case "error":
           switch (found.code) {
             case "STORE_INCARNATION_MISMATCH": return { kind: "incarnation-mismatch", current: "unknown" }

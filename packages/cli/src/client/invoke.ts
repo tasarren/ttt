@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto"
-import { canonicalJson, parseRequest } from "@ttt/board"
-import type { RequestV1 } from "@ttt/board"
+import { setTimeout as sleep } from "node:timers/promises"
+import { OperationCode, canonicalJson, parseRequest } from "@ttt/board"
+import type { RequestV1, WaitDeadlineV1, WaitViewV1 } from "@ttt/board"
 import { CliError } from "../cli-error.ts"
-import type { ApiOutcome, DaemonConnection } from "./connection.ts"
+import { TransportCode, WATCH_LIMIT_MS } from "../protocol.ts"
+import { DaemonConnection } from "./connection.ts"
+import type { ApiCall, ApiOutcome } from "./connection.ts"
 import type { RecoveryOutput } from "./output.ts"
 import { recordRef } from "./recovery.ts"
 import type { RecordRef, RecoveryStore, SavedRequest } from "./recovery.ts"
@@ -150,4 +153,122 @@ async function cleanup(store: RecoveryStore, rootId: string, resolved: RecordRef
     throw new CliError(`operation committed; local recovery cleanup unresolved for request ${rootId} in incarnation ${incarnation}`
       + ` (inspect with: ttt recover show ${rootId} --incarnation ${incarnation}): ${String(error)}`, 3)
   }
+}
+
+type Opening = Extract<RequestV1, { op: "wait" | "send" | "reply" | "broadcast" }>
+type Result = ApiOutcome & { kind: "result" }
+export type WaitRead = { max: number; latest: boolean }
+/** One allowance after the deadline for the daemon's terminal answer, then the outcome stays unresolved. */
+const TERMINAL_ALLOWANCE_MS = 250
+/** The connection was lost or timed out: every pending outcome is unknown, so reconcile by key after reconnect. */
+class Lost extends Error {}
+
+/** Publish the opening request (read-wait or send-with-wait), then run its continuation. */
+export async function waitDurably(options: Options & { request: unknown; read: WaitRead }): Promise<void> {
+  await continueWait({ ...options, saved: await options.store.publish(options.request) })
+}
+
+/**
+ * Resume a wait under its original key and deadline. The opening replays its retained result, so neither the
+ * send nor the deadline renews. Each linked read is published before dispatch; a committed nonempty read ends
+ * the wait. Disconnect reconnects with backoff, never starts a daemon, and gives up unresolved after the deadline.
+ * Records are removed only after terminal output: linked reads first, the opening last.
+ */
+export async function continueWait(options: Options & { saved: SavedRequest; read: WaitRead }): Promise<void> {
+  const { store } = options
+  const opening = await execute(options, options.saved)
+  const wait = opening.op === "wait" || opening.op === "send" || opening.op === "reply" || opening.op === "broadcast" ? opening : null
+  const waitId = wait === null ? undefined : wait.op === "wait" ? wait.input.waitId : wait.input.wait?.waitId
+  if (wait === null || waitId === undefined) throw new CliError(`request ${opening.requestId} opens no wait`, 2)
+  let connection = options.connection
+  const api = async(apiCall: ApiCall): Promise<ApiOutcome> => {
+    try { return await connection.call(apiCall, (messageId, bytes) => options.output.body(messageId, bytes)) } catch(error) { throw new Lost(String(error)) }
+  }
+  const step = (op: string, input: object): RequestV1 => parseRequest(canonicalJson({ v: 1, inputVersion: 1, resultVersion: 1, requestId: randomUUID(),
+    incarnation: wait.incarnation, configRevision: wait.configRevision, caller: wait.caller, op, input: { actor: wait.input.actor, waitId, ...input } }))
+  const resolved = [recordRef(options.saved)]
+  const finish = async(outcome: ApiOutcome, request: RequestV1): Promise<void> => {
+    await deliver(options, request, outcome)
+    await cleanup(store, wait.requestId, resolved)
+  }
+
+  const open = await deliver(options, wait, await call(options, options.saved, wait))
+  const deadline = (open.result as { data: { deadline?: WaitDeadlineV1 | null; wait?: { deadline: WaitDeadlineV1 } } }).data
+  const until = deadline.deadline === null ? null : deadline.deadline ?? deadline.wait!.deadline
+  if (until === null) { await cleanup(store, wait.requestId, resolved); return } // idle exit: no wait row
+
+  /** One linked read. Empty: its record goes (it changed nothing). Nonempty: output, then the whole chain goes. */
+  const read = async(child: SavedRequest): Promise<"empty" | "closed" | "done"> => {
+    const request = await execute(options, child)
+    const outcome = await api({ type: "execute", request })
+    if (outcome.kind === "error" && outcome.code === OperationCode.WaitClosed) { await store.remove(recordRef(child)); return "closed" }
+    const result = await deliver(options, request, outcome)
+    if ((result.result as { data: { empty: boolean } }).data.empty) { await store.remove(recordRef(child)); return "empty" }
+    resolved.push(recordRef(child))
+    await cleanup(store, wait.requestId, resolved)
+    return "done"
+  }
+  const terminal = async(view: WaitViewV1, request: RequestV1, outcome: Result): Promise<void> => {
+    if (view.state !== "arrived" || view.arrivalRequestId === null) { await finish(outcome, request); return }
+    // The arrival read committed but its local record is gone: show its retained result, never read again.
+    await finish(await api({ type: "lookup", incarnation: wait.incarnation, requestId: view.arrivalRequestId, request: null }), request)
+  }
+
+  let backoff = 100
+  for (;;) {
+    try {
+      const claimed = step("wait-claim", {})
+      const claim = await api({ type: "execute", request: claimed })
+      if (claim.kind === "error" && claim.code === OperationCode.ClaimConflict) throw new CliError(`wait ${waitId} is already active on another connection; records retained`, 1)
+      const view = (await deliver(options, claimed, claim)).result as { data: WaitViewV1 }
+      if (view.data.state !== "active") { await terminal(view.data, claimed, claim as Result); return }
+      backoff = 100
+      for (const child of await linked(store, wait, waitId)) if (await read(child) === "done") return
+      // ponytail: the client schedules by wall time only; the daemon's boot-time clock decides expiry.
+      for (let left = until.wallMs - Date.now(); left > 0; left = until.wallMs - Date.now()) {
+        // Register before the scan, so a commit after it always wakes this wait.
+        const woken = api({ type: "watch", timeoutMs: Math.min(left, WATCH_LIMIT_MS) })
+        woken.catch(() => undefined)
+        const state = await read(await store.publish(step("read", { max: options.read.max, latest: options.read.latest, only: null, audit: wait.op === "wait" ? null : wait.input.audit })))
+        if (state === "done") return
+        if (state === "closed") break
+        const wake = await woken
+        if (wake.kind === "error") {
+          if (wake.code === TransportCode.Draining || wake.code === OperationCode.Busy) throw new Lost(wake.code)
+          throw new CliError(`wait ${waitId}: watch refused (${wake.code}); records retained`, 4)
+        }
+      }
+      for (let attempt = 0; ; attempt++) {
+        const request = step("wait-finish", { outcome: "timed-out" })
+        const outcome = await api({ type: "execute", request })
+        if (outcome.kind === "error" && outcome.code === OperationCode.WaitActive && attempt === 0) { await sleep(TERMINAL_ALLOWANCE_MS); continue }
+        const done = await deliver(options, request, outcome)
+        await terminal((done.result as { data: WaitViewV1 }).data, request, done)
+        return
+      }
+    } catch(error) {
+      if (!(error instanceof Lost)) throw error
+      connection.close()
+      if (Date.now() > until.wallMs + TERMINAL_ALLOWANCE_MS) throw new CliError(`wait ${waitId}: outcome unresolved at its deadline; recovery record ${wait.requestId} retained (${error.message})`, 3)
+      await sleep(backoff)
+      backoff = Math.min(backoff * 2, 2000)
+      try { connection = await DaemonConnection.open(store.home) } catch { /* retried until the deadline */ }
+    }
+  }
+}
+
+/** Saved linked reads of one wait, in this incarnation. */
+async function linked(store: RecoveryStore, wait: Opening, waitId: string): Promise<SavedRequest[]> {
+  const found: SavedRequest[] = []
+  let after: string | undefined
+  do {
+    const page = await store.list(after === undefined ? {} : { after })
+    for (const item of page.items) {
+      if (item.condition !== "pending" || item.incarnation !== wait.incarnation || item.op !== "read" || item.requestId === null) continue
+      const saved = await store.load(item.requestId, item.incarnation)
+      if (saved.request.op === "read" && saved.request.input.waitId === waitId) found.push(saved)
+    }
+    after = page.next ?? undefined
+  } while (after !== undefined)
+  return found
 }

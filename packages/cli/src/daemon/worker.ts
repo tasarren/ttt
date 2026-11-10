@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from "node:crypto"
+import { readFileSync } from "node:fs"
 import { lstat, opendir, stat } from "node:fs/promises"
+import { uptime } from "node:os"
 import { dirname, join } from "node:path"
 import { parentPort, workerData } from "node:worker_threads"
 import { MailboxOperations, OperationCode, OperationError, SCHEMA_DIGEST, SCHEMA_VERSION, StoreError, bodyReferences, canonicalJson, isErrno, openReader, openWriter } from "@ttt/board"
-import type { BoardDatabase, BodyReferenceV1, ResolvedRefsV1 } from "@ttt/board"
+import type { BoardDatabase, BodyReferenceV1, ResolvedRefsV1, WaitContext } from "@ttt/board"
 import { ControlCode, UnavailableCode, WorkerRole, isUuid, parseWorkerInput } from "../protocol.ts"
 import type { JobDone, StreamHeader, StreamPlan, WorkerJob, WorkerMessage } from "../protocol.ts"
 
@@ -80,11 +82,17 @@ function chunk(ops: MailboxOperations, header: StreamHeader, body: BodyReference
 }
 
 /** Execute one admitted job against the held store. A domain refusal throws `OperationError` to the caller. */
+/** Read once per worker: wait deadlines compare uptime within this boot and wall time after a reboot. */
+const BOOT_ID = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim()
+function context(stamp: { socket: string; live: string[] }): WaitContext {
+  return { clock: { bootId: BOOT_ID, uptimeMs: Math.floor(uptime() * 1000), wallMs: Date.now() }, ...stamp }
+}
+
 function perform(ops: MailboxOperations, job: WorkerJob): Framed {
   switch (job.type) {
     case "chunk": return { frame: chunk(ops, job.header, { kind: "reference", ...job.body }, job.offset), stream: null }
     case "execute": {
-      const reply = ops.execute(job.value)
+      const reply = ops.execute(job.value, undefined, context(job.stamp))
       const request = job.value as { requestId: string; incarnation: string }
       return framed({ callId: job.callId, requestId: request.requestId, incarnation: request.incarnation }, reply.outcome, reply.result, reply.resultText, reply.nextRequestId, reply.resolved)
     }
