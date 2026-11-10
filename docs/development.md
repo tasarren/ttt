@@ -55,6 +55,12 @@ Ownership rules:
   limits, not measured capacity. Cleanup without backup does not inherit archive size limits.
   The library does not replace the existing `ttt migrate` command yet; public flag/prompt wiring and
   installed-upgrade integration follow their assigned tasks. Board never imports migrations.
+- Store backup/restore (TASK-28): Board's `snapshotStore`, `settleStore` and `replaceIncarnation` own the
+  SQLite steps. Migrations' `backup.ts` publishes `ttt.sqlite` then `manifest.json` (no replace) and
+  `verifyBackup` checks it; `restore.ts` owns the `recovery/restore.json` phase record
+  (`prepared`, `old-moved`, `installed`) and `resumeRestore`, which rolls back or completes from the
+  installed incarnation. CLI `commands/db.ts` holds `daemon/ownership.ts` for the whole operation. The
+  worker barrier refuses intake while any restore record exists.
 - Daemon lifecycle lives in CLI `daemon/`: `ownership.ts` retains the separate SQLite lifetime lock;
   `start.ts` performs client control/election; `guardian.ts` supervises candidate activation; `serve.ts`
   owns sockets and one writer/two reader workers. Application SQL stays in `worker.ts`. Control protocol

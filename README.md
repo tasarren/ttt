@@ -108,6 +108,26 @@ output or local cleanup. Retry exits 4 for an unavailable or incompatible daemon
 reports those server conditions in JSON and exits 0 when that output succeeds. List/show never remove
 records. Successful retry removes only reconciled envelopes after complete output.
 
+### Store backup and restore
+
+Stop the daemon first. These commands hold the ownership lock and refuse (exit 4) while a daemon runs:
+
+```sh
+ttt daemon stop
+ttt db backup PATH        # PATH must not exist; writes ttt.sqlite, then manifest.json last
+ttt db restore PATH       # verifies the manifest, installs the copy with a new incarnation
+ttt db restore --resume   # resolves an interrupted restore from its record
+```
+
+Backup copies a consistent snapshot, including committed WAL contents. A folder without `manifest.json` is
+incomplete and restore refuses it, as it refuses a size, digest, format or incarnation mismatch. Restore never
+touches `run/owner.db` or pending recovery envelopes. It keeps the replaced store beside the new one as
+`ttt.sqlite.before-restore-<id>` and reports that path; delete it yourself when it is no longer needed.
+Envelopes from the old incarnation cannot execute against the restored store.
+
+An interrupted restore leaves `recovery/restore.json`. The daemon then refuses intake with `RESTORE_REQUIRED`
+until `ttt db restore --resume` either completes the install or puts the original store back.
+
 See [CHANGELOG.md](https://github.com/tasarren/ttt/blob/main/CHANGELOG.md) for release history,
 unreleased changes, and upgrade notes.
 

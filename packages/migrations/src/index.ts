@@ -5,6 +5,10 @@ export { CURRENT_SCHEMA_VERSION, MIGRATION_STEPS, PRE_LEDGER_VERSION }
 export type { MigrationStep, SessionBoards } from "./manifest.ts"
 export { importBoards } from "./import.ts"
 export type { ImportReport } from "./import.ts"
+export { BACKUP_DATABASE, BACKUP_MANIFEST, backupStore, verifyBackup } from "./backup.ts"
+export type { BackupManifest } from "./backup.ts"
+export { RestorePhase, RestoreStep, restorePath, restoreStore, resumeRestore } from "./restore.ts"
+export type { RestoreRecord, RestoreResult } from "./restore.ts"
 
 export interface MigrateOptions {
   dryRun: boolean
