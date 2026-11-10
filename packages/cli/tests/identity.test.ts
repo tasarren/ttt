@@ -14,11 +14,12 @@ import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
 
 import { DEFAULT_TMUX_OPTIONS, Tmux, createRunner } from "@ttt/tmux"
-import { IdentityOperations, MailboxOperations, MessagePriority, openWriter } from "@ttt/board"
-import type { ActorRef, BoardDatabase, OperationError, RegistrationClaimV1, RegistrationV1, RequestV1 } from "@ttt/board"
+import { IdentityOperations, MailboxOperations, MessagePriority, OperationError, openWriter } from "@ttt/board"
+import type { ActorRef, BoardDatabase, RegistrationClaimV1, RegistrationV1, RequestV1 } from "@ttt/board"
 import { sql } from "drizzle-orm"
 import type { LivePane } from "@ttt/tmux"
 import { DaemonConnection } from "../src/client/connection.ts"
+import { executeWithAbsenceProof } from "../src/client/identity.ts"
 import { dispose, seededHome, status, ttt } from "./fixtures/daemon.ts"
 
 const exec = promisify(execFile)
@@ -235,15 +236,48 @@ test("a server restart with socket reuse is uncertainty, not vacancy", async() =
   const respawned = ops.execute(read({ incarnation: db.incarnation, registration: { actor: await claim(tmux, pane, "A", "A"), targets: [] } }))
   assert.equal(respawned.resolved?.actor.teammateId, actor.teammateId)
   assert.deepEqual(counts(db), before)
+  const old = (await tmux.identity.evidence(pane)).server
   await raw(socket, "kill-server")
   await sleep(100)
   await raw(socket, "-f", "/dev/null", "new-session", "-d", "-s", "A", "-n", "A", "-x", "80", "-y", "24", "sh")
   const restarted = await paneOf(socket, "A:A")
   const stale = { actor: await claim(tmux, restarted, "A", "A"), targets: [] }
-  assert.throws(() => ops.execute(read({ incarnation: db.incarnation, registration: stale })),
-    (error: unknown) => (error as OperationError).code === "IDENTITY_UNCERTAIN")
+  let refusal: unknown
+  try {
+    ops.execute(read({ incarnation: db.incarnation, registration: stale }))
+    assert.fail("a reused same-boot generation must stay uncertain")
+  } catch(error) {
+    refusal = error
+  }
+  assert.ok(refusal instanceof OperationError)
+  assert.equal(refusal.code, "IDENTITY_UNCERTAIN")
+  assert.deepEqual(refusal.detail, old, "the daemon hands back the stale server generation")
+  assert.equal(await tmux.inventory.serverAbsent(old), true, "the old process is gone")
   assert.deepEqual(counts(db), before)
+  const proof = { ...stale, actor: { ...stale.actor, absence: old } }
+  const rebound = ops.execute(read({ incarnation: db.incarnation, registration: proof }))
+  assert.equal(rebound.resolved?.actor.teammateId, actor.teammateId)
+  assert.equal(counts(db).bindings, before.bindings + 1)
   assert.equal(before.messages, 1)
+})
+
+test("a live same-boot server cannot be displaced by an absence claim", async() => {
+  const one = await server("live", [], [])
+  const two = await server("rival", [], [])
+  const { db, ops } = await database()
+  ops.execute(read({ incarnation: db.incarnation, registration: { actor: await claim(one.tmux, await paneOf(one.socket, "A:A"), "A", "A"), targets: [] } }))
+  const live = (await one.tmux.identity.evidence(await paneOf(one.socket, "A:A"))).server
+  let refusal: unknown
+  try {
+    ops.execute(read({ incarnation: db.incarnation, registration: { actor: await claim(two.tmux, await paneOf(two.socket, "A:A"), "A", "A"), targets: [] } }))
+    assert.fail("a live same-boot server must not be displaced")
+  } catch(error) {
+    refusal = error
+  }
+  assert.ok(refusal instanceof OperationError)
+  assert.equal(refusal.code, "IDENTITY_UNCERTAIN")
+  assert.deepEqual(refusal.detail, live)
+  assert.equal(await two.tmux.inventory.serverAbsent(live), false, "a live process is not absence")
 })
 
 test("a different boot ID is verified absence and reconnects the same session", async() => {
@@ -361,6 +395,37 @@ test("the daemon wire returns the same resolved identities on commit and replay"
     const first = await client.call({ type: "execute", request })
     assert.equal(first.kind, "result")
     assert.equal(first.outcome, "committed")
+    const replay = await client.call({ type: "execute", request })
+    assert.equal(replay.kind, "result")
+    assert.equal(replay.outcome, "replay")
+  } finally {
+    client.close()
+    await dispose(home)
+  }
+})
+
+test("the client retries once with a verified absence proof over the daemon wire", async() => {
+  const { home, incarnation } = await seededHome()
+  const started = status(await ttt(home, "daemon", "start"))
+  assert.ok("application" in started && started.application.kind === "ready" && started.application.incarnation)
+  const { socket, tmux } = await server("wire-absence")
+  const pane = await paneOf(socket, "A:A")
+  const client = await DaemonConnection.open(home)
+  try {
+    const old = (await tmux.identity.evidence(pane)).server
+    const registered = await client.call({ type: "execute", request: read({ incarnation: started.application.incarnation ?? incarnation,
+      configRevision: started.configRevision, registration: { actor: await claim(tmux, pane, "A", "WIRE"), targets: [] } }) })
+    assert.equal(registered.kind, "result")
+    await raw(socket, "kill-server")
+    await sleep(100)
+    await raw(socket, "-f", "/dev/null", "new-session", "-d", "-s", "A", "-n", "A", "-x", "80", "-y", "24", "sh")
+    const request = read({ incarnation: started.application.incarnation ?? incarnation, configRevision: started.configRevision,
+      registration: { actor: await claim(tmux, await paneOf(socket, "A:A"), "A", "WIRE"), targets: [] } })
+    const retried = await executeWithAbsenceProof({ connection: client, request, sink: () => undefined,
+      verifyAbsent: (server) => tmux.inventory.serverAbsent(server) })
+    assert.equal(retried.kind, "result")
+    assert.equal(retried.outcome, "committed")
+    assert.equal(await tmux.inventory.serverAbsent(old), true)
     const replay = await client.call({ type: "execute", request })
     assert.equal(replay.kind, "result")
     assert.equal(replay.outcome, "replay")

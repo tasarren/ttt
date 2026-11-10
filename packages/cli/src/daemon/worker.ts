@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { lstat, opendir, stat } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { parentPort, workerData } from "node:worker_threads"
-import { MailboxOperations, OperationError, SCHEMA_DIGEST, SCHEMA_VERSION, StoreError, bodyReferences, canonicalJson, isErrno, openReader, openWriter } from "@ttt/board"
+import { MailboxOperations, OperationCode, OperationError, SCHEMA_DIGEST, SCHEMA_VERSION, StoreError, bodyReferences, canonicalJson, isErrno, openReader, openWriter } from "@ttt/board"
 import type { BoardDatabase, BodyReferenceV1, ResolvedRefsV1 } from "@ttt/board"
 import { ControlCode, UnavailableCode, WorkerRole, isUuid, parseWorkerInput } from "../protocol.ts"
 import type { JobDone, StreamHeader, StreamPlan, WorkerJob, WorkerMessage } from "../protocol.ts"
@@ -50,7 +50,12 @@ type Framed = Omit<JobDone, "kind" | "jobId">
 function rejection(callId: string, value: unknown, error: OperationError): string {
   const input = field(value, "input")
   const requestId = id(field(value, "requestId") ?? field(input, "requestId"))
-  return JSON.stringify({ v: 1, callId, requestId, incarnation: id(field(value, "incarnation")), outcome: "rejected", kind: "error", code: error.code })
+  // Only an unverified same-boot generation carries its stale server evidence, so the client can
+  // check /proc for that exact process and retry with an absence proof. Every other frame is unchanged.
+  const detail = error.code === OperationCode.IdentityUncertain && error.detail !== undefined
+    ? `,"detail":${canonicalJson(error.detail)}`
+    : ""
+  return `{"v":1,"callId":${quote(callId)},"requestId":${quote(requestId)},"incarnation":${quote(id(field(value, "incarnation")))},"outcome":"rejected","kind":"error","code":${quote(error.code)}${detail}}`
 }
 
 /** A body-refs result becomes start metadata plus bounded chunk jobs; the stored result text is embedded unchanged. */

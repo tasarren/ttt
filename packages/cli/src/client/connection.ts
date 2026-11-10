@@ -2,8 +2,8 @@ import { createHash, randomUUID } from "node:crypto"
 import { createConnection } from "node:net"
 import type { Socket } from "node:net"
 import { join } from "node:path"
-import { CHUNK_LIMIT, OperationCode, REQUEST_LIMIT, RESULT_LIMIT, bodyReferences, canonicalJson, decodeObserved, decodeResult, decodeRetained } from "@ttt/board"
-import type { BodyReferenceV1, QueryV1, RegistrationV1, RequestV1, ResolvedRefsV1 } from "@ttt/board"
+import { CHUNK_LIMIT, OperationCode, REQUEST_LIMIT, RESULT_LIMIT, bodyReferences, canonicalJson, decodeObserved, decodeResult, decodeRetained, tmuxServerEvidence } from "@ttt/board"
+import type { BodyReferenceV1, QueryV1, RegistrationV1, RequestV1, ResolvedRefsV1, TmuxServerEvidenceV1 } from "@ttt/board"
 import { CliError } from "../cli-error.ts"
 import { CHUNK_FRAME_LIMIT, CONNECTION_INPUT_LIMIT, CONNECTION_JOB_LIMIT, PROGRESS_TIMEOUT_MS, TransportCode, isUuid } from "../protocol.ts"
 
@@ -17,7 +17,7 @@ export type ApiCall =
 export type ApiOutcome =
   | { kind: "result"; outcome: "committed" | "replay" | "observed"; requestId: string | null; incarnation: string; result: unknown; nextRequestId: string | null }
   | { kind: "missing"; requestId: string; incarnation: string }
-  | { kind: "error"; code: string; requestId: string | null; incarnation: string | null }
+  | { kind: "error"; code: string; requestId: string | null; incarnation: string | null; detail?: TmuxServerEvidenceV1 }
 /** Receives each validated body slice of a streamed result, in order. */
 export type BodySink = (messageId: string, bytes: Buffer) => void | Promise<void>
 
@@ -35,7 +35,7 @@ const SHAPES: Record<string, readonly string[]> = {
   "result-end": [...HEADER, "kind", "streamId", "metadataSha256", "bodies"],
 }
 
-const OPTIONAL: Record<string, readonly string[]> = { "result": ["resolved"], "result-start": ["resolved"] }
+const OPTIONAL: Record<string, readonly string[]> = { "result": ["resolved"], "result-start": ["resolved"], "error": ["detail"] }
 
 function invalid(message: string): never { throw new CliError(`invalid daemon frame: ${message}`, 4) }
 function closed(frame: Record<string, unknown>, kind: string): void {
@@ -221,10 +221,12 @@ export class DaemonConnection {
     const expect = bound(pending.call)
     if (kind === "error") {
       if (frame["outcome"] !== "rejected" || typeof frame["code"] !== "string" || !CODES.has(frame["code"])) invalid("error")
+      if (frame["detail"] !== undefined && frame["code"] !== OperationCode.IdentityUncertain) invalid("error detail")
       // This client only sends valid IDs, and the daemon echoes every valid supplied ID, so a correlated error matches exactly.
       if (frame["requestId"] !== expect.requestId || frame["incarnation"] !== expect.incarnation) invalid("error correlation")
       if (pending.stream !== null) invalid("error inside stream")
-      this.settle(pending, { kind: "error", code: frame["code"], requestId: expect.requestId, incarnation: expect.incarnation })
+      const detail = frame["detail"] === undefined ? undefined : tmuxServerEvidence(frame["detail"])
+      this.settle(pending, { kind: "error", code: frame["code"], requestId: expect.requestId, incarnation: expect.incarnation, ...(detail === undefined ? {} : { detail }) })
       return
     }
     if (frame["requestId"] !== expect.requestId || frame["incarnation"] !== expect.incarnation) invalid("correlation")

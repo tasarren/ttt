@@ -4,7 +4,7 @@ import { and, eq, sql } from "drizzle-orm"
 import type { BoardDatabase, BoardTransaction } from "../database.ts"
 import { RuntimeBindingKind, runtimeBindings, sessions, teammates, tmuxSessionBindings } from "../schema.ts"
 import { OperationCode, canonicalJson, fail, stamp } from "./boundary.ts"
-import type { ActorRef, RegistrationClaimV1, RegistrationV1, RequestV1, ResolvedRefsV1, TmuxEvidenceV1 } from "./boundary.ts"
+import type { ActorRef, RegistrationClaimV1, RegistrationV1, RequestV1, ResolvedRefsV1, TmuxEvidenceV1, TmuxServerEvidenceV1 } from "./boundary.ts"
 
 // Durable registration: .orchestrator/plans/v0.2.1/SPEC.md#initial-schema and identity.md#caller-and-registration-operations.
 // A claim is resolved or created inside the caller's writer transaction, so a refusal leaves no identity.
@@ -97,11 +97,15 @@ function allocateName(tx: BoardTransaction, sessionId: string, requested: string
   }
 }
 
-/** Parses the boot ID a stored binding was observed under; malformed evidence is uncertainty. */
-function descriptorBootId(descriptor: string): string | undefined {
+/** Parses the server generation a stored binding was observed under; malformed evidence is uncertainty. */
+function descriptorServer(descriptor: string): TmuxServerEvidenceV1 | undefined {
   try {
-    const value = JSON.parse(descriptor) as { server?: { bootId?: unknown } }
-    return typeof value.server?.bootId === "string" ? value.server.bootId : undefined
+    const value = JSON.parse(descriptor) as { server?: unknown }
+    if (typeof value.server !== "object" || value.server === null) return undefined
+    const server = value.server as Record<string, unknown>
+    const { socketPath, bootId, pid, startTime } = server
+    if (typeof socketPath !== "string" || typeof bootId !== "string" || typeof pid !== "number" || typeof startTime !== "string") return undefined
+    return { socketPath, bootId, pid, startTime }
   } catch {
     return undefined
   }
@@ -114,11 +118,15 @@ function connectSession(tx: BoardTransaction, claim: RegistrationClaimV1, now: s
   if (byName !== undefined) {
     const binding = activeSessionBinding(tx, byName.id)
     if (binding !== undefined) {
-      const storedBoot = descriptorBootId(binding.descriptor)
+      const stored = descriptorServer(binding.descriptor)
+      if (stored === undefined) fail(OperationCode.IdentityUncertain)
       // A different boot ID is verified absence: the reboot ended every process of the old boot.
-      // ponytail: a same-boot new generation is uncertainty; absence needs /proc/<old pid>/stat.
-      // The inventory-owned verifier lands before the TASK-30 cutover, then this ceiling is removed.
-      if (storedBoot === undefined || storedBoot === claim.evidence.server.bootId) fail(OperationCode.IdentityUncertain)
+      // On the same boot, a client that verified /proc/<old pid>/stat passes the stored generation
+      // back as an absence proof; anything else stays uncertain instead of stealing the session.
+      const sameBoot = stored.bootId === claim.evidence.server.bootId
+      if (sameBoot && (claim.absence === undefined || canonicalJson(claim.absence) !== canonicalJson(stored))) {
+        fail(OperationCode.IdentityUncertain, "the previous tmux server generation is unverified", stored)
+      }
       tx.update(tmuxSessionBindings).set({ active: false }).where(eq(tmuxSessionBindings.id, binding.id)).run()
       tx.update(runtimeBindings).set({ active: false }).where(and(eq(runtimeBindings.active, true),
         sql`${runtimeBindings.teammateId} in (select id from teammates where session_id = ${byName.id})`)).run()
