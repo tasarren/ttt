@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "b3fe3ed8-3251-48ba-900b-4519902920f6",
+  "id": "0556f2f8-0501-4035-9f6d-9356e4c6cb1b",
   "prevIds": [
     "00000000-0000-0000-0000-000000000000"
   ],
@@ -12,6 +12,10 @@
     },
     {
       "name": "import_ledger",
+      "entityType": "tables"
+    },
+    {
+      "name": "layouts",
       "entityType": "tables"
     },
     {
@@ -40,6 +44,10 @@
     },
     {
       "name": "runtime_bindings",
+      "entityType": "tables"
+    },
+    {
+      "name": "session_records",
       "entityType": "tables"
     },
     {
@@ -169,6 +177,86 @@
     {
       "table": "import_ledger",
       "name": "report",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "layouts",
+      "name": "name",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "layouts",
+      "name": "version",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "layouts",
+      "name": "revision",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "layouts",
+      "name": "content",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "layouts",
+      "name": "data",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "layouts",
+      "name": "source_session",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "layouts",
+      "name": "created_at",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "layouts",
+      "name": "updated_at",
       "type": "text",
       "notNull": true,
       "autoincrement": false,
@@ -759,6 +847,76 @@
     {
       "table": "runtime_bindings",
       "name": "created_at",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "session_records",
+      "name": "session",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "session_records",
+      "name": "version",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "session_records",
+      "name": "revision",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "session_records",
+      "name": "content",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "session_records",
+      "name": "data",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "session_records",
+      "name": "created_at",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "session_records",
+      "name": "updated_at",
       "type": "text",
       "notNull": true,
       "autoincrement": false,
@@ -1724,6 +1882,15 @@
       "entityType": "pks"
     },
     {
+      "table": "layouts",
+      "name": "layouts_pk",
+      "columns": [
+        "name"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
       "table": "mailbox_sequences",
       "name": "mailbox_sequences_pk",
       "columns": [
@@ -1755,6 +1922,15 @@
       "name": "runtime_bindings_pk",
       "columns": [
         "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "session_records",
+      "name": "session_records_pk",
+      "columns": [
+        "session"
       ],
       "nameExplicit": false,
       "entityType": "pks"
@@ -1897,6 +2073,60 @@
       "table": "import_ledger",
       "name": "import_ledger_source_digest",
       "value": "length(\"source_digest\") = 64 and \"source_digest\" not glob '*[^0-9a-f]*'",
+      "entityType": "checks"
+    },
+    {
+      "table": "layouts",
+      "name": "layouts_key",
+      "value": "\"name\" is not null",
+      "entityType": "checks"
+    },
+    {
+      "table": "layouts",
+      "name": "layouts_name",
+      "value": "\"name\" <> '' and \"name\" not glob '*[^A-Za-z0-9_-]*'",
+      "entityType": "checks"
+    },
+    {
+      "table": "layouts",
+      "name": "layouts_version",
+      "value": "\"version\" = 1",
+      "entityType": "checks"
+    },
+    {
+      "table": "layouts",
+      "name": "layouts_revision",
+      "value": "\"revision\" >= 1",
+      "entityType": "checks"
+    },
+    {
+      "table": "layouts",
+      "name": "layouts_content",
+      "value": "\"content\" <> ''",
+      "entityType": "checks"
+    },
+    {
+      "table": "layouts",
+      "name": "layouts_data",
+      "value": "\"data\" <> ''",
+      "entityType": "checks"
+    },
+    {
+      "table": "layouts",
+      "name": "layouts_source_session",
+      "value": "\"source_session\" is null or \"source_session\" <> ''",
+      "entityType": "checks"
+    },
+    {
+      "table": "layouts",
+      "name": "layouts_created_at",
+      "value": "\"created_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "layouts",
+      "name": "layouts_updated_at",
+      "value": "\"updated_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
       "entityType": "checks"
     },
     {
@@ -2089,6 +2319,54 @@
       "table": "runtime_bindings",
       "name": "runtime_bindings_created_at",
       "value": "\"created_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "session_records",
+      "name": "session_records_key",
+      "value": "\"session\" is not null",
+      "entityType": "checks"
+    },
+    {
+      "table": "session_records",
+      "name": "session_records_session",
+      "value": "\"session\" <> '' and \"session\" not glob '*[^A-Za-z0-9_-]*'",
+      "entityType": "checks"
+    },
+    {
+      "table": "session_records",
+      "name": "session_records_version",
+      "value": "\"version\" = 1",
+      "entityType": "checks"
+    },
+    {
+      "table": "session_records",
+      "name": "session_records_revision",
+      "value": "\"revision\" >= 1",
+      "entityType": "checks"
+    },
+    {
+      "table": "session_records",
+      "name": "session_records_content",
+      "value": "\"content\" <> ''",
+      "entityType": "checks"
+    },
+    {
+      "table": "session_records",
+      "name": "session_records_data",
+      "value": "\"data\" <> ''",
+      "entityType": "checks"
+    },
+    {
+      "table": "session_records",
+      "name": "session_records_created_at",
+      "value": "\"created_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "session_records",
+      "name": "session_records_updated_at",
+      "value": "\"updated_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
       "entityType": "checks"
     },
     {

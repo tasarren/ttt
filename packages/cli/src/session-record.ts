@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
-import { assertName, isErrno } from "@ttt/board"
+import { assertName, canonicalJson, isErrno } from "@ttt/board"
 
 import { CliError } from "./cli-error.ts"
 
@@ -26,7 +26,7 @@ export async function writeSessionRecord(home: string, record: SessionRecord): P
   const path = sessionRecordPath(home, record.session)
   await mkdir(join(home, "sessions", record.session), { recursive: true })
   const temporary = `${path}.tmp.${process.pid}`
-  await writeFile(temporary, `${JSON.stringify(record, null, 2)}\n`, "utf8")
+  await writeFile(temporary, serializeSessionRecord(record), "utf8")
   await rename(temporary, path)
 }
 
@@ -40,6 +40,10 @@ export async function readSessionRecord(home: string, session: string): Promise<
     if (isErrno(error, "ENOENT")) return undefined
     throw error
   }
+  return parseSessionRecordText(text, path)
+}
+
+export function parseSessionRecordText(text: string, path: string): SessionRecord {
   let raw: unknown
   try {
     raw = JSON.parse(text)
@@ -47,6 +51,14 @@ export async function readSessionRecord(home: string, session: string): Promise<
     throw new CliError(`${path}: ${error instanceof Error ? error.message : String(error)}`, 2)
   }
   return parseSessionRecord(raw, path)
+}
+
+export function serializeSessionRecord(record: SessionRecord): string {
+  return `${JSON.stringify(record, null, 2)}\n`
+}
+
+export function sessionRecordData(record: SessionRecord): string {
+  return canonicalJson(record)
 }
 
 function parseSessionRecord(raw: unknown, path: string): SessionRecord {

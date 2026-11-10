@@ -1,0 +1,109 @@
+import assert from "node:assert/strict"
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
+import { homedir } from "node:os"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
+import { afterAll, test } from "vitest"
+
+import { CliError } from "../src/cli-error.ts"
+import { layoutRecord, parseLayout, serializeLayout, writeExportedText } from "../src/layout.ts"
+import { parseSessionRecordText, serializeSessionRecord, sessionRecordData } from "../src/session-record.ts"
+import type { Layout } from "../src/layout.ts"
+import type { SessionRecord } from "../src/session-record.ts"
+
+const FIX = `
+{
+  // a hand edit survives import
+  "version": 1,
+  "session": "A",
+  "cwd": "~/work",
+  "profile": "agents",
+  "windows": [
+    { "name": "A", "panes": [{ "command": null, "agent": true }] },
+    { "name": "B", "layout": "aaaa,80x24,0,0{40x24,0,0,0,39x24,41,0,1}", "panes": [{ "command": "sh" }, { "title": "logs" }] },
+  ],
+}
+`
+const TWO_CELL = "aaaa,80x24,0,0{40x24,0,0,0,39x24,41,0,1}"
+const RECORD: SessionRecord = { version: 1, session: "A", profile: "agents", hookBin: "/bin/ttt", layout: "A", createdAt: "2026-11-10T12:00:00.000Z" }
+
+const roots: string[] = []
+afterAll(async() => { for (const root of roots) await rm(root, { recursive: true, force: true }) })
+async function scratch(): Promise<string> {
+  const base = fileURLToPath(new URL("../../../.orchestrator/tmp/", import.meta.url))
+  await mkdir(base, { recursive: true })
+  const root = await mkdtemp(join(base, "ttt-layout-lib-"))
+  roots.push(root)
+  return root
+}
+
+test("layoutRecord keeps exact JSONC bytes and derives canonical data", () => {
+  const record = layoutRecord(FIX, "/tmp/a.jsonc")
+  assert.equal(record.content, FIX, "comments, trailing commas and spacing are untouched")
+  assert.equal(record.version, 1)
+  assert.equal(record.sourceSession, "A")
+  const parsed = parseLayout(FIX, "/tmp/a.jsonc")
+  assert.equal(parsed.cwd, join(homedir(), "work"), "the stored model uses the expanded cwd")
+  assert.deepEqual(JSON.parse(record.data), parsed)
+  assert.equal(layoutRecord(FIX, "/tmp/a.jsonc").data, record.data, "canonical data is deterministic")
+})
+
+test("parseLayout refuses every schema violation with the file name", () => {
+  const rejects = (text: string, pattern: RegExp): void => {
+    assert.throws(() => parseLayout(text, "/tmp/bad.jsonc"), (error: unknown) => {
+      assert.ok(error instanceof CliError)
+      assert.equal(error.exitCode, 2)
+      assert.match(error.message, pattern)
+      return true
+    })
+  }
+  rejects("{ \"version\": 2, \"windows\": [] }", /version must be 1/)
+  rejects("{ \"version\": 1, \"windows\": [], \"extra\": true }", /unknown key layout\.extra/)
+  rejects("{ \"version\": 1, \"windows\": [{ \"name\": \"A\" }, { \"name\": \"A\" }] }", /appears twice/)
+  rejects("{ \"version\": 1, \"windows\": [{ \"name\": \"A\", \"panes\": [{ \"agent\": true }, { \"agent\": true }] }] }", /at most one/)
+  rejects("{ \"version\": 1, \"windows\": [{ \"name\": \"A\", \"panes\": [{ \"agent\": \"A\" }] }] }", /seats agent "A" twice/)
+  rejects(`{ "version": 1, "windows": [{ "name": "A", "layout": "${TWO_CELL}", "panes": [{ "command": "sh" }] }] }`, /has 1 entries but the layout has 2 cells/)
+  rejects("{ \"version\": 1, \"windows\": [{ \"name\": \"A\", \"panes\": [{ \"command\": \"sh\" }, { \"command\": \"sh\" }] }] }", /has 2 panes but no layout string/)
+  rejects("{ \"version\": 1, \"windows\": [{ \"name\": \"A\", \"harness\": \"claude\" }] }", /harness moved to windows\[0\]\.panes\[j\]\.harness/)
+  rejects("{ \"version\": 1, \"windows\": [{ \"name\": \"bad name\" }] }", /bad name/)
+  rejects("{ \"version\": 1 ", /UnexpectedEndOfString|UnexpectedEndOfComment|at offset/)
+})
+
+test("serializeLayout round-trips the validated model", () => {
+  const layout: Layout = { version: 1, profile: "agents", windows: [{ name: "A", panes: [{ command: null, agent: true }] }] }
+  const text = serializeLayout(layout)
+  assert.equal(text, `${JSON.stringify(layout, null, 2)}\n`)
+  assert.deepEqual(parseLayout(text, "/tmp/a.jsonc"), layout)
+})
+
+test("writeExportedText publishes exact bytes and refuses an existing path unless forced", async() => {
+  const root = await scratch()
+  const path = join(root, "layout.jsonc")
+  await writeExportedText(path, FIX, { force: false })
+  assert.equal(await readFile(path, "utf8"), FIX)
+  await assert.rejects(writeExportedText(path, "{}\n", { force: false }), /already exists/)
+  assert.equal(await readFile(path, "utf8"), FIX)
+  await writeExportedText(path, "{}\n", { force: true })
+  assert.equal(await readFile(path, "utf8"), "{}\n")
+  assert.deepEqual((await readdir(root)).sort(), ["layout.jsonc"], "no temporary file remains")
+  await assert.rejects(writeExportedText(join(root, "missing", "x.jsonc"), "x", { force: true }))
+  assert.deepEqual((await readdir(root)).sort(), ["layout.jsonc"], "a failed publish leaves no staging file")
+})
+
+test("session-record text parsing, serialization and canonical data", () => {
+  const text = serializeSessionRecord(RECORD)
+  assert.deepEqual(parseSessionRecordText(text, "/tmp/session.json"), RECORD)
+  assert.deepEqual(JSON.parse(sessionRecordData(RECORD)), RECORD)
+  assert.throws(() => parseSessionRecordText("{", "/tmp/session.json"), (error: unknown) => error instanceof CliError && /session\.json/.test(error.message))
+  assert.throws(() => parseSessionRecordText("{ \"version\": 2 }", "/tmp/session.json"), /version must be 1/)
+  assert.throws(() => parseSessionRecordText(JSON.stringify({ ...RECORD, hookBin: "" }), "/tmp/session.json"), /hookBin must be a non-empty string/)
+})
+
+test("a layout read from a file keeps the source bytes for import", async() => {
+  const root = await scratch()
+  const path = join(root, "A.jsonc")
+  await writeFile(path, FIX, "utf8")
+  const record = layoutRecord(await readFile(path, "utf8"), path)
+  assert.equal(record.content, FIX)
+  assert.equal(record.sourceSession, "A")
+})
