@@ -4,6 +4,8 @@ import type { TmuxVerb } from "../../tmux-context.ts"
 import { doctor } from "./doctor.ts"
 import { close, rename, respawn } from "./lifecycle.ts"
 import { normalizeWindow } from "./normalize-window.ts"
+import { layout } from "./layout.ts"
+import { record } from "./record.ts"
 import { layouts, restore } from "./restore.ts"
 import { save } from "./save.ts"
 import { flash, popup, wait } from "./screen.ts"
@@ -16,6 +18,8 @@ const VERBS: Record<string, TmuxVerb> = {
   save,
   restore,
   layouts,
+  layout,
+  record,
   doctor,
   tree,
   close,
@@ -33,6 +37,9 @@ const VERBS: Record<string, TmuxVerb> = {
 export const TMUX_USAGE = `  ttt tmux setup [--name SESSION] [--layout NAME] [--profile NAME] [--cwd DIR] [--non-interactive]
   ttt tmux save NAME [--force]                  ttt tmux restore NAME [--as SESSION] [--cwd DIR]
   ttt tmux layouts [--json]                     ttt tmux tree [--json]
+  ttt tmux layout import PATH [--name NAME] [--force]
+  ttt tmux layout export NAME PATH [--force]
+  ttt tmux record import PATH [--force]         ttt tmux record export SESSION PATH [--force]
   ttt tmux doctor [--json] [--strict]
   ttt tmux close NAME                           ttt tmux respawn NAME [-- COMMAND]
   ttt tmux close --pane TARGET

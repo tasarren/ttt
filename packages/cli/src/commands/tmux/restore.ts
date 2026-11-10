@@ -1,6 +1,6 @@
 import { parseCommandArgs } from "../../args.ts"
 import { usageError } from "../../cli-error.ts"
-import { listLayouts } from "../../layout.ts"
+import { layoutNames, withRecords } from "../../client/records.ts"
 import type { TmuxVerb } from "../../tmux-context.ts"
 import { createSession } from "./setup.ts"
 
@@ -23,7 +23,7 @@ const LAYOUTS_OPTIONS = { json: { type: "boolean", default: false } } as const
 export const layouts: TmuxVerb = async(argv, ctx) => {
   const { values, positionals } = parseCommandArgs(argv, LAYOUTS_OPTIONS)
   if (positionals.length > 0) throw usageError("usage: ttt tmux layouts [--json]")
-  const names = await listLayouts(ctx.settings.home)
+  const names = await withRecords(ctx.binPath, (call) => layoutNames(call))
   if (values.json) {
     process.stdout.write(`${JSON.stringify(names)}\n`)
     return

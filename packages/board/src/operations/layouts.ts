@@ -3,7 +3,7 @@ import { and, asc, eq } from "drizzle-orm"
 import type { BoardDatabase } from "../database.ts"
 import { assertName } from "../model.ts"
 import { layouts, sessionRecords } from "../schema.ts"
-import { canonicalJson } from "./boundary.ts"
+import { OperationCode, array, canonicalJson, choice, fail, parseObject, sequence, stamp, text, uuid } from "./boundary.ts"
 
 /** A saved-record write or read failure. It names the record and the reason, never a partial result. */
 export const SavedRecordErrorCode = {
@@ -179,4 +179,134 @@ function checkUpdate(key: string, expected: number | undefined, current: number)
 
 function conflict(kind: string, key: string, reason: string): never {
   throw new SavedRecordError(SavedRecordErrorCode.RevisionConflict, `${kind} ${key}: ${reason}`)
+}
+
+export const RecordsOperation = {
+  LayoutList: "layout.list",
+  LayoutGet: "layout.get",
+  LayoutPut: "layout.put",
+  RecordList: "record.list",
+  RecordGet: "record.get",
+  RecordPut: "record.put",
+} as const
+export type RecordsOperation = (typeof RecordsOperation)[keyof typeof RecordsOperation]
+
+type PutFields = { version: number; content: string; data: string; expectedRevision?: number }
+/** One application call for saved records. It carries no caller or request-replay identity. */
+export type RecordsRequestV1 =
+  | { v: 1; recordsVersion: 1; callId: string; op: "layout.list"; input: Record<string, never> }
+  | { v: 1; recordsVersion: 1; callId: string; op: "layout.get"; input: { name: string } }
+  | { v: 1; recordsVersion: 1; callId: string; op: "layout.put"; input: PutFields & { name: string; sourceSession?: string } }
+  | { v: 1; recordsVersion: 1; callId: string; op: "record.list"; input: Record<string, never> }
+  | { v: 1; recordsVersion: 1; callId: string; op: "record.get"; input: { session: string } }
+  | { v: 1; recordsVersion: 1; callId: string; op: "record.put"; input: PutFields & { session: string } }
+
+/** Validate a records request frame. Absent fields, unknown fields and wrong types refuse as invalid requests. */
+export function parseRecordsRequest(value: unknown): RecordsRequestV1 {
+  const o = parseObject(value, ["v", "recordsVersion", "callId", "op", "input"])
+  if (o["v"] !== 1 || o["recordsVersion"] !== 1) fail(OperationCode.UnsupportedVersion)
+  const callId = uuid(o["callId"])
+  const op = choice(o["op"], Object.values(RecordsOperation))
+  const input = o["input"]
+  switch (op) {
+    case RecordsOperation.LayoutList:
+    case RecordsOperation.RecordList: {
+      parseObject(input, [])
+      return { v: 1, recordsVersion: 1, callId, op, input: {} }
+    }
+    case RecordsOperation.LayoutGet: {
+      const i = parseObject(input, ["name"])
+      return { v: 1, recordsVersion: 1, callId, op, input: { name: text(i["name"]) } }
+    }
+    case RecordsOperation.RecordGet: {
+      const i = parseObject(input, ["session"])
+      return { v: 1, recordsVersion: 1, callId, op, input: { session: text(i["session"]) } }
+    }
+    case RecordsOperation.LayoutPut: {
+      const i = allowObject(input, ["name", "version", "content", "data"], ["sourceSession", "expectedRevision"])
+      const put = putFields(i)
+      const sourceSession = i["sourceSession"]
+      if (sourceSession !== undefined && typeof sourceSession !== "string") fail(OperationCode.InvalidRequest)
+      return { v: 1, recordsVersion: 1, callId, op, input: { name: text(i["name"]), ...put,
+        ...(sourceSession === undefined ? {} : { sourceSession }) } }
+    }
+    case RecordsOperation.RecordPut: {
+      const i = allowObject(input, ["session", "version", "content", "data"], ["expectedRevision"])
+      return { v: 1, recordsVersion: 1, callId, op, input: { session: text(i["session"]), ...putFields(i) } }
+    }
+  }
+}
+
+function allowObject(value: unknown, required: readonly string[], optional: readonly string[]): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) fail(OperationCode.InvalidRequest)
+  const object = value as Record<string, unknown>
+  if (Object.keys(object).some((key) => !required.includes(key) && !optional.includes(key))) fail(OperationCode.UnknownField)
+  if (required.some((key) => !Object.hasOwn(object, key))) fail(OperationCode.InvalidRequest)
+  return object
+}
+
+function putFields(input: Record<string, unknown>): PutFields {
+  const version = sequence(input["version"])
+  if (version !== 1) fail(OperationCode.InvalidRequest)
+  const expectedRevision = input["expectedRevision"]
+  return { version, content: text(input["content"]), data: text(input["data"]),
+    ...(expectedRevision === undefined ? {} : { expectedRevision: sequence(expectedRevision, 1) }) }
+}
+
+/** Run one validated records request. Every refusal is `SavedRecordError` or `OperationError`. */
+export function recordsResult(records: LayoutOperations, request: RecordsRequestV1): unknown {
+  switch (request.op) {
+    case RecordsOperation.LayoutList: return { layouts: records.listLayouts() }
+    case RecordsOperation.LayoutGet: {
+      const layout = records.readLayout(request.input.name)
+      if (layout === undefined) throw new SavedRecordError(SavedRecordErrorCode.NotFound, `layout ${request.input.name}`)
+      return { layout }
+    }
+    case RecordsOperation.LayoutPut: return { layout: records.putLayout(request.input.name, request.input) }
+    case RecordsOperation.RecordList: return { records: records.listSessionRecords() }
+    case RecordsOperation.RecordGet: {
+      const record = records.readSessionRecord(request.input.session)
+      if (record === undefined) throw new SavedRecordError(SavedRecordErrorCode.NotFound, `session record ${request.input.session}`)
+      return { record }
+    }
+    case RecordsOperation.RecordPut: return { record: records.putSessionRecord(request.input.session, request.input) }
+  }
+}
+
+/** Validate a records result frame against the operation that asked for it. */
+export function decodeRecordsResult(op: RecordsOperation, value: unknown): unknown {
+  switch (op) {
+    case RecordsOperation.LayoutList: {
+      const o = parseObject(value, ["layouts"])
+      return { layouts: array(o["layouts"], savedLayout) }
+    }
+    case RecordsOperation.LayoutGet:
+    case RecordsOperation.LayoutPut: return { layout: savedLayout((parseObject(value, ["layout"]))["layout"]) }
+    case RecordsOperation.RecordList: {
+      const o = parseObject(value, ["records"])
+      return { records: array(o["records"], savedSessionRecord) }
+    }
+    case RecordsOperation.RecordGet:
+    case RecordsOperation.RecordPut: return { record: savedSessionRecord((parseObject(value, ["record"]))["record"]) }
+  }
+}
+
+const LAYOUT_FIELDS = ["name", "version", "revision", "content", "data", "sourceSession", "createdAt", "updatedAt"] as const
+function savedLayout(value: unknown): SavedLayout {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) fail(OperationCode.InvalidRequest)
+  const o = value as Record<string, unknown>
+  if (Object.keys(o).some((key) => !LAYOUT_FIELDS.includes(key as (typeof LAYOUT_FIELDS)[number]))
+    || ["name", "version", "revision", "content", "data", "createdAt", "updatedAt"].some((key) => !Object.hasOwn(o, key))) fail(OperationCode.InvalidRequest)
+  if (o["version"] !== 1) fail(OperationCode.InvalidRequest)
+  return { name: text(o["name"]), version: 1, revision: sequence(o["revision"], 1),
+    content: text(o["content"]), data: text(o["data"]),
+    ...(o["sourceSession"] === undefined ? {} : { sourceSession: text(o["sourceSession"]) }),
+    createdAt: stamp(o["createdAt"]), updatedAt: stamp(o["updatedAt"]) }
+}
+
+function savedSessionRecord(value: unknown): SavedSessionRecord {
+  const o = parseObject(value, ["session", "version", "revision", "content", "data", "createdAt", "updatedAt"])
+  if (o["version"] !== 1) fail(OperationCode.InvalidRequest)
+  return { session: text(o["session"]), version: 1, revision: sequence(o["revision"], 1),
+    content: text(o["content"]), data: text(o["data"]), createdAt: stamp(o["createdAt"]), updatedAt: stamp(o["updatedAt"]) }
 }

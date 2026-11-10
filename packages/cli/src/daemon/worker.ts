@@ -4,7 +4,7 @@ import { lstat, opendir, stat } from "node:fs/promises"
 import { uptime } from "node:os"
 import { dirname, join } from "node:path"
 import { parentPort, workerData } from "node:worker_threads"
-import { MailboxOperations, OperationCode, OperationError, SCHEMA_DIGEST, SCHEMA_VERSION, StoreError, bodyReferences, canonicalJson, isErrno, openReader, openWriter } from "@ttt/board"
+import { LayoutOperations, MailboxOperations, OperationCode, OperationError, SCHEMA_DIGEST, SCHEMA_VERSION, SavedRecordError, StoreError, bodyReferences, canonicalJson, isErrno, openReader, openWriter, parseRecordsRequest, recordsResult } from "@ttt/board"
 import type { BoardDatabase, BodyReferenceV1, ResolvedRefsV1, WaitContext } from "@ttt/board"
 import { ControlCode, UnavailableCode, WorkerRole, isUuid, parseWorkerInput } from "../protocol.ts"
 import type { JobDone, StreamHeader, StreamPlan, WorkerJob, WorkerMessage } from "../protocol.ts"
@@ -88,7 +88,7 @@ function context(stamp: { socket: string; live: string[] }): WaitContext {
   return { clock: { bootId: BOOT_ID, uptimeMs: Math.floor(uptime() * 1000), wallMs: Date.now() }, ...stamp }
 }
 
-function perform(ops: MailboxOperations, job: WorkerJob): Framed {
+function perform(ops: MailboxOperations, saved: LayoutOperations, job: WorkerJob): Framed {
   switch (job.type) {
     case "chunk": return { frame: chunk(ops, job.header, { kind: "reference", ...job.body }, job.offset), stream: null }
     case "execute": {
@@ -107,6 +107,11 @@ function perform(ops: MailboxOperations, job: WorkerJob): Framed {
       const found = ops.lookup(requestId, incarnation)
       if (found === null) return { frame: JSON.stringify({ v: 1, callId: job.callId, requestId, incarnation, outcome: "observed", kind: "missing" }), stream: null }
       return framed({ callId: job.callId, requestId, incarnation }, "observed", found.result, found.resultText, found.nextRequestId, found.resolved)
+    }
+    case "records": {
+      const request = parseRecordsRequest(job.value)
+      const result = recordsResult(saved, request)
+      return { frame: JSON.stringify({ v: 1, callId: job.callId, kind: "records", op: request.op, result }), stream: null }
     }
   }
 }
@@ -143,6 +148,7 @@ async function run(): Promise<void> {
       "select incarnation,schema_version,schema_digest from store_meta where id=1"))
     if (meta === undefined || !isUuid(meta.incarnation) || meta.schema_version !== SCHEMA_VERSION || meta.schema_digest !== SCHEMA_DIGEST) throw new Error("worker metadata did not match verified schema")
     const ops = new MailboxOperations(store, { configRevision: options.configRevision })
+    const saved = new LayoutOperations(store)
     port.on("message", (value: unknown) => {
       if (closed) return
       try {
@@ -150,10 +156,16 @@ async function run(): Promise<void> {
         if (kind === "job") {
           const job = value as WorkerJob
           if (job.type === "execute" && options.role !== WorkerRole.Writer) throw new Error("mutation sent to a reader")
+          if (job.type === "records" && String((job.value as { op?: unknown }).op).endsWith(".put") && options.role !== WorkerRole.Writer) {
+            throw new Error("mutation sent to a reader")
+          }
           let done: Framed
-          try { done = perform(ops, job) } catch(error) {
-            if (!(error instanceof OperationError) || job.type === "chunk") throw error
-            done = { frame: rejection(job.callId, job.value, error), stream: null }
+          try { done = perform(ops, saved, job) } catch(error) {
+            if (job.type === "chunk") throw error
+            if (error instanceof SavedRecordError) {
+              done = { frame: JSON.stringify({ v: 1, callId: job.callId, requestId: null, incarnation: null, outcome: "rejected", kind: "error", code: error.code }), stream: null }
+            } else if (!(error instanceof OperationError)) throw error
+            else done = { frame: rejection(job.callId, job.value, error), stream: null }
           }
           send({ kind: "done", jobId: job.jobId, ...done })
           return

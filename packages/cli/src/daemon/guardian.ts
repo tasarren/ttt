@@ -64,7 +64,8 @@ export async function candidate(options: LaunchOptions, foreground = false): Pro
   if (foreground) startupTimer = setTimeout(() => { process.stderr.write("daemon preparation timed out\n"); process.exit(1) }, START_TIMEOUT_MS)
   try {
     await recoverSocket(home)
-    const workerUrl = options.binPath.endsWith(".ts") ? new URL("./worker.ts", import.meta.url)
+    // A source checkout resolves its worker beside this module; a built package uses the bundled worker.
+    const workerUrl = import.meta.url.endsWith(".ts") ? new URL("./worker.ts", import.meta.url)
       : new URL("./daemon-worker.mjs", import.meta.url)
     await serve({ home, instanceId: options.instanceId, configRevision: options.configRevision, workerUrl, activate,
       onPrepared: () => {

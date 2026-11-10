@@ -71,7 +71,7 @@ test("create-only, update-at-revision and conflict leave the stored record uncha
 test("invalid names, versions and non-canonical data refuse before a write", async(t) => {
   const { records } = await fixture(t)
   const invalid = (name: string, input: { version: number; content: string; data: string }) => {
-    return () => records.putLayout(name, input as { version: 1; content: string; data: string })
+    return () => records.putLayout(name, input)
   }
   assert.throws(invalid("bad name", { version: 1, content: LAYOUT_JSONC, data: LAYOUT_DATA }), coded(SavedRecordErrorCode.Invalid))
   assert.throws(invalid("A", { version: 2, content: LAYOUT_JSONC, data: LAYOUT_DATA }), coded(SavedRecordErrorCode.Invalid))

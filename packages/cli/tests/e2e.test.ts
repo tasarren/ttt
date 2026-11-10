@@ -2,7 +2,7 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
-import { copyFile, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises"
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -129,8 +129,10 @@ test("tmux.enabled false refuses tmux work before any effect", async() => {
 
 test("setup from a hostile install path normalizes session and hook windows; create, drive, save and restore", async() => {
   const root = await mkdtemp(join(tmpdir(), "tm-"))
+  const isolated = await mkdtemp(join(tmpdir(), "ttt-e2e-layout-"))
+  await writeFile(join(isolated, "config.jsonc"), await readFile(join(home, "config.jsonc"), "utf8"))
   const odd = join(root, "sp ' \"$HOME\" $(touch INJECTED) `touch TICK` ; # #{session_name}")
-  const env: NodeJS.ProcessEnv = { ...process.env, TTT_HOME: home, TMUX_TMPDIR: root }
+  const env: NodeJS.ProcessEnv = { ...process.env, TTT_HOME: isolated, TMUX_TMPDIR: root }
   delete env["TMUX"]
   delete env["TMUX_PANE"]
   const outside = async(...args: string[]): Promise<string> => (await exec(process.execPath, [BIN, ...args], { env })).stdout.trim()
@@ -153,11 +155,13 @@ test("setup from a hostile install path normalizes session and hook windows; cre
     await outside("--session", "team", "tmux", "type", "CODER", "--", "echo typed-ok")
     await outside("--session", "team", "tmux", "press", "CODER", "Enter")
     assert.equal(await outside("--session", "team", "tmux", "wait", "CODER", "--for", "^typed-ok[ \\t]*$", "--timeout", "5"), "typed-ok")
-    assert.match(await outside("--session", "team", "tmux", "save", "team-copy"), /^saved \d+ windows to .*team-copy\.jsonc$/m)
+    assert.match(await outside("--session", "team", "tmux", "save", "team-copy"), /^saved \d+ windows to layout team-copy \(revision 1\)$/m)
     assert.match(await outside("tmux", "restore", "team-copy", "--as", "team2"), /^layout team-copy: \d+ windows created\.$/m)
     assert.match(await outside("--session", "team2", "tmux", "tree"), /CODER/)
   } finally {
+    await exec(join(odd, "node"), [join(odd, "ttt.mjs"), "daemon", "stop"], { env }).catch(() => undefined)
     await server("kill-server").catch(() => undefined)
     await rm(root, { recursive: true, force: true })
+    await rm(isolated, { recursive: true, force: true })
   }
 })

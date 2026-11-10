@@ -6,8 +6,9 @@ import { assertName } from "@ttt/board"
 
 import { parseCommandArgs } from "../../args.ts"
 import { CliError, usageError } from "../../cli-error.ts"
-import { listLayouts, readLayout } from "../../layout.ts"
-import { writeSessionRecord } from "../../session-record.ts"
+import { layoutNames, readLayout, saveSessionRecord, withRecords } from "../../client/records.ts"
+import { parseLayout } from "../../layout.ts"
+import { serializeSessionRecord, sessionRecordData } from "../../session-record.ts"
 import type { TmuxVerb, TmuxVerbContext } from "../../tmux-context.ts"
 import { buildLayout } from "./build.ts"
 import type { BuildReport } from "./build.ts"
@@ -55,7 +56,7 @@ async function wizard(ctx: TmuxVerbContext, preset: { layout: string | undefined
     if (name === "") throw usageError("a session name is required")
     let layout = preset.layout
     if (layout === undefined) {
-      const stored = await listLayouts(ctx.settings.home)
+      const stored = await withRecords(ctx.binPath, (call) => layoutNames(call))
       if (stored.length > 0) {
         const picked = (await rl.question(`Layout (none${stored.map((entry) => `, ${entry}`).join("")}) [none]: `)).trim()
         if (picked !== "" && picked !== "none") layout = picked
@@ -86,7 +87,9 @@ export async function createSession(ctx: TmuxVerbContext, input: CreateSessionIn
   } catch(error) {
     throw usageError(error instanceof Error ? error.message : String(error))
   }
-  const layout = input.layout !== undefined ? await readLayout(ctx.settings.home, input.layout) : undefined
+  const layoutName = input.layout
+  const stored = layoutName === undefined ? undefined : await withRecords(ctx.binPath, (call) => readLayout(call, layoutName))
+  const layout = stored === undefined ? undefined : parseLayout(stored.data, `layout ${stored.name}`)
   if (layout) {
     for (const window of layout.windows) {
       for (const [index, pane] of window.panes.entries()) {
@@ -115,14 +118,10 @@ export async function createSession(ctx: TmuxVerbContext, input: CreateSessionIn
       const placeholder = await ctx.tmux.windows.find(input.name, PLACEHOLDER_WINDOW)
       if (placeholder) await ctx.tmux.windows.close(placeholder.id)
     }
-    await writeSessionRecord(ctx.settings.home, {
-      version: 1,
-      session: input.name,
-      profile: profile.name,
-      hookBin: ctx.binPath,
-      ...(input.layout !== undefined ? { layout: input.layout } : {}),
-      createdAt: new Date().toISOString(),
-    })
+    const storedRecord = { version: 1 as const, session: input.name, profile: profile.name, hookBin: ctx.binPath,
+      ...(input.layout !== undefined ? { layout: input.layout } : {}), createdAt: new Date().toISOString() }
+    await withRecords(ctx.binPath, (call) => saveSessionRecord(call, input.name,
+      { content: serializeSessionRecord(storedRecord), data: sessionRecordData(storedRecord) }, true))
   } catch(error) {
     // Best-effort cleanup; the original failure is the one worth reporting.
     await ctx.tmux.sessions.kill(input.name).catch(() => undefined)
