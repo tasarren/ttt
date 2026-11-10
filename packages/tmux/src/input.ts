@@ -49,23 +49,28 @@ export class Input {
   /**
    * Clears the target's input line, bracket-pastes `text` through a private buffer, then presses Enter.
    * Waits for 2 s of screen quiet first (a human typing or the agent streaming both defer the
-   * paste, silently); `quiet: false` skips the gate for urgent delivery.
+   * paste, silently); `quiet: false` skips the gate for urgent delivery. Every step checks `signal`;
+   * an abort stops the attempt, drops the buffer and reports uncertainty to the caller.
    */
-  async sendText(target: string, text: string, opts?: { quiet?: boolean }): Promise<void> {
-    if (opts?.quiet ?? true) await this.screen.waitForQuiet(target)
+  async sendText(target: string, text: string, opts?: { quiet?: boolean; signal?: AbortSignal }): Promise<void> {
+    const signal = opts?.signal
+    signal?.throwIfAborted()
+    if (opts?.quiet ?? true) await this.screen.waitForQuiet(target, undefined, signal)
     const { inputSettleMs, postPasteMs, enterPresses, postSendMs } = this.options
     await this.run(["send-keys", "-t", target, Key.ClearLine])
-    if (inputSettleMs > 0) await sleep(inputSettleMs)
+    if (inputSettleMs > 0) await sleep(inputSettleMs, undefined, { signal })
+    signal?.throwIfAborted()
     await this.requireLive(target)
     const buffer = await this.fillBuffer(text)
     try {
       await this.pasteBuffer(buffer, target, true)
-      if (postPasteMs > 0) await sleep(postPasteMs)
+      if (postPasteMs > 0) await sleep(postPasteMs, undefined, { signal })
       for (let press = 0; press < enterPresses; press += 1) {
+        signal?.throwIfAborted()
         await this.run(["send-keys", "-t", target, Key.Enter])
-        if (postPasteMs > 0 && press + 1 < enterPresses) await sleep(postPasteMs)
+        if (postPasteMs > 0 && press + 1 < enterPresses) await sleep(postPasteMs, undefined, { signal })
       }
-      if (postSendMs > 0) await sleep(postSendMs)
+      if (postSendMs > 0) await sleep(postSendMs, undefined, { signal })
     } finally {
       await this.dropBuffer(buffer)
     }
