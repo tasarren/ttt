@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { and, eq } from "drizzle-orm"
+import { and, eq, sql } from "drizzle-orm"
 
 import type { BoardDatabase, BoardTransaction } from "../database.ts"
 import { RuntimeBindingKind, runtimeBindings, sessions, teammates, tmuxSessionBindings } from "../schema.ts"
@@ -97,13 +97,32 @@ function allocateName(tx: BoardTransaction, sessionId: string, requested: string
   }
 }
 
+/** Parses the boot ID a stored binding was observed under; malformed evidence is uncertainty. */
+function descriptorBootId(descriptor: string): string | undefined {
+  try {
+    const value = JSON.parse(descriptor) as { server?: { bootId?: unknown } }
+    return typeof value.server?.bootId === "string" ? value.server.bootId : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function connectSession(tx: BoardTransaction, claim: RegistrationClaimV1, now: string): { session: typeof sessions.$inferSelect; created: boolean } {
   const byDescriptor = sessionByDescriptor(tx, claim.evidence)
   if (byDescriptor !== undefined) return { session: byDescriptor, created: false }
   const byName = tx.select().from(sessions).where(eq(sessions.nameKey, claim.session.toLowerCase())).get()
   if (byName !== undefined) {
-    // A different live generation under a known durable name is uncertainty until absence is proven.
-    if (activeSessionBinding(tx, byName.id) !== undefined) fail(OperationCode.IdentityUncertain)
+    const binding = activeSessionBinding(tx, byName.id)
+    if (binding !== undefined) {
+      const storedBoot = descriptorBootId(binding.descriptor)
+      // A different boot ID is verified absence: the reboot ended every process of the old boot.
+      // ponytail: a same-boot new generation is uncertainty; absence needs /proc/<old pid>/stat.
+      // The inventory-owned verifier lands before the TASK-30 cutover, then this ceiling is removed.
+      if (storedBoot === undefined || storedBoot === claim.evidence.server.bootId) fail(OperationCode.IdentityUncertain)
+      tx.update(tmuxSessionBindings).set({ active: false }).where(eq(tmuxSessionBindings.id, binding.id)).run()
+      tx.update(runtimeBindings).set({ active: false }).where(and(eq(runtimeBindings.active, true),
+        sql`${runtimeBindings.teammateId} in (select id from teammates where session_id = ${byName.id})`)).run()
+    }
     tx.insert(tmuxSessionBindings).values({
       id: randomUUID(), sessionId: byName.id, descriptor: sessionDescriptor(claim.evidence),
       sessionObjectId: claim.evidence.session.id, sessionCreated: claim.evidence.session.created,

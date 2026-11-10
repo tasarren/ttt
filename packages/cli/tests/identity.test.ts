@@ -246,6 +246,39 @@ test("a server restart with socket reuse is uncertainty, not vacancy", async() =
   assert.equal(before.messages, 1)
 })
 
+test("a different boot ID is verified absence and reconnects the same session", async() => {
+  const { socket, tmux } = await server("reboot", [], ["X"])
+  const { db, ops, identity } = await database()
+  const a = await paneOf(socket, "A:A")
+  const x = await paneOf(socket, "A:X")
+  const originalX = await claim(tmux, x, "A", "X")
+  const first = ops.execute(send({ incarnation: db.incarnation, registration: {
+    actor: await claim(tmux, a, "A", "A"), targets: [{ position: 0, claim: originalX }],
+  }, targets: 1 }))
+  const oldX = first.resolved?.targets[0]
+  assert.ok(oldX)
+  const before = counts(db)
+  const fake = "00000000-0000-4000-8000-000000000000"
+  const staleClaim = { ...originalX, evidence: { ...originalX.evidence, server: { ...originalX.evidence.server, bootId: fake } } }
+  db.write((tx) => {
+    const boot = originalX.evidence.server.bootId
+    tx.run(sql`update tmux_session_bindings set descriptor = replace(descriptor, ${boot}, ${fake})`)
+    tx.run(sql`update runtime_bindings set descriptor = replace(descriptor, ${boot}, ${fake})`)
+    return { value: undefined, changed: false }
+  })
+  assert.notEqual(identity.resolve(staleClaim), null, "the stale binding still matches its own evidence")
+  const reply = ops.execute(read({ incarnation: db.incarnation, registration: { actor: await claim(tmux, x, "A", "X"), targets: [] } }))
+  assert.ok(reply.resolved)
+  assert.equal(reply.resolved.actor.teammateId, oldX.teammateId)
+  assert.equal(identity.resolve(staleClaim), null, "the rebooted-away binding is inactive")
+  assert.equal(counts(db).sessions, before.sessions)
+  assert.equal(counts(db).teammates, before.teammates)
+  assert.equal(counts(db).bindings, before.bindings + 1, "only the reconnecting seat adds a binding")
+  assert.equal(counts(db).sessionBindings, before.sessionBindings + 1)
+  if (reply.result.op !== "read") throw new Error("expected a read result")
+  assert.equal(reply.result.data.items.length, before.messages, "queued mail stays reachable")
+})
+
 test("moving a pane never transfers its mailbox to the new session", async() => {
   const { socket, tmux } = await server("move", ["B"], ["X"])
   const { db, ops, identity } = await database()
