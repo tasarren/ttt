@@ -4,10 +4,23 @@ import { copyFile, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
+import { setTimeout as sleep } from "node:timers/promises"
 import { promisify } from "node:util"
 
 const exec = promisify(execFile)
 const BIN = new URL("../src/ttt.ts", import.meta.url).pathname
+
+/** Shell prompts arrive after the pane exists; wait for two equal non-empty captures. */
+async function settledCapture(capture: () => Promise<string>): Promise<string> {
+  let previous = ""
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const current = await capture()
+    if (current !== "" && current === previous) return current
+    previous = current
+    await sleep(20)
+  }
+  return previous
+}
 
 test("tmux.enabled false refuses tmux operations before effects, help still works", async() => {
   const root = await mkdtemp(join(tmpdir(), "ttt-off-"))
@@ -40,7 +53,7 @@ test("tmux.enabled false inside a live pane stamps, pastes and stores nothing", 
     const b = await tmux("new-window", "-t", "off", "-n", "B", "-P", "-F", "#{pane_id}", "sh")
     const a = await tmux("display-message", "-p", "-t", "off:A", "#{pane_id}")
     const env: NodeJS.ProcessEnv = { ...process.env, TTT_HOME: root, TMUX: `${await tmux("display-message", "-p", "#{socket_path}")},0,0`, TMUX_PANE: a }
-    const before = await tmux("capture-pane", "-p", "-t", b)
+    const before = await settledCapture(() => tmux("capture-pane", "-p", "-t", b))
     for (const args of [["send", "B", "--", "hello"], ["read"], ["windows"], ["capture", "B"]]) {
       await assert.rejects(exec(process.execPath, [BIN, ...args], { env, cwd: root }), (error: { code?: number; stderr?: string }) => {
         assert.equal(error.code, 2, args.join(" "))
