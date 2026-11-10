@@ -26,6 +26,8 @@ the `0.2.0` date records local release preparation, pending publication.
 
 ### Changed
 
+- Refuse an ambiguous tmux caller: when a pane is linked into more than one session, `ttt` reports the
+  conflict instead of choosing a session by focus, row order or readable label.
 - Read configuration from `~/.ttt/config.jsonc` (or `config.json`); `config.jsonc` wins and a malformed
   one fails instead of falling back. `settings.jsonc`/`settings.json` are no longer read. `boardRoot` and
   `lock` are removed (boards live in `<TTT_HOME>/boards`). New `tmux.enabled` (default `true`): `false`

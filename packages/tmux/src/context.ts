@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises"
 
-import type { Inventory } from "./inventory.ts"
+import type { Inventory, LivePane } from "./inventory.ts"
 import type { TmuxRunner } from "./runner.ts"
 
 /** Returns our own ancestor PIDs. Injectable so unit tests never read the real process tree. */
@@ -66,8 +66,9 @@ export class Identity {
     const chain: number[] = await this.ancestors().catch(() => [])
     if (chain.length > 0) {
       const live = await this.inventory.listAllPanes().catch(() => [])
-      const hit = live.find((candidate) => chain.includes(candidate.pid))
-      if (hit) {
+      const hits = live.filter((candidate) => chain.includes(candidate.pid))
+      if (hits.length > 0) {
+        const hit = soleMembership(hits)
         return { session: hit.session, windowName: hit.window, windowId: hit.windowId, paneId: hit.pane, via: DetectionSource.PidWalk }
       }
     }
@@ -77,8 +78,33 @@ export class Identity {
       if (!session || !windowName || !windowId || !paneId) {
         throw new Error(`unexpected tmux context: ${JSON.stringify(line)}`)
       }
+      const live = await this.inventory.listAllPanes()
+      const hits = live.filter((candidate) => candidate.pane === paneId)
+      if (hits.length > 0) {
+        const hit = soleMembership(hits)
+        return { session: hit.session, windowName: hit.window, windowId: hit.windowId, paneId: hit.pane, via: DetectionSource.PaneEnv }
+      }
       return { session, windowName, windowId, paneId, via: DetectionSource.PaneEnv }
     }
     throw new Error("ttt cannot tell which tmux pane you are in (no pane ancestry, no TMUX_PANE); pass --session SESSION --from WINDOW")
   }
+}
+
+/**
+ * The one pane a set of rows describes. A pane that lives in several sessions (a linked window)
+ * is ambiguous: refusing beats using focus, the first row or a readable label.
+ */
+function soleMembership(hits: LivePane[]): LivePane {
+  const panes = new Set(hits.map((hit) => hit.pane))
+  const sessions = new Set(hits.map((hit) => hit.session))
+  const [onlyPane] = panes
+  if (panes.size > 1) {
+    throw new Error(`ttt refuses to guess: one process ancestry matches several tmux panes (${[...panes].join(", ")})`)
+  }
+  if (sessions.size > 1) {
+    throw new Error(`ttt refuses to guess: pane ${onlyPane ?? "?"} is linked into several tmux sessions (${[...sessions].join(", ")}); pass --session SESSION --from NAME`)
+  }
+  const [hit] = hits
+  if (hit === undefined) throw new Error("ttt refuses to guess: no tmux pane evidence")
+  return hit
 }

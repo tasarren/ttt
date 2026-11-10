@@ -1,10 +1,33 @@
 import assert from "node:assert/strict"
-import { test } from "node:test"
+import { execFile } from "node:child_process"
+import { after, test } from "node:test"
+import { setTimeout as sleep } from "node:timers/promises"
+import { promisify } from "node:util"
 
-import { Tmux, TmuxError, TmuxFailure, parsePaneAddress, resolveAgent } from "../src/index.ts"
+import { IdentityEvidenceError, Tmux, TmuxError, TmuxFailure, createRunner, parsePaneAddress, resolveAgent } from "../src/index.ts"
 import type { LivePane, TmuxOptions } from "../src/index.ts"
 
 const NO_WAIT: TmuxOptions = { inputSettleMs: 0, postPasteMs: 0, enterPresses: 2, postSendMs: 0 }
+const execFileAsync = promisify(execFile)
+
+/** Private servers this file started; only these are ever killed. */
+const OWNED_SERVERS: string[] = []
+
+async function tmuxRaw(socket: string, ...args: string[]): Promise<string> {
+  return (await execFileAsync("tmux", ["-L", socket, ...args])).stdout
+}
+
+/** A private server with one session A; its socket name is unique to this process. */
+async function startServer(name: string): Promise<{ socket: string; tmux: Tmux }> {
+  const socket = `ttt-task18-${process.pid}-${name}`
+  OWNED_SERVERS.push(socket)
+  await tmuxRaw(socket, "-f", "/dev/null", "new-session", "-d", "-s", "A", "-n", "A", "-x", "80", "-y", "24", "sh")
+  return { socket, tmux: new Tmux(NO_WAIT, createRunner({ socket })) }
+}
+
+after(async() => {
+  for (const socket of OWNED_SERVERS) await tmuxRaw(socket, "kill-server").catch(() => undefined)
+})
 
 function fakeTmux(replies: Record<string, string> = {}, ancestors: number[] = []): { tmux: Tmux; calls: string[][] } {
   const calls: string[][] = []
@@ -226,4 +249,128 @@ test("waitForQuiet restarts the run on change and gives up at the cap", async() 
   const started = Date.now()
   await busy.screen.waitForQuiet("%1", { sampleMs: 1, samples: 100, capMs: 30 })
   assert.ok(Date.now() - started < 5_000, "the cap ends the wait")
+})
+
+function sessionKey(session: { id: string; created: string }): string {
+  return `${session.id}/${session.created}`
+}
+
+test("identitySnapshot keeps continuity across a session rename and a case-only rename", { timeout: 120_000 }, async() => {
+  const { socket, tmux } = await startServer("rename")
+  const before = await tmux.inventory.identitySnapshot()
+  const original = before.sessions[0]!
+  assert.equal(original.name, "A")
+  assert.match(before.server.socketPath, /^\//)
+  assert.match(before.server.startTime, /^\d+$/)
+  await tmuxRaw(socket, "rename-session", "-t", "A", "C")
+  const renamed = await tmux.inventory.identitySnapshot()
+  assert.deepEqual(renamed.server, before.server)
+  assert.equal(sessionKey(renamed.sessions[0]!), sessionKey(original))
+  assert.equal(renamed.sessions[0]!.name, "C")
+  assert.equal(renamed.panes[0]!.id, before.panes[0]!.id)
+  assert.equal(renamed.panes[0]!.windowId, before.panes[0]!.windowId)
+  assert.deepEqual(renamed.panes[0]!.memberships.map((membership) => membership.name), ["C"])
+  await tmuxRaw(socket, "rename-session", "-t", "C", "c")
+  const cased = await tmux.inventory.identitySnapshot()
+  assert.deepEqual(cased.server, before.server)
+  assert.equal(sessionKey(cased.sessions[0]!), sessionKey(original))
+  assert.equal(cased.sessions[0]!.name, "c")
+  assert.equal((await tmux.inventory.identifyPane(before.panes[0]!.id)).memberships[0]!.name, "c")
+})
+
+test("identitySnapshot leaves both sessions intact when a rename collides", { timeout: 120_000 }, async() => {
+  const { socket, tmux } = await startServer("collide")
+  await tmuxRaw(socket, "new-session", "-d", "-s", "B", "-n", "B", "-x", "80", "-y", "24", "sh")
+  const before = await tmux.inventory.identitySnapshot()
+  await assert.rejects(tmuxRaw(socket, "rename-session", "-t", "A", "B"), /duplicate session/)
+  assert.deepEqual(await tmux.inventory.identitySnapshot(), before)
+})
+
+test("identitySnapshot distinguishes a recreated session name from the renamed history", { timeout: 120_000 }, async() => {
+  const { socket, tmux } = await startServer("recreate")
+  const original = await tmux.inventory.identitySnapshot()
+  const originalSession = original.sessions[0]!
+  const originalPane = original.panes[0]!
+  await tmuxRaw(socket, "rename-session", "-t", "A", "C")
+  await tmuxRaw(socket, "new-session", "-d", "-s", "A", "-n", "A", "-x", "80", "-y", "24", "sh")
+  const recreated = await tmux.inventory.identitySnapshot()
+  const history = recreated.sessions.find((session) => session.name === "C")
+  const fresh = recreated.sessions.find((session) => session.name === "A")
+  if (history === undefined || fresh === undefined) throw new Error("expected the renamed and the recreated session")
+  assert.equal(sessionKey(history), sessionKey(originalSession))
+  assert.notEqual(fresh.id, originalSession.id)
+  assert.deepEqual((await tmux.inventory.identifyPane(originalPane.id)).memberships.map((membership) => membership.name), ["C"])
+  assert.equal(recreated.panes.filter((pane) => pane.memberships.some((membership) => membership.id === fresh.id)).length, 1)
+})
+
+test("identitySnapshot keeps a reused socket and tmux ids distinct by server generation", { timeout: 120_000 }, async() => {
+  const { socket, tmux } = await startServer("restart")
+  const before = await tmux.inventory.identitySnapshot()
+  await tmuxRaw(socket, "kill-server")
+  await sleep(100)
+  await tmuxRaw(socket, "-f", "/dev/null", "new-session", "-d", "-s", "A", "-n", "A", "-x", "80", "-y", "24", "sh")
+  const after = await tmux.inventory.identitySnapshot()
+  assert.equal(after.server.socketPath, before.server.socketPath, "the socket path is the same endpoint")
+  assert.equal(after.server.bootId, before.server.bootId, "the host did not reboot")
+  assert.equal(after.sessions[0]!.id, before.sessions[0]!.id, "tmux reuses $0 on a fresh server")
+  assert.equal(after.panes[0]!.id, before.panes[0]!.id, "tmux reuses %0 on a fresh server")
+  assert.equal(after.panes[0]!.windowId, before.panes[0]!.windowId, "tmux reuses @0 on a fresh server")
+  assert.equal(after.panes[0]!.windowName, "A")
+  assert.ok(BigInt(after.server.startTime) > BigInt(before.server.startTime), "the new process started later")
+  assert.notEqual(`${after.server.pid}:${after.server.startTime}`, `${before.server.pid}:${before.server.startTime}`)
+})
+
+test("identifyPane reports a moved pane's new membership and window", { timeout: 120_000 }, async() => {
+  const { socket, tmux } = await startServer("move")
+  await tmuxRaw(socket, "new-window", "-d", "-t", "A:", "-n", "X", "sh")
+  await tmuxRaw(socket, "new-session", "-d", "-s", "B", "-n", "B", "-x", "80", "-y", "24", "sh")
+  const before = await tmux.inventory.identitySnapshot()
+  const moved = before.panes.find((pane) => pane.windowName === "X")
+  const target = before.panes.find((pane) => pane.windowName === "B")
+  if (moved === undefined || target === undefined) throw new Error("expected the moving and the target pane")
+  await tmuxRaw(socket, "join-pane", "-s", moved.id, "-t", target.windowId)
+  const verified = await tmux.inventory.identifyPane(moved.id)
+  assert.equal(verified.id, moved.id, "the pane object survives the move")
+  assert.notEqual(verified.windowId, moved.windowId)
+  assert.deepEqual(verified.memberships.map((membership) => membership.name), ["B"])
+  assert.deepEqual(moved.memberships.map((membership) => membership.name), ["A"])
+})
+
+test("identitySnapshot reports linked memberships and detect refuses the ambiguity", { timeout: 120_000 }, async() => {
+  const { socket, tmux } = await startServer("linked")
+  await tmuxRaw(socket, "new-session", "-d", "-s", "B", "-n", "B", "-x", "80", "-y", "24", "sh")
+  await tmuxRaw(socket, "link-window", "-s", "A:0", "-t", "B:")
+  const snapshot = await tmux.inventory.identitySnapshot()
+  const linked = snapshot.panes.find((pane) => pane.memberships.length === 2)
+  if (linked === undefined) throw new Error("expected the linked pane to report two memberships")
+  assert.deepEqual(linked.memberships.map((membership) => membership.name), ["A", "B"])
+  const live = await tmux.inventory.listAllPanes()
+  const pidOf = (paneId: string): number => {
+    const found = live.find((pane) => pane.pane === paneId)?.pid
+    if (found === undefined) throw new Error(`pane ${paneId} has no live pid`)
+    return found
+  }
+  const ambiguous = new Tmux(NO_WAIT, createRunner({ socket }), async() => [pidOf(linked.id)])
+  await assert.rejects(ambiguous.identity.detect(undefined), /linked into several tmux sessions/)
+  const unique = snapshot.panes.find((pane) => pane.memberships.length === 1)
+  if (unique === undefined) throw new Error("expected a pane with one membership")
+  const clear = new Tmux(NO_WAIT, createRunner({ socket }), async() => [pidOf(unique.id)])
+  assert.equal((await clear.identity.detect(undefined)).session, unique.memberships[0]!.name)
+})
+
+test("identitySnapshot fails closed on unusable process, socket or tmux evidence", { timeout: 120_000 }, async() => {
+  const { tmux } = await startServer("failclosed")
+  const snapshot = await tmux.inventory.identitySnapshot()
+  const socketPath = snapshot.server.socketPath
+  const serverPid = snapshot.server.pid
+  const inventoryWith = (reply: (args: string[]) => string) => new Tmux(NO_WAIT, async(args) => reply(args)).inventory
+  await assert.rejects(inventoryWith(() => `${socketPath}\t99999999\n`).identitySnapshot(), (error: unknown) => {
+    return error instanceof IdentityEvidenceError && /cannot read \/proc\/99999999\/stat/.test(error.message)
+  })
+  await assert.rejects(inventoryWith(() => `${process.execPath}\t${serverPid}\n`).identitySnapshot(), /is not a Unix socket/)
+  await assert.rejects(inventoryWith(() => "garbage\n").identitySnapshot(), /unexpected tmux server evidence/)
+  await assert.rejects(
+    inventoryWith((args) => args[0] === "display-message" ? `${socketPath}\t${serverPid}\n` : "broken\n").identitySnapshot(),
+    /unexpected tmux session evidence/,
+  )
 })
