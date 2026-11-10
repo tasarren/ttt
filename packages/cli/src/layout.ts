@@ -1,8 +1,8 @@
-import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises"
+import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
-import { assertName, isErrno } from "@ttt/board"
+import { assertName, canonicalJson, isErrno } from "@ttt/board"
 import { parse, printParseErrorCode } from "jsonc-parser"
 import type { ParseError } from "jsonc-parser"
 
@@ -45,6 +45,38 @@ export interface LayoutPane {
   source?: "process" | "tree"
 }
 
+/** A validated layout record ready for the DB: exact source bytes plus the canonical parsed model. */
+export interface LayoutRecord {
+  version: 1
+  content: string
+  data: string
+  sourceSession?: string
+}
+
+/** Validate JSONC text and keep it byte-exact while deriving the canonical model. */
+export function layoutRecord(text: string, file: string): LayoutRecord {
+  const layout = parseLayout(text, file)
+  return { version: 1, content: text, data: canonicalJson(layout),
+    ...(layout.session === undefined ? {} : { sourceSession: layout.session }) }
+}
+
+export function serializeLayout(layout: Layout): string {
+  return `${JSON.stringify(layout, null, 2)}\n`
+}
+
+/** Publish exact saved/imported text to a user path; refuse an existing destination without `force`. */
+export async function writeExportedText(path: string, content: string, options: { force: boolean }): Promise<void> {
+  if (!options.force && await exists(path)) throw new CliError(`${path} already exists; pass --force to overwrite`, 2)
+  const temporary = `${path}.tmp.${process.pid}`
+  try {
+    await writeFile(temporary, content, "utf8")
+    await rename(temporary, path)
+  } catch(error) {
+    await rm(temporary, { force: true }).catch(() => undefined)
+    throw error
+  }
+}
+
 export function layoutsRoot(home: string): string {
   return join(home, "layouts")
 }
@@ -82,7 +114,7 @@ export async function writeLayout(home: string, name: string, layout: Layout, op
   await mkdir(layoutsRoot(home), { recursive: true })
   if (!options.force && await exists(path)) throw new CliError(`layout ${name} already exists; pass --force to overwrite`)
   const temporary = `${path}.tmp.${process.pid}`
-  await writeFile(temporary, `${JSON.stringify(layout, null, 2)}\n`, "utf8")
+  await writeFile(temporary, serializeLayout(layout), "utf8")
   await rename(temporary, path)
   return path
 }

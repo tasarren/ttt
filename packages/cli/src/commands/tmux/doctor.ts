@@ -7,7 +7,8 @@ import type { OptionCheck, SetupProfile, TreePane, TreeSession, TreeWindow } fro
 import { parseCommandArgs } from "../../args.ts"
 import { CliError, usageError } from "../../cli-error.ts"
 import type { HarnessSettings } from "../../harnesses.ts"
-import { readSessionRecord } from "../../session-record.ts"
+import { readSessionRecord, withRecords } from "../../client/records.ts"
+import { parseSessionRecordText } from "../../session-record.ts"
 import { SkillState, skillInstalls } from "../../skill-status.ts"
 import type { TmuxVerb, TmuxVerbContext } from "../../tmux-context.ts"
 
@@ -102,8 +103,9 @@ async function profileOf(ctx: TmuxVerbContext, session: string): Promise<{ profi
   }
   const profile = PROFILES[name]
   if (!profile) return { profile: undefined, findings: [{ severity: Severity.Fail, subject: "setup", detail: `session claims profile ${name}, which this ttt does not know` }] }
-  const record = await readSessionRecord(ctx.settings.home, session)
-  const findings: Finding[] = [{ severity: Severity.Ok, subject: "setup", detail: `profile ${profile.name}${record ? `, recorded ${record.createdAt}` : " (no session record on disk)"}` }]
+  const stored = await withRecords(ctx.binPath, (call) => readSessionRecord(call, session))
+  const record = stored === undefined ? undefined : parseSessionRecordText(stored.data, `session record ${stored.session}`)
+  const findings: Finding[] = [{ severity: Severity.Ok, subject: "setup", detail: `profile ${profile.name}${record ? `, recorded ${record.createdAt}` : " (no session record stored)"}` }]
   if (record) {
     await access(record.hookBin).catch(() => {
       findings.push({ severity: Severity.Fail, subject: "hook", detail: `hook binary ${record.hookBin} no longer exists; new windows silently stay unnormalized`, fix: "recreate the session with ttt tmux setup, or reinstall ttt at that path" })

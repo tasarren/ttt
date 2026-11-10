@@ -331,3 +331,45 @@ export const importLedger = sqliteTable("import_ledger", {
   check("import_ledger_imported_at", stamp(t.importedAt)),
   check("import_ledger_source_digest", sha256(t.sourceDigest)),
 ])
+
+/** A saved tmux layout: stable name, exact JSONC bytes, canonical parsed data and a revision. */
+export const layouts = sqliteTable("layouts", {
+  name: text("name").primaryKey(),
+  version: integer("version").notNull(),
+  revision: integer("revision").notNull(),
+  content: text("content").notNull(),
+  data: text("data").notNull(),
+  sourceSession: text("source_session"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (t) => [
+  check("layouts_key", present(t.name)),
+  check("layouts_name", name(t.name)),
+  check("layouts_version", sql`${t.version} = 1`),
+  check("layouts_revision", sql`${t.revision} >= 1`),
+  check("layouts_content", sql`${t.content} <> ''`),
+  check("layouts_data", sql`${t.data} <> ''`),
+  check("layouts_source_session", sql`${t.sourceSession} is null or ${t.sourceSession} <> ''`),
+  check("layouts_created_at", stamp(t.createdAt)),
+  check("layouts_updated_at", stamp(t.updatedAt)),
+])
+
+/** What `ttt tmux setup` wrote for one session, with exact source text and a revision. */
+export const sessionRecords = sqliteTable("session_records", {
+  session: text("session").primaryKey(),
+  version: integer("version").notNull(),
+  revision: integer("revision").notNull(),
+  content: text("content").notNull(),
+  data: text("data").notNull(),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (t) => [
+  check("session_records_key", present(t.session)),
+  check("session_records_session", name(t.session)),
+  check("session_records_version", sql`${t.version} = 1`),
+  check("session_records_revision", sql`${t.revision} >= 1`),
+  check("session_records_content", sql`${t.content} <> ''`),
+  check("session_records_data", sql`${t.data} <> ''`),
+  check("session_records_created_at", stamp(t.createdAt)),
+  check("session_records_updated_at", stamp(t.updatedAt)),
+])

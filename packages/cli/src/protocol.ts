@@ -63,6 +63,7 @@ export type SocketStamp = { socket: string; live: string[] }
 export type WorkerJob =
   | { kind: "job"; jobId: number; type: "execute"; callId: string; value: unknown; stamp: SocketStamp }
   | { kind: "job"; jobId: number; type: "query" | "lookup"; callId: string; value: unknown }
+  | { kind: "job"; jobId: number; type: "records"; callId: string; value: unknown }
   | { kind: "job"; jobId: number; type: "chunk"; header: StreamHeader; body: BodySummary; offset: number }
 export type JobDone = { kind: "done"; jobId: number; frame: string; stream: StreamPlan | null }
 

@@ -24,6 +24,7 @@ export const WakeReason = { Commit: "commit", Timeout: "timeout", Drain: "drain"
 export type WakeReason = (typeof WakeReason)[keyof typeof WakeReason]
 type Work =
   | { type: "execute" | "query" | "lookup"; value: unknown }
+  | { type: "records"; value: unknown }
   | { type: "chunk"; plan: StreamPlan; body: number; offset: number }
   | { type: "end"; plan: StreamPlan }
 type Job = { call: Call; reserved: number; work: Work }
@@ -190,7 +191,10 @@ export class Dispatcher {
     // A duplicate callId, control or application, cannot be answered without hijacking the outstanding call.
     if (isUuid(callId) && conn.calls.has(callId)) { this.refuse(conn, OperationCode.InvalidRequest, size); return }
     if (own(value, "op") === "watch" && own(value, "inputVersion") === undefined) { this.park(conn, callId, value, size); return }
-    const type = own(value, "inputVersion") !== undefined ? "execute" : own(value, "queryVersion") !== undefined ? "query" : own(value, "op") === "result" ? "lookup" : null
+    const type = own(value, "inputVersion") !== undefined ? "execute"
+      : own(value, "queryVersion") !== undefined ? "query"
+        : own(value, "op") === "result" ? "lookup"
+          : own(value, "recordsVersion") !== undefined ? "records" : null
     if (type === null) { this.control(conn, bytes, size); return }
     if (!isUuid(callId)) { this.refuse(conn, OperationCode.InvalidRequest, size); return }
     let code: string | null = own(value, "v") !== 1 ? OperationCode.UnsupportedVersion : this.closing ? TransportCode.Draining : this.options.unavailable()
@@ -205,7 +209,9 @@ export class Dispatcher {
     conn.jobs++
     this.jobs++
     conn.calls.add(callId)
-    this.enqueue(type === "execute" ? this.writer : this.readers, { call: { conn, callId, bytes: size, inputHeld: true }, reserved: 0, work })
+    const recordOp = own(value, "op")
+    const recordWrite = type === "records" && typeof recordOp === "string" && recordOp.endsWith(".put")
+    this.enqueue(type === "execute" || recordWrite ? this.writer : this.readers, { call: { conn, callId, bytes: size, inputHeld: true }, reserved: 0, work })
     this.pump()
   }
 

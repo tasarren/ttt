@@ -21,6 +21,26 @@ CREATE TABLE `import_ledger` (
 	CONSTRAINT "import_ledger_source_digest" CHECK(length("source_digest") = 64 and "source_digest" not glob '*[^0-9a-f]*')
 );
 --> statement-breakpoint
+CREATE TABLE `layouts` (
+	`name` text PRIMARY KEY,
+	`version` integer NOT NULL,
+	`revision` integer NOT NULL,
+	`content` text NOT NULL,
+	`data` text NOT NULL,
+	`source_session` text,
+	`created_at` text NOT NULL,
+	`updated_at` text NOT NULL,
+	CONSTRAINT "layouts_key" CHECK("name" is not null),
+	CONSTRAINT "layouts_name" CHECK("name" <> '' and "name" not glob '*[^A-Za-z0-9_-]*'),
+	CONSTRAINT "layouts_version" CHECK("version" = 1),
+	CONSTRAINT "layouts_revision" CHECK("revision" >= 1),
+	CONSTRAINT "layouts_content" CHECK("content" <> ''),
+	CONSTRAINT "layouts_data" CHECK("data" <> ''),
+	CONSTRAINT "layouts_source_session" CHECK("source_session" is null or "source_session" <> ''),
+	CONSTRAINT "layouts_created_at" CHECK("created_at" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'),
+	CONSTRAINT "layouts_updated_at" CHECK("updated_at" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z')
+);
+--> statement-breakpoint
 CREATE TABLE `mailbox_sequences` (
 	`teammate_id` text PRIMARY KEY,
 	`next_seq` integer NOT NULL,
@@ -151,6 +171,24 @@ CREATE TABLE `runtime_bindings` (
 	CONSTRAINT "runtime_bindings_descriptor" CHECK("descriptor" <> ''),
 	CONSTRAINT "runtime_bindings_active" CHECK("active" in (0, 1)),
 	CONSTRAINT "runtime_bindings_created_at" CHECK("created_at" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z')
+);
+--> statement-breakpoint
+CREATE TABLE `session_records` (
+	`session` text PRIMARY KEY,
+	`version` integer NOT NULL,
+	`revision` integer NOT NULL,
+	`content` text NOT NULL,
+	`data` text NOT NULL,
+	`created_at` text NOT NULL,
+	`updated_at` text NOT NULL,
+	CONSTRAINT "session_records_key" CHECK("session" is not null),
+	CONSTRAINT "session_records_session" CHECK("session" <> '' and "session" not glob '*[^A-Za-z0-9_-]*'),
+	CONSTRAINT "session_records_version" CHECK("version" = 1),
+	CONSTRAINT "session_records_revision" CHECK("revision" >= 1),
+	CONSTRAINT "session_records_content" CHECK("content" <> ''),
+	CONSTRAINT "session_records_data" CHECK("data" <> ''),
+	CONSTRAINT "session_records_created_at" CHECK("created_at" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'),
+	CONSTRAINT "session_records_updated_at" CHECK("updated_at" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z')
 );
 --> statement-breakpoint
 CREATE TABLE `sessions` (

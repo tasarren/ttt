@@ -104,6 +104,7 @@ async function show(options: { store: RecoveryStore; output: RecoveryOutput; req
             case "INCOMPATIBLE_RESULT": return { kind: "incompatible", reason: found.code }
             default: return { kind: "rejected", code: found.code }
           }
+        case "records": return { kind: "rejected", code: "INVALID_RESPONSE" }
         case "result": {
           const data = (found.result as { op: string; data: { empty?: unknown } })
           return { kind: "retained", outcome: found.outcome, empty: data.op === "read" && data.data.empty === true, result: found.result, nextRequestId: found.nextRequestId }

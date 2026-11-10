@@ -2,8 +2,8 @@ import { createHash, randomUUID } from "node:crypto"
 import { createConnection } from "node:net"
 import type { Socket } from "node:net"
 import { join } from "node:path"
-import { CHUNK_LIMIT, OperationCode, REQUEST_LIMIT, RESULT_LIMIT, bodyReferences, canonicalJson, decodeObserved, decodeResult, decodeRetained, tmuxServerEvidence } from "@ttt/board"
-import type { BodyReferenceV1, QueryV1, RegistrationV1, RequestV1, ResolvedRefsV1, TmuxServerEvidenceV1 } from "@ttt/board"
+import { CHUNK_LIMIT, OperationCode, REQUEST_LIMIT, RESULT_LIMIT, SavedRecordErrorCode, bodyReferences, canonicalJson, decodeObserved, decodeRecordsResult, decodeResult, decodeRetained, tmuxServerEvidence } from "@ttt/board"
+import type { BodyReferenceV1, QueryV1, RecordsRequestV1, RegistrationV1, RequestV1, ResolvedRefsV1, TmuxServerEvidenceV1 } from "@ttt/board"
 import { CliError } from "../cli-error.ts"
 import { CHUNK_FRAME_LIMIT, CONNECTION_INPUT_LIMIT, CONNECTION_JOB_LIMIT, PROGRESS_TIMEOUT_MS, TransportCode, isUuid } from "../protocol.ts"
 
@@ -16,10 +16,12 @@ export type ApiCall =
   | { type: "lookup"; incarnation: string; requestId: string; request: ClaimedRequest | null }
   /** Park until another connection's commit, the timeout or drain. Has no effect on the store. */
   | { type: "watch"; timeoutMs: number }
+  | { type: "records"; request: RecordsRequestV1 }
 export type ApiOutcome =
   | { kind: "wake"; reason: "commit" | "timeout" | "drain" }
   | { kind: "result"; outcome: "committed" | "replay" | "observed"; requestId: string | null; incarnation: string; result: unknown; nextRequestId: string | null }
   | { kind: "missing"; requestId: string; incarnation: string }
+  | { kind: "records"; op: string; result: unknown }
   | { kind: "error"; code: string; requestId: string | null; incarnation: string | null; detail?: TmuxServerEvidenceV1 }
 /** Receives each validated body slice of a streamed result, in order. */
 export type BodySink = (messageId: string, bytes: Buffer) => void | Promise<void>
@@ -27,7 +29,7 @@ export type BodySink = (messageId: string, bytes: Buffer) => void | Promise<void
 type Stream = { streamId: string; metadataSha256: string; start: Extract<ApiOutcome, { kind: "result" }>; refs: BodyReferenceV1[]; body: number; offset: number; hash: ReturnType<typeof createHash>; decoder: TextDecoder }
 type Pending = { call: ApiCall; callId: string; bytes: number; sink: BodySink | undefined; stream: Stream | null; timer: NodeJS.Timeout; resolve: (outcome: ApiOutcome) => void; reject: (error: Error) => void }
 
-const CODES = new Set<string>([...Object.values(OperationCode), ...Object.values(TransportCode)])
+const CODES = new Set<string>([...Object.values(OperationCode), ...Object.values(SavedRecordErrorCode), ...Object.values(TransportCode)])
 const HEADER = ["v", "callId", "requestId", "incarnation"] as const
 const SHAPES: Record<string, readonly string[]> = {
   "result": [...HEADER, "outcome", "kind", "result", "nextRequestId"],
@@ -37,6 +39,7 @@ const SHAPES: Record<string, readonly string[]> = {
   "result-start": [...HEADER, "outcome", "kind", "streamId", "result", "metadataSha256"],
   "result-chunk": [...HEADER, "kind", "streamId", "messageId", "offset", "data"],
   "result-end": [...HEADER, "kind", "streamId", "metadataSha256", "bodies"],
+  "records": ["v", "callId", "kind", "op", "result"],
 }
 
 const OPTIONAL: Record<string, readonly string[]> = { "result": ["resolved"], "result-start": ["resolved"], "error": ["detail"] }
@@ -77,6 +80,7 @@ function bound(call: ApiCall): { requestId: string | null; incarnation: string |
     case "execute": return { requestId: call.request.requestId, incarnation: call.request.incarnation }
     case "query": return { requestId: null, incarnation: call.query.incarnation }
     case "lookup": return { requestId: call.requestId, incarnation: call.incarnation }
+    case "records": return { requestId: null, incarnation: "" }
   }
 }
 function bulk(op: string): boolean { return op === "ack-all" || op === "cancel" }
@@ -96,6 +100,7 @@ function decodeFor(call: ApiCall, result: unknown, nextRequestId: unknown, resol
       case "query": return decodeObserved(result, call.query).op
       case "execute": return decodeResult(result, withResolved(call.request), committedAt(result)).op
       case "lookup": return (call.request === null ? decodeRetained(result) : decodeResult(result, withResolved(call.request), committedAt(result))).op
+      case "records": return invalid("records result outside its frame")
     }
   }
   let op: string
@@ -168,6 +173,7 @@ export class DaemonConnection {
       case "query": frame = canonicalJson({ ...call.query, callId }); break
       case "lookup": frame = canonicalJson({ v: 1, callId, incarnation: call.incarnation, op: "result", input: { requestId: call.requestId } }); break
       case "watch": frame = canonicalJson({ v: 1, callId, op: "watch", timeoutMs: call.timeoutMs }); break
+      case "records": frame = canonicalJson({ ...call.request, callId }); break
     }
     const bytes = Buffer.byteLength(frame) + 1
     if (bytes > REQUEST_LIMIT) return Promise.reject(new CliError("request frame exceeds the daemon limit", 2))
@@ -226,7 +232,17 @@ export class DaemonConnection {
     if (frame["callId"] === null && kind === "error") throw new CliError(`daemon refused the connection: ${String(frame["code"])}`, 4)
     const pending = typeof frame["callId"] === "string" ? this.pending.get(frame["callId"]) : undefined
     if (pending === undefined) invalid("unknown callId")
+    if (kind === "records") {
+      if (pending.call.type !== "records" || frame["op"] !== pending.call.request.op) invalid("records response")
+      this.settle(pending, { kind: "records", op: pending.call.request.op, result: decodeRecordsResult(pending.call.request.op, frame["result"]) })
+      return
+    }
     const expect = bound(pending.call)
+    if (kind === "error" && pending.call.type === "records") {
+      if (frame["outcome"] !== "rejected" || typeof frame["code"] !== "string" || !CODES.has(frame["code"])) invalid("error")
+      this.settle(pending, { kind: "error", code: frame["code"], requestId: null, incarnation: null })
+      return
+    }
     if (kind === "error") {
       if (frame["outcome"] !== "rejected" || typeof frame["code"] !== "string" || !CODES.has(frame["code"])) invalid("error")
       if (frame["detail"] !== undefined && frame["code"] !== OperationCode.IdentityUncertain) invalid("error detail")
