@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "5e0ce5a5-4b74-4f97-b8c6-7b9303d273e5",
+  "id": "eb63709c-7106-45d9-84f3-ae8773f65221",
   "prevIds": [
     "00000000-0000-0000-0000-000000000000"
   ],
@@ -35,6 +35,10 @@
       "entityType": "tables"
     },
     {
+      "name": "runtime_bindings",
+      "entityType": "tables"
+    },
+    {
       "name": "sessions",
       "entityType": "tables"
     },
@@ -48,6 +52,10 @@
     },
     {
       "name": "threads",
+      "entityType": "tables"
+    },
+    {
+      "name": "tmux_session_bindings",
       "entityType": "tables"
     },
     {
@@ -641,6 +649,66 @@
       "entityType": "columns"
     },
     {
+      "table": "runtime_bindings",
+      "name": "id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "teammate_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "kind",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "descriptor",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "active",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "created_at",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
       "table": "sessions",
       "name": "id",
       "type": "text",
@@ -851,6 +919,76 @@
       "entityType": "columns"
     },
     {
+      "table": "tmux_session_bindings",
+      "name": "id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "session_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "descriptor",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "session_object_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "session_created",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "active",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "created_at",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
       "table": "messages",
       "name": "messages_thread_order",
       "columns": [
@@ -937,6 +1075,66 @@
       ],
       "isUnique": false,
       "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "runtime_bindings_active_teammate",
+      "columns": [
+        {
+          "value": "teammate_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": true,
+      "where": "\"runtime_bindings\".\"active\" = 1",
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "runtime_bindings_active_descriptor",
+      "columns": [
+        {
+          "value": "kind",
+          "isExpression": false
+        },
+        {
+          "value": "descriptor",
+          "isExpression": false
+        }
+      ],
+      "isUnique": true,
+      "where": "\"runtime_bindings\".\"active\" = 1",
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "tmux_session_bindings_active_session",
+      "columns": [
+        {
+          "value": "session_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": true,
+      "where": "\"tmux_session_bindings\".\"active\" = 1",
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "tmux_session_bindings_active_descriptor",
+      "columns": [
+        {
+          "value": "descriptor",
+          "isExpression": false
+        }
+      ],
+      "isUnique": true,
+      "where": "\"tmux_session_bindings\".\"active\" = 1",
       "origin": "manual",
       "entityType": "indexes"
     },
@@ -1093,6 +1291,21 @@
       "entityType": "fks"
     },
     {
+      "table": "runtime_bindings",
+      "name": "fk_runtime_bindings_teammate_id_teammates_id_fk",
+      "columns": [
+        "teammate_id"
+      ],
+      "tableTo": "teammates",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
       "table": "teammates",
       "name": "fk_teammates_session_id_sessions_id_fk",
       "columns": [
@@ -1112,6 +1325,21 @@
       "name": "fk_threads_creator_session_id_sessions_id_fk",
       "columns": [
         "creator_session_id"
+      ],
+      "tableTo": "sessions",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "fk_tmux_session_bindings_session_id_sessions_id_fk",
+      "columns": [
+        "session_id"
       ],
       "tableTo": "sessions",
       "columnsTo": [
@@ -1189,6 +1417,15 @@
       "entityType": "pks"
     },
     {
+      "table": "runtime_bindings",
+      "name": "runtime_bindings_pk",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
       "table": "sessions",
       "name": "sessions_pk",
       "columns": [
@@ -1218,6 +1455,15 @@
     {
       "table": "threads",
       "name": "threads_pk",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "tmux_session_bindings_pk",
       "columns": [
         "id"
       ],
@@ -1452,6 +1698,36 @@
       "entityType": "checks"
     },
     {
+      "table": "runtime_bindings",
+      "name": "runtime_bindings_key",
+      "value": "\"id\" is not null",
+      "entityType": "checks"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "runtime_bindings_kind",
+      "value": "\"kind\" in ('tmux')",
+      "entityType": "checks"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "runtime_bindings_descriptor",
+      "value": "\"descriptor\" <> ''",
+      "entityType": "checks"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "runtime_bindings_active",
+      "value": "\"active\" in (0, 1)",
+      "entityType": "checks"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "runtime_bindings_created_at",
+      "value": "\"created_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
       "table": "sessions",
       "name": "sessions_key",
       "value": "\"id\" is not null",
@@ -1538,6 +1814,42 @@
     {
       "table": "threads",
       "name": "threads_created_at",
+      "value": "\"created_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "tmux_session_bindings_key",
+      "value": "\"id\" is not null",
+      "entityType": "checks"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "tmux_session_bindings_descriptor",
+      "value": "\"descriptor\" <> ''",
+      "entityType": "checks"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "tmux_session_bindings_object",
+      "value": "\"session_object_id\" <> ''",
+      "entityType": "checks"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "tmux_session_bindings_created",
+      "value": "\"session_created\" <> ''",
+      "entityType": "checks"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "tmux_session_bindings_active",
+      "value": "\"active\" in (0, 1)",
+      "entityType": "checks"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "tmux_session_bindings_created_at",
       "value": "\"created_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
       "entityType": "checks"
     }

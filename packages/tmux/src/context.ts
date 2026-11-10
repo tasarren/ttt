@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises"
 
-import type { Inventory, LivePane } from "./inventory.ts"
+import type { Inventory, LivePane, ServerIdentity, SessionIdentity } from "./inventory.ts"
 import type { TmuxRunner } from "./runner.ts"
 
 /** Returns our own ancestor PIDs. Injectable so unit tests never read the real process tree. */
@@ -38,6 +38,13 @@ export interface TmuxContext {
   paneId: string
   /** Which link of the resolution chain identified us; never the active window. */
   via: DetectionSource
+}
+
+/** Exact evidence for one verified seat; a linked pane has several sessions and is refused. */
+export interface TmuxBindingEvidence {
+  server: ServerIdentity
+  session: SessionIdentity
+  pane: { id: string; windowId: string }
 }
 
 const CONTEXT_FORMAT = "#{session_name}\t#{window_name}\t#{window_id}\t#{pane_id}"
@@ -87,6 +94,19 @@ export class Identity {
       return { session, windowName, windowId, paneId, via: DetectionSource.PaneEnv }
     }
     throw new Error("ttt cannot tell which tmux pane you are in (no pane ancestry, no TMUX_PANE); pass --session SESSION --from WINDOW")
+  }
+
+  /**
+   * The exact seat evidence a durable registration claim carries. This is the only binding entry:
+   * it goes through identifyPane, so a pane that moved or changed membership during the read fails.
+   */
+  async evidence(paneId: string): Promise<TmuxBindingEvidence> {
+    const { server, pane } = await this.inventory.identifyPane(paneId)
+    const [session] = pane.memberships
+    if (pane.memberships.length !== 1 || session === undefined) {
+      throw new Error(`ttt refuses to bind: pane ${paneId} is linked into several tmux sessions`)
+    }
+    return { server, session, pane: { id: pane.id, windowId: pane.windowId } }
   }
 }
 

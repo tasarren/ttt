@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm"
 import type { SQL } from "drizzle-orm"
-import { check, foreignKey, index, integer, primaryKey, sqliteTable, text, unique } from "drizzle-orm/sqlite-core"
+import { check, foreignKey, index, integer, primaryKey, sqliteTable, text, unique, uniqueIndex } from "drizzle-orm/sqlite-core"
 import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core"
 import { MessageKind, MessagePriority, ReceiptState } from "./model.ts"
 
@@ -77,6 +77,52 @@ export const teammates = sqliteTable("teammates", {
   check("teammates_name_key", sql`${t.nameKey} = lower(${t.name})`),
   check("teammates_origin", oneOf(t.origin, TeammateOrigin)),
   check("teammates_created_at", stamp(t.createdAt)),
+])
+
+/** Pane-level runtime binding: one immutable row per verified live seat, beside the durable teammate. */
+export const RuntimeBindingKind = {
+  Tmux: "tmux",
+} as const
+export type RuntimeBindingKind = (typeof RuntimeBindingKind)[keyof typeof RuntimeBindingKind]
+
+export const runtimeBindings = sqliteTable("runtime_bindings", {
+  id: text("id").primaryKey(),
+  teammateId: text("teammate_id").notNull().references(() => teammates.id),
+  kind: text("kind").notNull(),
+  /** Canonical versioned descriptor of the verified runtime (server generation plus exact objects). */
+  descriptor: text("descriptor").notNull(),
+  active: integer("active", { mode: "boolean" }).notNull(),
+  createdAt: text("created_at").notNull(),
+}, (t) => [
+  check("runtime_bindings_key", present(t.id)),
+  check("runtime_bindings_kind", oneOf(t.kind, RuntimeBindingKind)),
+  check("runtime_bindings_descriptor", sql`${t.descriptor} <> ''`),
+  check("runtime_bindings_active", sql`${t.active} in (0, 1)`),
+  check("runtime_bindings_created_at", stamp(t.createdAt)),
+  /** At most one active runtime per teammate; a replacement binding gets a new immutable ID. */
+  uniqueIndex("runtime_bindings_active_teammate").on(t.teammateId).where(sql`${t.active} = 1`),
+  uniqueIndex("runtime_bindings_active_descriptor").on(t.kind, t.descriptor).where(sql`${t.active} = 1`),
+])
+
+/** Verified tmux server/session evidence for a durable session; at most one active runtime per session. */
+export const tmuxSessionBindings = sqliteTable("tmux_session_bindings", {
+  id: text("id").primaryKey(),
+  sessionId: text("session_id").notNull().references(() => sessions.id),
+  /** Canonical versioned server descriptor: socket path, boot ID, PID and process start time. */
+  descriptor: text("descriptor").notNull(),
+  sessionObjectId: text("session_object_id").notNull(),
+  sessionCreated: text("session_created").notNull(),
+  active: integer("active", { mode: "boolean" }).notNull(),
+  createdAt: text("created_at").notNull(),
+}, (t) => [
+  check("tmux_session_bindings_key", present(t.id)),
+  check("tmux_session_bindings_descriptor", sql`${t.descriptor} <> ''`),
+  check("tmux_session_bindings_object", sql`${t.sessionObjectId} <> ''`),
+  check("tmux_session_bindings_created", sql`${t.sessionCreated} <> ''`),
+  check("tmux_session_bindings_active", sql`${t.active} in (0, 1)`),
+  check("tmux_session_bindings_created_at", stamp(t.createdAt)),
+  uniqueIndex("tmux_session_bindings_active_session").on(t.sessionId).where(sql`${t.active} = 1`),
+  uniqueIndex("tmux_session_bindings_active_descriptor").on(t.descriptor).where(sql`${t.active} = 1`),
 ])
 
 /** `id` equals the root message ID, which may be absent after a legacy prune: no FK to messages. */

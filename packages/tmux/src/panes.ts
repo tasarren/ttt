@@ -85,8 +85,8 @@ export class Panes {
 
   /**
    * Stamps ttt's pane options. With `agent`, marks `paneId` as NAME's seat and clears that same
-   * name from every other pane in `live`, so one name sits in one pane; other agents' stamps in
-   * the window are untouched. Only writes what differs; a pane already stamped costs nothing.
+   * name from every other pane in the target pane's session, so one name sits in one pane per
+   * session; another session's matching name is a different teammate and is untouched.
    */
   async stamp(paneId: string, live: LivePane[], stamp: PaneStamp): Promise<void> {
     const me = live.find((pane) => pane.pane === paneId)
@@ -104,8 +104,9 @@ export class Panes {
       writes.push(this.options.set({ scope: OptionScope.Pane, target: paneId, key: UserOption.Title }, stamp.title))
     }
     if (stamp.agent !== undefined) {
+      const sessions = new Set(live.filter((pane) => pane.pane === paneId).map((pane) => pane.session))
       for (const other of live) {
-        if (other.pane === paneId || other.agent !== stamp.agent) continue
+        if (other.pane === paneId || other.agent !== stamp.agent || !sessions.has(other.session)) continue
         writes.push(this.options.unset({ scope: OptionScope.Pane, target: other.pane, key: UserOption.Agent }))
       }
     }

@@ -3,7 +3,7 @@ import { lstat, opendir, stat } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { parentPort, workerData } from "node:worker_threads"
 import { MailboxOperations, OperationError, SCHEMA_DIGEST, SCHEMA_VERSION, StoreError, bodyReferences, canonicalJson, isErrno, openReader, openWriter } from "@ttt/board"
-import type { BoardDatabase, BodyReferenceV1 } from "@ttt/board"
+import type { BoardDatabase, BodyReferenceV1, ResolvedRefsV1 } from "@ttt/board"
 import { ControlCode, UnavailableCode, WorkerRole, isUuid, parseWorkerInput } from "../protocol.ts"
 import type { JobDone, StreamHeader, StreamPlan, WorkerJob, WorkerMessage } from "../protocol.ts"
 
@@ -54,8 +54,8 @@ function rejection(callId: string, value: unknown, error: OperationError): strin
 }
 
 /** A body-refs result becomes start metadata plus bounded chunk jobs; the stored result text is embedded unchanged. */
-function framed(header: Omit<StreamHeader, "streamId">, outcome: string, result: unknown, resultText: string, nextRequestId: string | null): Framed {
-  const prefix = `{"v":1,"callId":${quote(header.callId)},"requestId":${quote(header.requestId)},"incarnation":${quote(header.incarnation)},"outcome":${quote(outcome)}`
+function framed(header: Omit<StreamHeader, "streamId">, outcome: string, result: unknown, resultText: string, nextRequestId: string | null, resolved: ResolvedRefsV1 | null): Framed {
+  const prefix = `{"v":1,"callId":${quote(header.callId)},"requestId":${quote(header.requestId)},"incarnation":${quote(header.incarnation)},"outcome":${quote(outcome)}${resolved === null ? "" : `,"resolved":${canonicalJson(resolved)}`}`
   const references = bodyReferences(result)
   if (references.length === 0) return { frame: `${prefix},"kind":"result","result":${resultText},"nextRequestId":${quote(nextRequestId)}}`, stream: null }
   const streamId = randomUUID()
@@ -81,19 +81,19 @@ function perform(ops: MailboxOperations, job: WorkerJob): Framed {
     case "execute": {
       const reply = ops.execute(job.value)
       const request = job.value as { requestId: string; incarnation: string }
-      return framed({ callId: job.callId, requestId: request.requestId, incarnation: request.incarnation }, reply.outcome, reply.result, reply.resultText, reply.nextRequestId)
+      return framed({ callId: job.callId, requestId: request.requestId, incarnation: request.incarnation }, reply.outcome, reply.result, reply.resultText, reply.nextRequestId, reply.resolved)
     }
     case "query": {
       const result = ops.query(job.value) // validates the whole query, including its incarnation
       const { incarnation } = job.value as { incarnation: string }
-      return framed({ callId: job.callId, requestId: null, incarnation }, "observed", result, canonicalJson(result), null)
+      return framed({ callId: job.callId, requestId: null, incarnation }, "observed", result, canonicalJson(result), null, null)
     }
     case "lookup": {
       // The dispatcher validated this closed lookup shape before admission.
       const { incarnation, input: { requestId } } = job.value as { incarnation: string; input: { requestId: string } }
       const found = ops.lookup(requestId, incarnation)
       if (found === null) return { frame: JSON.stringify({ v: 1, callId: job.callId, requestId, incarnation, outcome: "observed", kind: "missing" }), stream: null }
-      return framed({ callId: job.callId, requestId, incarnation }, "observed", found.result, found.resultText, found.nextRequestId)
+      return framed({ callId: job.callId, requestId, incarnation }, "observed", found.result, found.resultText, found.nextRequestId, found.resolved)
     }
   }
 }

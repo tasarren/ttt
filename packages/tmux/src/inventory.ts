@@ -174,9 +174,9 @@ export class Inventory {
 
   /**
    * Re-observes one pane and returns it only when both snapshots agree on the server generation
-   * and on the pane's window and memberships.
+   * and on the pane's window and memberships. The server is part of the same verified observation.
    */
-  async identifyPane(paneId: string): Promise<PaneIdentity> {
+  async identifyPane(paneId: string): Promise<{ server: ServerIdentity; pane: PaneIdentity }> {
     const first = await this.identitySnapshot()
     const selected = first.panes.find((pane) => pane.id === paneId)
     if (selected === undefined) throw new IdentityEvidenceError(`pane ${paneId} is not in the verified inventory`)
@@ -187,7 +187,7 @@ export class Inventory {
       || JSON.stringify(selected) !== JSON.stringify(repeated)) {
       throw new IdentityEvidenceError(`pane ${paneId} changed during verification`)
     }
-    return repeated
+    return { server: second.server, pane: repeated }
   }
 
   private async serverDescriptor(): Promise<ServerIdentity> {

@@ -1,4 +1,4 @@
-import { MessageKind, MessagePriority, ReceiptState } from "../model.ts"
+import { MessageKind, MessagePriority, NAME_RE, ReceiptState } from "../model.ts"
 
 export const OperationCode = {
   UnsupportedVersion: "UNSUPPORTED_VERSION", UnknownField: "UNKNOWN_FIELD", InvalidRequest: "INVALID_REQUEST",
@@ -9,6 +9,8 @@ export const OperationCode = {
   IncarnationMismatch: "STORE_INCARNATION_MISMATCH", ConfigMismatch: "CONFIG_REVISION_MISMATCH",
   ResultTooLarge: "RESULT_TOO_LARGE", IncompatibleResult: "INCOMPATIBLE_RESULT",
   InvalidContinuation: "INVALID_CONTINUATION", ContinuationConflict: "CONTINUATION_CONFLICT", Busy: "BUSY",
+  SessionConflict: "SESSION_CONFLICT", IdentityConflict: "IDENTITY_CONFLICT", IdentityUncertain: "IDENTITY_UNCERTAIN",
+  StaleBinding: "STALE_BINDING",
 } as const
 export type OperationCode = (typeof OperationCode)[keyof typeof OperationCode]
 
@@ -30,6 +32,18 @@ export const BULK_LIMIT = 100
 
 export type ActorRef = { sessionId: string; teammateId: string }
 export type AuditV1 = { session: string; window: string } | null
+
+/** Exact TASK-18 tmux evidence for one verified seat. Server generation scopes the session and pane. */
+export type TmuxServerEvidenceV1 = { socketPath: string; bootId: string; pid: number; startTime: string }
+export type TmuxSessionEvidenceV1 = { id: string; created: string }
+export type TmuxPaneEvidenceV1 = { id: string; windowId: string }
+export type TmuxEvidenceV1 = { version: 1; server: TmuxServerEvidenceV1; session: TmuxSessionEvidenceV1; pane: TmuxPaneEvidenceV1 }
+/** A first-call registration intent: requested names plus the exact evidence that selected this seat. */
+export type RegistrationClaimV1 = { session: string; teammate: string; evidence: TmuxEvidenceV1 }
+/** Optional registration intent on a normal request; input actor/targets then carry placeholders. */
+export type RegistrationV1 = { actor: RegistrationClaimV1; targets: { position: number; claim: RegistrationClaimV1 }[] }
+/** The concrete identities a claim resolved to; the client uses them to validate the result. */
+export type ResolvedRefsV1 = { actor: ActorRef; targets: ActorRef[] }
 export type IdentityViewV1 = ActorRef & { session: string; teammate: string }
 export type BodyReferenceV1 = { kind: "reference"; messageId: string; bytes: number; sha256: string }
 export type BodyV1 = { kind: "inline"; text: string } | BodyReferenceV1
@@ -71,8 +85,8 @@ type ResultData =
   | { op: "ack-all"; data: { actor: IdentityViewV1; receipts: ReceiptViewV1[]; cursor: BulkCursorV1<number> | null } }
   | { op: "cancel"; data: { actor: IdentityViewV1; items: { messageId: string; recipientId: string; state: "cancelled" | "read" | "acked" | "superseded" | "missing"; changed: boolean }[]; cursor: BulkCursorV1<{ storeSeq: number; position: number }> | null } }
 export type RetainedResultV1 = ResultData & { resultVersion: 1; kind: "snapshot" | "body-refs" }
-export type OperationReply = { outcome: "committed" | "replay"; result: RetainedResultV1; resultText: string; nextRequestId: string | null }
-export type ResultLookup = Omit<OperationReply, "outcome"> | null
+export type OperationReply = { outcome: "committed" | "replay"; result: RetainedResultV1; resultText: string; nextRequestId: string | null; resolved: ResolvedRefsV1 | null }
+export type ResultLookup = (Omit<OperationReply, "outcome"> & { resolved: ResolvedRefsV1 }) | null
 
 export function fail(code: OperationCode, message?: string): never {
   throw new OperationError(code, message)
@@ -241,4 +255,75 @@ export function parseRequest(value: unknown): RequestV1 {
   const wireBytes = Buffer.byteLength(canonicalJson({ ...request, callId: FRAME_UUID })) + 1
   if (wireBytes > REQUEST_LIMIT) fail(OperationCode.FrameTooLarge)
   return request
+}
+
+function record(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) fail(OperationCode.InvalidRequest, "expected object")
+  return value as Record<string, unknown>
+}
+
+function nameText(value: unknown): string {
+  const result = text(value)
+  if (!NAME_RE.test(result)) fail(OperationCode.InvalidRequest, "invalid name")
+  return result
+}
+
+function digitText(value: unknown): string {
+  const result = text(value)
+  if (!/^\d+$/.test(result)) fail(OperationCode.InvalidRequest, "expected digits")
+  return result
+}
+
+/** Exact TASK-18 evidence. Anything malformed is an invalid request, never an inferred identity. */
+export function tmuxEvidence(value: unknown): TmuxEvidenceV1 {
+  const evidence = parseObject(value, ["version", "server", "session", "pane"])
+  if (evidence["version"] !== 1) fail(OperationCode.UnsupportedVersion)
+  const server = parseObject(evidence["server"], ["socketPath", "bootId", "pid", "startTime"])
+  const socketPath = text(server["socketPath"])
+  if (!socketPath.startsWith("/")) fail(OperationCode.InvalidRequest, "socket path must be absolute")
+  const bootId = text(server["bootId"])
+  if (!/^[0-9a-f-]{36}$/i.test(bootId)) fail(OperationCode.InvalidRequest, "invalid boot ID")
+  const session = parseObject(evidence["session"], ["id", "created"])
+  const sessionId = text(session["id"])
+  if (!/^\$\d+$/.test(sessionId)) fail(OperationCode.InvalidRequest, "invalid tmux session ID")
+  const pane = parseObject(evidence["pane"], ["id", "windowId"])
+  const paneId = text(pane["id"])
+  if (!/^%\d+$/.test(paneId)) fail(OperationCode.InvalidRequest, "invalid tmux pane ID")
+  const windowId = text(pane["windowId"])
+  if (!/^@\d+$/.test(windowId)) fail(OperationCode.InvalidRequest, "invalid tmux window ID")
+  return {
+    version: 1,
+    server: { socketPath, bootId, pid: sequence(server["pid"], 1), startTime: digitText(server["startTime"]) },
+    session: { id: sessionId, created: digitText(session["created"]) },
+    pane: { id: paneId, windowId },
+  }
+}
+
+export function registrationClaim(value: unknown): RegistrationClaimV1 {
+  const claim = parseObject(value, ["session", "teammate", "evidence"])
+  return { session: nameText(claim["session"]), teammate: nameText(claim["teammate"]), evidence: tmuxEvidence(claim["evidence"]) }
+}
+
+/**
+ * Parses a normal request plus optional registration intent. A claim-free request is byte-identical to
+ * version 1; the extra field is semantic input and replay-compared after resolution.
+ */
+export function parseClaimedRequest(value: unknown): { request: RequestV1; registration: RegistrationV1 | null } {
+  if (typeof value === "string" && Buffer.byteLength(value) + 1 > REQUEST_LIMIT) fail(OperationCode.FrameTooLarge)
+  const object = record(parseJson(value))
+  if (!Object.hasOwn(object, "registration")) return { request: parseRequest(object), registration: null }
+  const base = { ...object }
+  delete base["registration"]
+  const request = parseRequest(base)
+  const raw = parseObject(object["registration"], ["actor", "targets"])
+  const targets = array(raw["targets"], (item) => {
+    const target = parseObject(item, ["position", "claim"])
+    return { position: sequence(target["position"], 0), claim: registrationClaim(target["claim"]) }
+  })
+  const inputTargets = "targets" in request.input ? request.input.targets : []
+  if (targets.some((target) => target.position >= inputTargets.length)) fail(OperationCode.InvalidRequest, "registration target position")
+  if (new Set(targets.map((target) => target.position)).size !== targets.length) fail(OperationCode.InvalidRequest, "duplicate registration target")
+  const registration: RegistrationV1 = { actor: registrationClaim(raw["actor"]), targets }
+  if (Buffer.byteLength(canonicalJson({ ...request, registration, callId: FRAME_UUID })) + 1 > REQUEST_LIMIT) fail(OperationCode.FrameTooLarge)
+  return { request, registration }
 }

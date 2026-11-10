@@ -15,7 +15,7 @@ import { NAME_RE } from "./model.ts"
 export const SCHEMA_VERSION = 1
 export const READER_VERSION = 1
 /** SHA-256 of the one generated migration.sql; regenerating the migration changes it. */
-export const SCHEMA_DIGEST = "0dc84c73f27fe28947344e2fe687edc6f45be2acfbb379f4bcd95bcdd313b0db"
+export const SCHEMA_DIGEST = "0f9880ee6a2ecb2bf2e38ade1b7621b73006084604abf156ed87cf9cbc781179"
 const BUSY_TIMEOUT_MS = 5000
 
 export const StoreErrorCode = {

@@ -1,7 +1,7 @@
 import { join } from "node:path"
 
 import { Board, assertName } from "@ttt/board"
-import type { Actor } from "@ttt/board"
+import type { Actor, RegistrationClaimV1 } from "@ttt/board"
 import { Tmux, resolveAgent, winnersByName } from "@ttt/tmux"
 import type { AgentSeat, DetectionSource, LivePane, TmuxWindow } from "@ttt/tmux"
 
@@ -159,6 +159,24 @@ async function registerSeat(tmux: Tmux, boardRoot: string, session: string, wind
 export interface Agent {
   window: TmuxWindow
   seat: AgentSeat
+}
+
+/**
+ * The exact registration claim for a verified seat. It carries the TASK-18 evidence, never a label
+ * alone; the daemon resolves or creates the durable session, teammate and immutable binding.
+ */
+export async function verifiedClaim(tmux: Tmux, paneId: string, session: string, teammate: string): Promise<RegistrationClaimV1> {
+  const evidence = await tmux.identity.evidence(paneId)
+  return {
+    session,
+    teammate,
+    evidence: {
+      version: 1,
+      server: evidence.server,
+      session: { id: evidence.session.id, created: evidence.session.created },
+      pane: evidence.pane,
+    },
+  }
 }
 
 /**

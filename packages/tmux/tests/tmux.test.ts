@@ -153,7 +153,7 @@ test("identitySnapshot: rename/case continuity, collision, recreated name, linke
   await raw(socket, "rename-session", "-t", "C", "c")
   const renamed = await tmux.inventory.identitySnapshot()
   assert.deepEqual([renamed.server, key(renamed.sessions[0]), renamed.panes[0]!.id], [before.server, key(session), pane.id])
-  assert.deepEqual((await tmux.inventory.identifyPane(pane.id)).memberships.map((membership) => membership.name), ["c"])
+  assert.deepEqual((await tmux.inventory.identifyPane(pane.id)).pane.memberships.map((membership) => membership.name), ["c"])
   await boot(socket, "B")
   const pair = await tmux.inventory.identitySnapshot()
   await assert.rejects(raw(socket, "rename-session", "-t", "c", "B"), /duplicate session/)

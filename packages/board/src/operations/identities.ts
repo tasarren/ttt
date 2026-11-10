@@ -1,0 +1,213 @@
+import { randomUUID } from "node:crypto"
+import { and, eq } from "drizzle-orm"
+
+import type { BoardDatabase, BoardTransaction } from "../database.ts"
+import { RuntimeBindingKind, runtimeBindings, sessions, teammates, tmuxSessionBindings } from "../schema.ts"
+import { OperationCode, canonicalJson, fail, stamp } from "./boundary.ts"
+import type { ActorRef, RegistrationClaimV1, RegistrationV1, RequestV1, ResolvedRefsV1, TmuxEvidenceV1 } from "./boundary.ts"
+
+// Durable registration: .orchestrator/plans/v0.2.1/SPEC.md#initial-schema and identity.md#caller-and-registration-operations.
+// A claim is resolved or created inside the caller's writer transaction, so a refusal leaves no identity.
+
+export type ResolvedRegistration = { actor: ActorRef; created: boolean }
+
+/** One verified session object on one server generation; labels are not part of it. */
+function sessionDescriptor(evidence: TmuxEvidenceV1): string {
+  return canonicalJson({ version: 1, server: evidence.server, session: evidence.session })
+}
+
+/** One exact verified seat, scoped by the server generation and the session object. */
+export function paneDescriptor(evidence: TmuxEvidenceV1): string {
+  return canonicalJson({ version: 1, kind: RuntimeBindingKind.Tmux, server: evidence.server, session: evidence.session, pane: evidence.pane })
+}
+
+/** The concrete identities a stored request names; every lookup caller can validate a retained result. */
+export function refsOf(request: RequestV1): ResolvedRefsV1 {
+  return { actor: request.input.actor, targets: "targets" in request.input ? request.input.targets : [] }
+}
+
+function activePaneBinding(tx: BoardTransaction, descriptor: string): typeof runtimeBindings.$inferSelect | undefined {
+  return tx.select().from(runtimeBindings).where(and(
+    eq(runtimeBindings.kind, RuntimeBindingKind.Tmux),
+    eq(runtimeBindings.descriptor, descriptor),
+    eq(runtimeBindings.active, true),
+  )).get()
+}
+
+function activeSessionBinding(tx: BoardTransaction, sessionId: string): typeof tmuxSessionBindings.$inferSelect | undefined {
+  return tx.select().from(tmuxSessionBindings).where(and(
+    eq(tmuxSessionBindings.sessionId, sessionId),
+    eq(tmuxSessionBindings.active, true),
+  )).get()
+}
+
+function sessionByDescriptor(tx: BoardTransaction, evidence: TmuxEvidenceV1): typeof sessions.$inferSelect | undefined {
+  const binding = tx.select().from(tmuxSessionBindings).where(and(
+    eq(tmuxSessionBindings.descriptor, sessionDescriptor(evidence)),
+    eq(tmuxSessionBindings.sessionObjectId, evidence.session.id),
+    eq(tmuxSessionBindings.sessionCreated, evidence.session.created),
+    eq(tmuxSessionBindings.active, true),
+  )).get()
+  return binding === undefined ? undefined : tx.select().from(sessions).where(eq(sessions.id, binding.sessionId)).get()
+}
+
+function teammateById(tx: BoardTransaction, id: string): typeof teammates.$inferSelect | undefined {
+  return tx.select().from(teammates).where(eq(teammates.id, id)).get()
+}
+
+function sessionBindingMatches(binding: typeof tmuxSessionBindings.$inferSelect | undefined, evidence: TmuxEvidenceV1): boolean {
+  return binding !== undefined
+    && binding.descriptor === sessionDescriptor(evidence)
+    && binding.sessionObjectId === evidence.session.id
+    && binding.sessionCreated === evidence.session.created
+}
+
+/**
+ * Read-only claim resolution: the exact active pane binding wins over any label. Null means the claim
+ * has no current identity, so a retained result must not replay under it.
+ */
+export function findRegistration(tx: BoardTransaction, claim: RegistrationClaimV1): ActorRef | null {
+  const binding = activePaneBinding(tx, paneDescriptor(claim.evidence))
+  if (binding === undefined) return null
+  const teammate = teammateById(tx, binding.teammateId)
+  if (teammate === undefined || !sessionBindingMatches(activeSessionBinding(tx, teammate.sessionId), claim.evidence)) return null
+  return { sessionId: teammate.sessionId, teammateId: teammate.id }
+}
+
+/** Updates a durable session label through its verified session descriptor, or fails on a durable collision. */
+function renameSession(tx: BoardTransaction, session: typeof sessions.$inferSelect, name: string): boolean {
+  const nameKey = name.toLowerCase()
+  if (session.nameKey !== nameKey) {
+    const occupied = tx.select({ id: sessions.id }).from(sessions).where(eq(sessions.nameKey, nameKey)).get()
+    if (occupied !== undefined && occupied.id !== session.id) fail(OperationCode.SessionConflict)
+    tx.update(sessions).set({ name, nameKey }).where(eq(sessions.id, session.id)).run()
+    return true
+  }
+  if (session.name === name) return false
+  tx.update(sessions).set({ name }).where(eq(sessions.id, session.id)).run()
+  return true
+}
+
+function allocateName(tx: BoardTransaction, sessionId: string, requested: string): { name: string; created: boolean } {
+  const taken = new Set(tx.select({ nameKey: teammates.nameKey }).from(teammates).where(eq(teammates.sessionId, sessionId)).all().map((row) => row.nameKey))
+  if (!taken.has(requested.toLowerCase())) return { name: requested, created: false }
+  for (let suffix = 1; ; suffix += 1) {
+    const candidate = `${requested}-${String(suffix)}`
+    if (!taken.has(candidate.toLowerCase())) return { name: candidate, created: true }
+  }
+}
+
+function connectSession(tx: BoardTransaction, claim: RegistrationClaimV1, now: string): { session: typeof sessions.$inferSelect; created: boolean } {
+  const byDescriptor = sessionByDescriptor(tx, claim.evidence)
+  if (byDescriptor !== undefined) return { session: byDescriptor, created: false }
+  const byName = tx.select().from(sessions).where(eq(sessions.nameKey, claim.session.toLowerCase())).get()
+  if (byName !== undefined) {
+    // A different live generation under a known durable name is uncertainty until absence is proven.
+    if (activeSessionBinding(tx, byName.id) !== undefined) fail(OperationCode.IdentityUncertain)
+    tx.insert(tmuxSessionBindings).values({
+      id: randomUUID(), sessionId: byName.id, descriptor: sessionDescriptor(claim.evidence),
+      sessionObjectId: claim.evidence.session.id, sessionCreated: claim.evidence.session.created,
+      active: true, createdAt: now,
+    }).run()
+    return { session: byName, created: true }
+  }
+  const session = { id: randomUUID(), name: claim.session, nameKey: claim.session.toLowerCase(), createdAt: now }
+  tx.insert(sessions).values(session).run()
+  tx.insert(tmuxSessionBindings).values({
+    id: randomUUID(), sessionId: session.id, descriptor: sessionDescriptor(claim.evidence),
+    sessionObjectId: claim.evidence.session.id, sessionCreated: claim.evidence.session.created,
+    active: true, createdAt: now,
+  }).run()
+  return { session, created: true }
+}
+
+/**
+ * Resolves the caller's verified seat or creates its teammate in the same transaction. A live or
+ * uncertain conflicting binding is never stolen, and a pane move never transfers a mailbox.
+ */
+export function resolveRegistration(tx: BoardTransaction, claim: RegistrationClaimV1, now: string, create: boolean): ResolvedRegistration | null {
+  if (!create) {
+    const actor = findRegistration(tx, claim)
+    return actor === null ? null : { actor, created: false }
+  }
+  const bound = activePaneBinding(tx, paneDescriptor(claim.evidence))
+  if (bound !== undefined) {
+    const teammate = teammateById(tx, bound.teammateId)
+    if (teammate === undefined) fail(OperationCode.IdentityUncertain)
+    const session = tx.select().from(sessions).where(eq(sessions.id, teammate.sessionId)).get()
+    if (session === undefined || !sessionBindingMatches(activeSessionBinding(tx, session.id), claim.evidence)) fail(OperationCode.IdentityUncertain)
+    const renamed = renameSession(tx, session, claim.session)
+    return { actor: { sessionId: session.id, teammateId: teammate.id }, created: renamed }
+  }
+  const { session } = connectSession(tx, claim, now)
+  renameSession(tx, session, claim.session)
+  const sameSession = tx.select().from(teammates).where(and(eq(teammates.sessionId, session.id), eq(teammates.nameKey, claim.teammate.toLowerCase()))).get()
+  let teammate: typeof teammates.$inferSelect
+  // Reconnect a vacant teammate with no active binding; an occupied name belongs to another seat,
+  // so this pane allocates its own DEC-58 suffix instead of taking that mailbox.
+  if (sameSession !== undefined && tx.select({ id: runtimeBindings.id }).from(runtimeBindings).where(and(
+    eq(runtimeBindings.teammateId, sameSession.id),
+    eq(runtimeBindings.active, true),
+  )).get() === undefined) {
+    teammate = sameSession
+  } else {
+    const allocated = allocateName(tx, session.id, claim.teammate)
+    teammate = { id: randomUUID(), sessionId: session.id, name: allocated.name, nameKey: allocated.name.toLowerCase(), origin: "tmux", createdAt: now }
+    tx.insert(teammates).values(teammate).run()
+  }
+  tx.insert(runtimeBindings).values({
+    id: randomUUID(), teammateId: teammate.id, kind: RuntimeBindingKind.Tmux,
+    descriptor: paneDescriptor(claim.evidence), active: true, createdAt: now,
+  }).run()
+  return { actor: { sessionId: session.id, teammateId: teammate.id }, created: true }
+}
+
+/**
+ * Replaces one claimed request's placeholder identities with their durable references. In replay mode
+ * (`create=false`) a missing active binding returns null so a retained result cannot replay under a
+ * replaced or moved seat. The transaction then keeps a rejection write-free.
+ */
+export function applyRegistration(tx: BoardTransaction, request: RequestV1, registration: RegistrationV1, now: string, create: boolean): { request: RequestV1; resolved: ResolvedRefsV1; created: boolean } | null {
+  const actor = resolveRegistration(tx, registration.actor, now, create)
+  if (actor === null) return null
+  if (!("targets" in request.input)) {
+    const concrete = { ...request, input: { ...request.input, actor: actor.actor } } as RequestV1
+    return { request: concrete, resolved: { actor: actor.actor, targets: [] }, created: actor.created }
+  }
+  const refs: ActorRef[] = []
+  let created = actor.created
+  for (const [position, ref] of request.input.targets.entries()) {
+    const claimed = registration.targets.find((target) => target.position === position)
+    if (claimed === undefined) { refs.push(ref); continue }
+    const resolved = resolveRegistration(tx, claimed.claim, now, create)
+    if (resolved === null) return null
+    refs.push(resolved.actor)
+    created = created || resolved.created
+  }
+  if (refs.length === 0 || new Set(refs.map((ref) => ref.teammateId)).size !== refs.length
+    || refs.some((ref) => ref.teammateId === actor.actor.teammateId)) fail(OperationCode.InvalidRequest, "empty or self audience")
+  const concrete = { ...request, input: { ...request.input, actor: actor.actor, targets: refs } } as RequestV1
+  return { request: concrete, resolved: { actor: actor.actor, targets: refs }, created }
+}
+
+/** Standalone registration for callers that do not yet run a mailbox operation (tests and daemon setup). */
+export class IdentityOperations {
+  private readonly db: BoardDatabase
+
+  constructor(db: BoardDatabase) {
+    this.db = db
+  }
+
+  register(claim: RegistrationClaimV1, now: string = new Date().toISOString()): ActorRef {
+    const time = stamp(now)
+    return this.db.write((tx) => {
+      const resolved = resolveRegistration(tx, claim, time, true)
+      if (resolved === null) throw new Error("registration unexpectedly unresolved")
+      return { value: resolved.actor, changed: resolved.created }
+    })
+  }
+
+  resolve(claim: RegistrationClaimV1): ActorRef | null {
+    return this.db.read((tx) => findRegistration(tx, claim))
+  }
+}

@@ -3,15 +3,17 @@ import { createConnection } from "node:net"
 import type { Socket } from "node:net"
 import { join } from "node:path"
 import { CHUNK_LIMIT, OperationCode, REQUEST_LIMIT, RESULT_LIMIT, bodyReferences, canonicalJson, decodeObserved, decodeResult, decodeRetained } from "@ttt/board"
-import type { BodyReferenceV1, QueryV1, RequestV1 } from "@ttt/board"
+import type { BodyReferenceV1, QueryV1, RegistrationV1, RequestV1, ResolvedRefsV1 } from "@ttt/board"
 import { CliError } from "../cli-error.ts"
 import { CHUNK_FRAME_LIMIT, CONNECTION_INPUT_LIMIT, CONNECTION_JOB_LIMIT, PROGRESS_TIMEOUT_MS, TransportCode, isUuid } from "../protocol.ts"
 
+/** A request may carry registration intent; the daemon returns the identities it resolved to. */
+export type ClaimedRequest = RequestV1 & { registration?: RegistrationV1 }
 /** One application call. The caller supplies the exact request it persisted, so responses bind to it. */
 export type ApiCall =
-  | { type: "execute"; request: RequestV1 }
+  | { type: "execute"; request: ClaimedRequest }
   | { type: "query"; query: QueryV1 }
-  | { type: "lookup"; incarnation: string; requestId: string; request: RequestV1 | null }
+  | { type: "lookup"; incarnation: string; requestId: string; request: ClaimedRequest | null }
 export type ApiOutcome =
   | { kind: "result"; outcome: "committed" | "replay" | "observed"; requestId: string | null; incarnation: string; result: unknown; nextRequestId: string | null }
   | { kind: "missing"; requestId: string; incarnation: string }
@@ -33,10 +35,37 @@ const SHAPES: Record<string, readonly string[]> = {
   "result-end": [...HEADER, "kind", "streamId", "metadataSha256", "bodies"],
 }
 
+const OPTIONAL: Record<string, readonly string[]> = { "result": ["resolved"], "result-start": ["resolved"] }
+
 function invalid(message: string): never { throw new CliError(`invalid daemon frame: ${message}`, 4) }
 function closed(frame: Record<string, unknown>, kind: string): void {
   const keys = SHAPES[kind] ?? invalid(`unknown kind ${kind}`)
-  if (Object.keys(frame).length !== keys.length || keys.some((key) => !Object.hasOwn(frame, key))) invalid(`${kind} fields`)
+  const allowed = new Set([...keys, ...(OPTIONAL[kind] ?? [])])
+  if (Object.keys(frame).some((key) => !allowed.has(key)) || keys.some((key) => !Object.hasOwn(frame, key))) invalid(`${kind} fields`)
+}
+function ref(value: unknown): { sessionId: string; teammateId: string } {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) invalid("resolved ref")
+  const o = value as Record<string, unknown>
+  if (Object.keys(o).length !== 2 || !isUuid(o["sessionId"]) || !isUuid(o["teammateId"])) invalid("resolved ref")
+  return { sessionId: o["sessionId"], teammateId: o["teammateId"] }
+}
+function resolvedRefs(value: unknown): ResolvedRefsV1 {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) invalid("resolved")
+  const o = value as Record<string, unknown>
+  if (Object.keys(o).length !== 2 || !Array.isArray(o["targets"])) invalid("resolved")
+  return { actor: ref(o["actor"]), targets: o["targets"].map((target: unknown) => ref(target)) }
+}
+function claimed(call: ApiCall): RegistrationV1 | null {
+  const request = call.type === "query" ? null : call.request
+  return request !== null && "registration" in request ? request.registration ?? null : null
+}
+/** Replace a claimed request's placeholder identities with the concrete refs the daemon committed. */
+function concrete(request: ClaimedRequest, resolved: ResolvedRefsV1): RequestV1 {
+  const { registration: _registration, ...rest } = request
+  const input = "targets" in request.input
+    ? { ...request.input, actor: resolved.actor, targets: resolved.targets }
+    : { ...request.input, actor: resolved.actor }
+  return { ...rest, input } as RequestV1
 }
 function bound(call: ApiCall): { requestId: string | null; incarnation: string } {
   switch (call.type) {
@@ -52,12 +81,15 @@ function bulk(op: string): boolean { return op === "ack-all" || op === "cancel" 
  * Retained results use Board's decoder bound to the persisted request. The commit time is taken from the
  * result itself; the decoder then checks every timestamp agrees with it.
  */
-function decodeFor(call: ApiCall, result: unknown, nextRequestId: unknown): void {
+function decodeFor(call: ApiCall, result: unknown, nextRequestId: unknown, resolved: ResolvedRefsV1 | null): void {
+  const registration = claimed(call)
+  if (registration !== null && resolved === null) invalid("missing resolved")
+  const withResolved = (request: ClaimedRequest): RequestV1 => registration === null || resolved === null ? request : concrete(request, resolved)
   const decode = (): string => {
     switch (call.type) {
       case "query": return decodeObserved(result, call.query).op
-      case "execute": return decodeResult(result, call.request, committedAt(result)).op
-      case "lookup": return (call.request === null ? decodeRetained(result) : decodeResult(result, call.request, committedAt(result))).op
+      case "execute": return decodeResult(result, withResolved(call.request), committedAt(result)).op
+      case "lookup": return (call.request === null ? decodeRetained(result) : decodeResult(result, withResolved(call.request), committedAt(result))).op
     }
   }
   let op: string
@@ -196,6 +228,7 @@ export class DaemonConnection {
       return
     }
     if (frame["requestId"] !== expect.requestId || frame["incarnation"] !== expect.incarnation) invalid("correlation")
+    const resolved = frame["resolved"] === undefined ? null : resolvedRefs(frame["resolved"])
     const outcome = frame["outcome"]
     const allowed = pending.call.type === "execute" ? outcome === "committed" || outcome === "replay" : outcome === "observed"
     switch (kind) {
@@ -205,14 +238,14 @@ export class DaemonConnection {
         return
       case "result": {
         if (!allowed || pending.stream !== null) invalid("result")
-        decodeFor(pending.call, frame["result"], frame["nextRequestId"])
+        decodeFor(pending.call, frame["result"], frame["nextRequestId"], resolved)
         if (bodyReferences(frame["result"]).length !== 0) invalid("inline result has body references")
         this.settle(pending, { kind: "result", outcome: outcome as "committed", requestId: expect.requestId, incarnation: expect.incarnation, result: frame["result"], nextRequestId: frame["nextRequestId"] as string | null })
         return
       }
       case "result-start": {
         if (!allowed || pending.stream !== null || pending.sink === undefined || !isUuid(frame["streamId"])) invalid("result-start")
-        decodeFor(pending.call, frame["result"], null)
+        decodeFor(pending.call, frame["result"], null, resolved)
         const metadataSha256 = createHash("sha256").update(canonicalJson(frame["result"])).digest("hex")
         const refs = bodyReferences(frame["result"])
         if (frame["metadataSha256"] !== metadataSha256 || refs.length === 0) invalid("result-start metadata")

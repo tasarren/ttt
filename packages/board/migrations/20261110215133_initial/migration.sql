@@ -127,6 +127,21 @@ CREATE TABLE `receipts` (
     else 1 end)
 );
 --> statement-breakpoint
+CREATE TABLE `runtime_bindings` (
+	`id` text PRIMARY KEY,
+	`teammate_id` text NOT NULL,
+	`kind` text NOT NULL,
+	`descriptor` text NOT NULL,
+	`active` integer NOT NULL,
+	`created_at` text NOT NULL,
+	CONSTRAINT `fk_runtime_bindings_teammate_id_teammates_id_fk` FOREIGN KEY (`teammate_id`) REFERENCES `teammates`(`id`),
+	CONSTRAINT "runtime_bindings_key" CHECK("id" is not null),
+	CONSTRAINT "runtime_bindings_kind" CHECK("kind" in ('tmux')),
+	CONSTRAINT "runtime_bindings_descriptor" CHECK("descriptor" <> ''),
+	CONSTRAINT "runtime_bindings_active" CHECK("active" in (0, 1)),
+	CONSTRAINT "runtime_bindings_created_at" CHECK("created_at" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z')
+);
+--> statement-breakpoint
 CREATE TABLE `sessions` (
 	`id` text PRIMARY KEY,
 	`name` text NOT NULL,
@@ -178,8 +193,29 @@ CREATE TABLE `threads` (
 	CONSTRAINT "threads_created_at" CHECK("created_at" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z')
 );
 --> statement-breakpoint
+CREATE TABLE `tmux_session_bindings` (
+	`id` text PRIMARY KEY,
+	`session_id` text NOT NULL,
+	`descriptor` text NOT NULL,
+	`session_object_id` text NOT NULL,
+	`session_created` text NOT NULL,
+	`active` integer NOT NULL,
+	`created_at` text NOT NULL,
+	CONSTRAINT `fk_tmux_session_bindings_session_id_sessions_id_fk` FOREIGN KEY (`session_id`) REFERENCES `sessions`(`id`),
+	CONSTRAINT "tmux_session_bindings_key" CHECK("id" is not null),
+	CONSTRAINT "tmux_session_bindings_descriptor" CHECK("descriptor" <> ''),
+	CONSTRAINT "tmux_session_bindings_object" CHECK("session_object_id" <> ''),
+	CONSTRAINT "tmux_session_bindings_created" CHECK("session_created" <> ''),
+	CONSTRAINT "tmux_session_bindings_active" CHECK("active" in (0, 1)),
+	CONSTRAINT "tmux_session_bindings_created_at" CHECK("created_at" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z')
+);
+--> statement-breakpoint
 CREATE INDEX `messages_thread_order` ON `messages` (`thread_id`,`created_at`,`id`);--> statement-breakpoint
 CREATE INDEX `messages_replacement` ON `messages` (`sender_id`,`replace_key`,`store_seq`) WHERE "messages"."replace_key" is not null;--> statement-breakpoint
 CREATE INDEX `messages_expiry` ON `messages` (`expires_at`) WHERE "messages"."expires_at" is not null;--> statement-breakpoint
 CREATE INDEX `operation_result_bodies_message` ON `operation_result_bodies` (`message_id`);--> statement-breakpoint
-CREATE INDEX `receipts_mailbox` ON `receipts` (`recipient_id`,`state`);
+CREATE INDEX `receipts_mailbox` ON `receipts` (`recipient_id`,`state`);--> statement-breakpoint
+CREATE UNIQUE INDEX `runtime_bindings_active_teammate` ON `runtime_bindings` (`teammate_id`) WHERE "runtime_bindings"."active" = 1;--> statement-breakpoint
+CREATE UNIQUE INDEX `runtime_bindings_active_descriptor` ON `runtime_bindings` (`kind`,`descriptor`) WHERE "runtime_bindings"."active" = 1;--> statement-breakpoint
+CREATE UNIQUE INDEX `tmux_session_bindings_active_session` ON `tmux_session_bindings` (`session_id`) WHERE "tmux_session_bindings"."active" = 1;--> statement-breakpoint
+CREATE UNIQUE INDEX `tmux_session_bindings_active_descriptor` ON `tmux_session_bindings` (`descriptor`) WHERE "tmux_session_bindings"."active" = 1;

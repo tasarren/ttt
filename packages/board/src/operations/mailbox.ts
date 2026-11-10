@@ -5,9 +5,10 @@ import type { BoardDatabase, BoardTransaction } from "../database.ts"
 import { makeMessageId } from "../model.ts"
 import { mailboxSequences, messageRecipients, messages, operationResultBodies, operationResults, receipts, storeMeta, threads } from "../schema.ts"
 import {
-  BULK_LIMIT, CHUNK_LIMIT, FRAME_UUID, RESULT_LIMIT, OperationCode, OperationError, canonicalJson, digest, fail, messageId, parseRequest, sequence, stamp, uuid,
+  BULK_LIMIT, CHUNK_LIMIT, FRAME_UUID, RESULT_LIMIT, OperationCode, OperationError, canonicalJson, digest, fail, messageId, parseClaimedRequest, parseRequest, sequence, stamp, uuid,
 } from "./boundary.ts"
 import type { AuditV1, BodyReferenceV1, BulkCursorV1, OperationReply, ReceiptViewV1, RequestV1, ResultLookup, RetainedResultV1 } from "./boundary.ts"
+import { applyRegistration, refsOf } from "./identities.ts"
 import { decodeResult } from "./results.ts"
 import { bodyReferences, bodySlice, fitResult, fitsResult, identity, messageView, receiptView, verifyBody } from "./views.ts"
 import { parseQuery, querySnapshot } from "./queries.ts"
@@ -58,38 +59,46 @@ export class MailboxOperations {
   }
 
   execute(value: unknown, now: string = new Date().toISOString()): OperationReply {
-    const request = parseRequest(value)
-    const requestText = canonicalJson(request)
+    const claimed = parseClaimedRequest(value)
     const time = stamp(now)
     return this.db.write<OperationReply>((tx) => {
+      const request = claimed.request
       currentIncarnation(tx, request.incarnation)
-      identity(tx, request.input.actor)
       const saved = this.retained(tx, request.requestId, request.incarnation)
       if (saved !== null) {
-        if (canonicalJson(saved.request) !== requestText) fail(OperationCode.RequestKeyConflict)
-        return { value: { outcome: "replay" as const, result: saved.result, resultText: saved.resultText, nextRequestId: saved.nextRequestId }, changed: false }
+        if (claimed.registration === null) {
+          if (canonicalJson(saved.request) !== canonicalJson(request)) fail(OperationCode.RequestKeyConflict)
+          return { value: { outcome: "replay" as const, result: saved.result, resultText: saved.resultText, nextRequestId: saved.nextRequestId, resolved: null }, changed: false }
+        }
+        const replay = applyRegistration(tx, request, claimed.registration, time, false)
+        if (replay === null) fail(OperationCode.StaleBinding)
+        if (canonicalJson(saved.request) !== canonicalJson(replay.request)) fail(OperationCode.RequestKeyConflict)
+        return { value: { outcome: "replay" as const, result: saved.result, resultText: saved.resultText, nextRequestId: saved.nextRequestId, resolved: replay.resolved }, changed: false }
       }
       if (request.configRevision !== this.configRevision) fail(OperationCode.ConfigMismatch)
+      const applied = claimed.registration === null ? null : applyRegistration(tx, request, claimed.registration, time, true)
+      const effective = applied?.request ?? request
+      identity(tx, effective.input.actor)
       let result: RetainedResultV1
-      switch (request.op) {
-        case "send": case "reply": case "broadcast": result = this.send(tx, request, time); break
-        case "read": result = this.consume(tx, request, time); break
-        case "ack": result = this.ack(tx, request, time); break
-        case "ack-all": case "cancel": result = this.bulk(tx, request, time); break
+      switch (effective.op) {
+        case "send": case "reply": case "broadcast": result = this.send(tx, effective, time); break
+        case "read": result = this.consume(tx, effective, time); break
+        case "ack": result = this.ack(tx, effective, time); break
+        case "ack-all": case "cancel": result = this.bulk(tx, effective, time); break
       }
-      fitResult(result, request.incarnation, request.requestId, request.op === "ack-all" || request.op === "cancel")
+      fitResult(result, effective.incarnation, effective.requestId, effective.op === "ack-all" || effective.op === "cancel")
       // Decode our own output too: no invalid result may become a durable replay obligation.
-      decodeResult(result, request, time)
+      decodeResult(result, effective, time)
       const resultText = canonicalJson(result)
-      tx.insert(operationResults).values({ requestId: request.requestId, incarnation: request.incarnation,
-        op: request.op, actorId: request.input.actor.teammateId, inputVersion: 1, resultVersion: 1,
-        request: requestText, result: resultText, committedAt: time,
-        previousRequestId: request.op === "ack-all" || request.op === "cancel" ? request.input.previousRequestId : null }).run()
+      tx.insert(operationResults).values({ requestId: effective.requestId, incarnation: effective.incarnation,
+        op: effective.op, actorId: effective.input.actor.teammateId, inputVersion: 1, resultVersion: 1,
+        request: canonicalJson(effective), result: resultText, committedAt: time,
+        previousRequestId: effective.op === "ack-all" || effective.op === "cancel" ? effective.input.previousRequestId : null }).run()
       for (const [position, ref] of bodyReferences(result).entries()) {
         verifyBody(tx, ref)
-        tx.insert(operationResultBodies).values({ requestId: request.requestId, position, messageId: ref.messageId }).run()
+        tx.insert(operationResultBodies).values({ requestId: effective.requestId, position, messageId: ref.messageId }).run()
       }
-      return { value: { outcome: "committed" as const, result, resultText, nextRequestId: null }, changed: true }
+      return { value: { outcome: "committed" as const, result, resultText, nextRequestId: null, resolved: applied?.resolved ?? null }, changed: true }
     })
   }
 
@@ -99,7 +108,7 @@ export class MailboxOperations {
     return this.db.read((tx) => {
       currentIncarnation(tx, incarnation)
       const saved = this.retained(tx, requestId, incarnation)
-      return saved === null ? null : { result: saved.result, resultText: saved.resultText, nextRequestId: saved.nextRequestId }
+      return saved === null ? null : { result: saved.result, resultText: saved.resultText, nextRequestId: saved.nextRequestId, resolved: refsOf(saved.request) }
     })
   }
 
@@ -148,7 +157,7 @@ export class MailboxOperations {
       for (const reference of references) verifyBody(tx, reference)
       fitResult(result, incarnation, id, request.op === "ack-all" || request.op === "cancel")
       const next = tx.select({ id: operationResults.requestId }).from(operationResults).where(eq(operationResults.previousRequestId, id)).get()
-      return { request, result, resultText: row.result, nextRequestId: next?.id ?? null }
+      return { request, result, resultText: row.result, nextRequestId: next?.id ?? null, resolved: refsOf(request) }
     } catch(error) {
       if (error instanceof OperationError && error.code === OperationCode.IncompatibleResult) throw error
       throw new OperationError(OperationCode.IncompatibleResult, "invalid retained operation", { cause: error })

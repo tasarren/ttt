@@ -1,0 +1,359 @@
+/**
+ * Durable registration and verified tmux seats: ACC-21, ACC-22 DB/stamp orders and the ACC-12/13/15
+ * portions owned by TASK-19. Every identity is created through a registration claim; no seeded IDs
+ * stand in for a product path.
+ */
+import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
+import { execFile } from "node:child_process"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { setTimeout as sleep } from "node:timers/promises"
+import { promisify } from "node:util"
+import { afterAll, test } from "vitest"
+
+import { DEFAULT_TMUX_OPTIONS, Tmux, createRunner } from "@ttt/tmux"
+import { IdentityOperations, MailboxOperations, MessagePriority, openWriter } from "@ttt/board"
+import type { ActorRef, BoardDatabase, OperationError, RegistrationClaimV1, RegistrationV1, RequestV1 } from "@ttt/board"
+import { sql } from "drizzle-orm"
+import type { LivePane } from "@ttt/tmux"
+import { DaemonConnection } from "../src/client/connection.ts"
+import { dispose, seededHome, status, ttt } from "./fixtures/daemon.ts"
+
+const exec = promisify(execFile)
+const CONFIG = "a".repeat(64)
+const SERVERS: string[] = []
+const DATABASES: BoardDatabase[] = []
+const HOMES: string[] = []
+
+afterAll(async() => {
+  for (const db of DATABASES) db.close()
+  for (const socket of SERVERS) await raw(socket, "kill-server").catch(() => undefined)
+  for (const home of HOMES) await rm(home, { recursive: true, force: true })
+})
+
+async function raw(socket: string, ...args: string[]): Promise<string> {
+  return (await exec("tmux", ["-L", socket, ...args])).stdout
+}
+
+/** A private server on its own socket. `windows` lists extra windows in the first session. */
+async function server(name: string, extraSessions: string[] = [], windows: string[] = []): Promise<{ socket: string; tmux: Tmux }> {
+  const socket = `ttt-id-${process.pid}-${name}`
+  SERVERS.push(socket)
+  await raw(socket, "-f", "/dev/null", "new-session", "-d", "-s", "A", "-n", "A", "-x", "80", "-y", "24", "sh")
+  for (const window of windows) await raw(socket, "new-window", "-d", "-t", "A:", "-n", window, "sh")
+  for (const session of extraSessions) await raw(socket, "new-session", "-d", "-s", session, "-n", session, "sh")
+  return { socket, tmux: new Tmux({ ...DEFAULT_TMUX_OPTIONS, inputSettleMs: 0, postPasteMs: 0, enterPresses: 1, postSendMs: 0 }, createRunner({ socket })) }
+}
+
+async function paneOf(socket: string, target: string): Promise<string> {
+  return (await raw(socket, "display-message", "-p", "-t", target, "#{pane_id}")).trim()
+}
+
+async function database(): Promise<{ db: BoardDatabase; ops: MailboxOperations; identity: IdentityOperations }> {
+  const home = await mkdtemp(join(tmpdir(), "ttt-id-"))
+  HOMES.push(home)
+  const db = openWriter(join(home, "ttt.db"))
+  DATABASES.push(db)
+  return { db, ops: new MailboxOperations(db, { configRevision: CONFIG }), identity: new IdentityOperations(db) }
+}
+
+/** Exact claim from one verified seat; the label arguments are desired names, never identity proof. */
+async function claim(tmux: Tmux, pane: string, session: string, teammate: string): Promise<RegistrationClaimV1> {
+  const evidence = await tmux.identity.evidence(pane)
+  return {
+    session,
+    teammate,
+    evidence: {
+      version: 1,
+      server: evidence.server,
+      session: { id: evidence.session.id, created: evidence.session.created },
+      pane: evidence.pane,
+    },
+  }
+}
+
+function placeholders(targets = 0): { actor: ActorRef; targets: ActorRef[] } {
+  const ref = (): ActorRef => ({ sessionId: randomUUID(), teammateId: randomUUID() })
+  return { actor: ref(), targets: Array.from({ length: targets }, ref) }
+}
+
+function send(input: { incarnation: string; registration?: RegistrationV1; requestId?: string; body?: string; targets?: number }): RequestV1 & { registration?: RegistrationV1 } {
+  const ids = placeholders(input.targets ?? 0)
+  const request = {
+    v: 1 as const, inputVersion: 1 as const, resultVersion: 1 as const, requestId: input.requestId ?? randomUUID(),
+    incarnation: input.incarnation, configRevision: CONFIG, caller: { mode: "explicit" as const }, op: "send" as const,
+    input: { actor: ids.actor, targets: ids.targets, body: input.body ?? "hello", priority: MessagePriority.Normal, replyExpected: false,
+      replaceKey: null, ttlSeconds: null, subject: null, audit: { session: "A", window: "A" } },
+  }
+  return input.registration === undefined ? request : { ...request, registration: input.registration }
+}
+
+function read(input: { incarnation: string; registration?: RegistrationV1; requestId?: string; configRevision?: string }): RequestV1 & { registration?: RegistrationV1 } {
+  const ids = placeholders()
+  const request = {
+    v: 1 as const, inputVersion: 1 as const, resultVersion: 1 as const, requestId: input.requestId ?? randomUUID(),
+    incarnation: input.incarnation, configRevision: input.configRevision ?? CONFIG, caller: { mode: "explicit" as const }, op: "read" as const,
+    input: { actor: ids.actor, max: 10, latest: false, only: null, audit: null },
+  }
+  return input.registration === undefined ? request : { ...request, registration: input.registration }
+}
+
+function tally(db: BoardDatabase, table: string): number {
+  return db.read((tx) => tx.get<{ n: number }>(sql.raw(`select count(*) as n from ${table}`))?.n ?? 0)
+}
+
+function counts(db: BoardDatabase): { sessions: number; teammates: number; bindings: number; sessionBindings: number; messages: number } {
+  return { sessions: tally(db, "sessions"), teammates: tally(db, "teammates"), bindings: tally(db, "runtime_bindings"),
+    sessionBindings: tally(db, "tmux_session_bindings"), messages: tally(db, "messages") }
+}
+
+function names(db: BoardDatabase): { teammates: string[]; sessions: string[] } {
+  return db.read((tx) => ({
+    teammates: tx.all<{ name: string }>(sql`select name from teammates order by name`).map((row) => row.name),
+    sessions: tx.all<{ name: string }>(sql`select name from sessions order by name`).map((row) => row.name),
+  }))
+}
+
+test("a first send registers the caller and a discovered target in one commit", async() => {
+  const { socket, tmux } = await server("discover")
+  const { db, ops } = await database()
+  const a = await paneOf(socket, "A:A")
+  const b = (await raw(socket, "split-window", "-d", "-t", "A:A", "-P", "-F", "#{pane_id}", "sh")).trim()
+  const registration: RegistrationV1 = { actor: await claim(tmux, a, "A", "A"), targets: [{ position: 0, claim: await claim(tmux, b, "A", "B") }] }
+  const reply = ops.execute(send({ incarnation: db.incarnation, registration, targets: 1 }))
+  assert.equal(reply.outcome, "committed")
+  assert.ok(reply.resolved)
+  assert.equal(counts(db).teammates, 2)
+  assert.equal(counts(db).sessions, 1)
+  assert.equal(counts(db).bindings, 2)
+  assert.equal(counts(db).messages, 1)
+  const target = db.read((tx) => tx.get<{ id: string }>(sql`select id from teammates where name = 'B'`))
+  assert.equal(reply.resolved.targets[0]?.teammateId, target?.id)
+  // The target's own first call reuses that identity instead of allocating another.
+  const again = ops.execute(read({ incarnation: db.incarnation, registration: { actor: await claim(tmux, b, "A", "B"), targets: [] } }))
+  assert.equal(again.resolved?.actor.teammateId, target?.id)
+  assert.equal(counts(db).teammates, 2)
+})
+
+test("a rejected send leaves no session, teammate, binding or message", async() => {
+  const { socket, tmux } = await server("reject")
+  const { db, ops } = await database()
+  const a = await paneOf(socket, "A:A")
+  const registration: RegistrationV1 = { actor: await claim(tmux, a, "A", "A"), targets: [] }
+  const unknown = placeholders(1)
+  const base = send({ incarnation: db.incarnation, registration, targets: 1 })
+  const request = { ...base, input: { ...base.input, actor: unknown.actor, targets: unknown.targets } }
+  assert.throws(() => ops.execute(request), (error: unknown) => (error as OperationError).code === "UNKNOWN_TARGET")
+  assert.deepEqual(counts(db), { sessions: 0, teammates: 0, bindings: 0, sessionBindings: 0, messages: 0 })
+  // A syntactically invalid body is refused before any transaction.
+  assert.throws(() => ops.execute(send({ incarnation: db.incarnation, registration, targets: 1, body: " " })))
+  assert.deepEqual(counts(db), { sessions: 0, teammates: 0, bindings: 0, sessionBindings: 0, messages: 0 })
+})
+
+test("eight first calls from one pane converge on one immutable identity", async() => {
+  const { socket, tmux } = await server("converge")
+  const { db, ops } = await database()
+  const a = await paneOf(socket, "A:A")
+  const actor = await claim(tmux, a, "A", "MAIN")
+  const resolved = Array.from({ length: 8 }, () => ops.execute(read({ incarnation: db.incarnation, registration: { actor, targets: [] } })).resolved?.actor)
+  assert.equal(new Set(resolved.map((ref) => ref?.teammateId)).size, 1)
+  assert.equal(new Set(resolved.map((ref) => ref?.sessionId)).size, 1)
+  assert.equal(counts(db).teammates, 1)
+  assert.equal(counts(db).bindings, 1)
+})
+
+test("same-name claims in one session allocate suffixes case-insensitively", async() => {
+  const { socket, tmux } = await server("suffix", [], ["X"])
+  const { db, ops } = await database()
+  const a = await paneOf(socket, "A:A")
+  const x = await paneOf(socket, "A:X")
+  const first = ops.execute(read({ incarnation: db.incarnation, registration: { actor: await claim(tmux, a, "A", "REVIEWER"), targets: [] } }))
+  const second = ops.execute(read({ incarnation: db.incarnation, registration: { actor: await claim(tmux, x, "A", "reviewer"), targets: [] } }))
+  assert.notEqual(first.resolved?.actor.teammateId, second.resolved?.actor.teammateId)
+  const allocated = names(db).teammates
+  assert.deepEqual(allocated.filter((name) => name.toLowerCase().startsWith("reviewer")), ["REVIEWER", "reviewer-1"])
+  // A repeat from the second pane resolves by evidence, not by label.
+  const repeat = ops.execute(read({ incarnation: db.incarnation, registration: { actor: await claim(tmux, x, "A", "other"), targets: [] } }))
+  assert.equal(repeat.resolved?.actor.teammateId, second.resolved?.actor.teammateId)
+  assert.equal(counts(db).teammates, 2)
+})
+
+test("rename keeps IDs and replay while a durable name collision is refused", async() => {
+  const { socket, tmux } = await server("rename", [], ["X"])
+  const { db, ops } = await database()
+  const a = await paneOf(socket, "A:A")
+  const x = await paneOf(socket, "A:X")
+  const original = send({ incarnation: db.incarnation, registration: {
+    actor: await claim(tmux, a, "A", "A"), targets: [{ position: 0, claim: await claim(tmux, x, "A", "X") }],
+  }, targets: 1 })
+  const first = ops.execute(original)
+  const sessionId = first.resolved?.actor.sessionId
+  assert.ok(sessionId)
+  await raw(socket, "rename-session", "-t", "A", "C")
+  // The same claimed request replays under the old label: the verified descriptor is the identity.
+  assert.equal(ops.execute(original).outcome, "replay")
+  const renamed = ops.execute(read({ incarnation: db.incarnation, registration: { actor: await claim(tmux, a, "C", "A"), targets: [] } }))
+  assert.equal(renamed.resolved?.actor.sessionId, sessionId)
+  assert.deepEqual(names(db).sessions, ["C"])
+  await raw(socket, "rename-session", "-t", "C", "c")
+  const cased = ops.execute(read({ incarnation: db.incarnation, registration: { actor: await claim(tmux, a, "c", "A"), targets: [] } }))
+  assert.equal(cased.resolved?.actor.sessionId, sessionId)
+  const display = db.read((tx) => tx.get<{ name: string }>(sql`select name from sessions`)?.name)
+  assert.equal(display, "c")
+  // Another durable session holds B; renaming this verified session to B is refused without a write.
+  await raw(socket, "new-session", "-d", "-s", "B", "-n", "B", "sh")
+  const b = await paneOf(socket, "B:B")
+  ops.execute(read({ incarnation: db.incarnation, registration: { actor: await claim(tmux, b, "B", "B"), targets: [] } }))
+  const conflict = { actor: await claim(tmux, a, "B", "A"), targets: [] }
+  assert.throws(() => ops.execute(read({ incarnation: db.incarnation, registration: conflict })),
+    (error: unknown) => (error as OperationError).code === "SESSION_CONFLICT")
+  // A fresh tmux A after the rename is a new durable session; C keeps its teammate and mail.
+  await raw(socket, "new-session", "-d", "-s", "A", "-n", "A", "sh")
+  const fresh = await paneOf(socket, "A:A")
+  const created = ops.execute(read({ incarnation: db.incarnation, registration: { actor: await claim(tmux, fresh, "A", "A"), targets: [] } }))
+  assert.ok(created.resolved)
+  assert.notEqual(created.resolved.actor.sessionId, sessionId)
+  assert.deepEqual(names(db).sessions, ["A", "B", "c"])
+  assert.equal(counts(db).messages, 1)
+})
+
+test("a server restart with socket reuse is uncertainty, not vacancy", async() => {
+  const { socket, tmux } = await server("restart", [], ["X"])
+  const { db, ops } = await database()
+  const pane = await paneOf(socket, "A:A")
+  const x = await paneOf(socket, "A:X")
+  const first = ops.execute(send({ incarnation: db.incarnation, registration: {
+    actor: await claim(tmux, pane, "A", "A"), targets: [{ position: 0, claim: await claim(tmux, x, "A", "X") }],
+  }, targets: 1 }))
+  const actor = first.resolved?.actor
+  assert.ok(actor)
+  const before = counts(db)
+  // respawn-pane keeps the verified pane object: the same seat reconnects without a new binding.
+  await raw(socket, "respawn-pane", "-k", "-t", pane, "sh")
+  const respawned = ops.execute(read({ incarnation: db.incarnation, registration: { actor: await claim(tmux, pane, "A", "A"), targets: [] } }))
+  assert.equal(respawned.resolved?.actor.teammateId, actor.teammateId)
+  assert.deepEqual(counts(db), before)
+  await raw(socket, "kill-server")
+  await sleep(100)
+  await raw(socket, "-f", "/dev/null", "new-session", "-d", "-s", "A", "-n", "A", "-x", "80", "-y", "24", "sh")
+  const restarted = await paneOf(socket, "A:A")
+  const stale = { actor: await claim(tmux, restarted, "A", "A"), targets: [] }
+  assert.throws(() => ops.execute(read({ incarnation: db.incarnation, registration: stale })),
+    (error: unknown) => (error as OperationError).code === "IDENTITY_UNCERTAIN")
+  assert.deepEqual(counts(db), before)
+  assert.equal(before.messages, 1)
+})
+
+test("moving a pane never transfers its mailbox to the new session", async() => {
+  const { socket, tmux } = await server("move", ["B"], ["X"])
+  const { db, ops, identity } = await database()
+  const a = await paneOf(socket, "A:A")
+  const x = await paneOf(socket, "A:X")
+  const target = ops.execute(send({ incarnation: db.incarnation, registration: { actor: await claim(tmux, a, "A", "A"), targets: [{ position: 0, claim: await claim(tmux, x, "A", "X") }] }, targets: 1 }))
+  const oldX = target.resolved?.targets[0]
+  assert.ok(oldX)
+  await raw(socket, "join-pane", "-s", x, "-t", "B:B")
+  const moved = await claim(tmux, x, "B", "X")
+  assert.equal(identity.resolve(moved), null, "old membership must not validate")
+  const fresh = ops.execute(read({ incarnation: db.incarnation, registration: { actor: moved, targets: [] } }))
+  assert.ok(fresh.resolved)
+  assert.notEqual(fresh.resolved.actor.sessionId, oldX.sessionId)
+  assert.notEqual(fresh.resolved.actor.teammateId, oldX.teammateId)
+  assert.equal(tally(db, "messages"), 1, "the old mailbox keeps its mail")
+  assert.equal(counts(db).teammates, 3)
+})
+
+test("a linked window is refused before any registration write", async() => {
+  const { socket, tmux } = await server("linked", ["B"])
+  const { db } = await database()
+  const a = await paneOf(socket, "A:A")
+  await raw(socket, "link-window", "-s", "A:0", "-t", "B:")
+  await assert.rejects(tmux.identity.evidence(a), /linked into several tmux sessions/)
+  assert.equal(counts(db).sessions, 0)
+})
+
+test("a committed send survives a stamp failure and retries as replay", async() => {
+  const { socket, tmux } = await server("stamp", [], ["X"])
+  const { db, ops } = await database()
+  const pane = await paneOf(socket, "A:A")
+  const x = await paneOf(socket, "A:X")
+  const request = send({ incarnation: db.incarnation, registration: {
+    actor: await claim(tmux, pane, "A", "A"), targets: [{ position: 0, claim: await claim(tmux, x, "A", "X") }],
+  }, targets: 1 })
+  const first = ops.execute(request)
+  assert.equal(first.outcome, "committed")
+  const live = await tmux.inventory.listAllPanes()
+  const failing = new Tmux({ ...DEFAULT_TMUX_OPTIONS }, async() => { throw new Error("stamp write failed") })
+  await assert.rejects(failing.panes.stamp(pane, live, { agent: "A" }), /stamp write failed/)
+  // The message and identity are committed; a retry reuses them and never sends again.
+  assert.equal(counts(db).messages, 1)
+  const retried = ops.execute(request)
+  assert.equal(retried.outcome, "replay")
+  assert.equal(retried.resolved?.actor.teammateId, first.resolved?.actor.teammateId)
+  assert.equal(counts(db).messages, 1)
+  // Repair only the seat.
+  await tmux.panes.stamp(pane, live, { agent: "A" })
+  assert.equal((await raw(socket, "show-options", "-pqv", "-t", pane, "@ttt_agent")).trim(), "A")
+})
+
+test("stamp cleanup never clears another session's matching name", async() => {
+  const calls: string[][] = []
+  const { Options, Panes } = await import("@ttt/tmux")
+  const run = async(args: string[]): Promise<string> => { calls.push(args); return "" }
+  const panes = new Panes(run, new Options(run))
+  const live: LivePane[] = [
+    { session: "A", window: "A", windowId: "@1", pane: "%1", index: 0, pid: 1, agent: undefined },
+    { session: "A", window: "A", windowId: "@1", pane: "%2", index: 1, pid: 2, agent: "SAME" },
+    { session: "B", window: "B", windowId: "@2", pane: "%3", index: 0, pid: 3, agent: "SAME" },
+  ]
+  await panes.stamp("%1", live, { agent: "SAME" })
+  const writes = calls.map((args) => args.join(" ")).sort()
+  assert.ok(writes.includes("set-option -p -t %1 @ttt_agent SAME"))
+  assert.ok(writes.includes("set-option -p -t %2 -u @ttt_agent"))
+  assert.equal(writes.some((write) => write.includes("%3")), false, "session B keeps its own teammate")
+})
+
+test("the daemon wire returns the same resolved identities on commit and replay", async() => {
+  const { home, incarnation } = await seededHome()
+  const started = status(await ttt(home, "daemon", "start"))
+  assert.ok("application" in started && started.application.kind === "ready" && started.application.incarnation)
+  const { socket, tmux } = await server("wire")
+  const pane = await paneOf(socket, "A:A")
+  const request = read({ incarnation: started.application.incarnation ?? incarnation, configRevision: started.configRevision,
+    registration: { actor: await claim(tmux, pane, "A", "WIRE"), targets: [] } })
+  const client = await DaemonConnection.open(home)
+  try {
+    const first = await client.call({ type: "execute", request })
+    assert.equal(first.kind, "result")
+    assert.equal(first.outcome, "committed")
+    const replay = await client.call({ type: "execute", request })
+    assert.equal(replay.kind, "result")
+    assert.equal(replay.outcome, "replay")
+  } finally {
+    client.close()
+    await dispose(home)
+  }
+})
+
+test("a known offline teammate reconnects with its existing IDs", async() => {
+  const { socket, tmux } = await server("offline")
+  const { db, ops } = await database()
+  const sessionId = randomUUID()
+  const teammateId = randomUUID()
+  const at = new Date().toISOString()
+  db.write((tx) => {
+    tx.run(sql`insert into sessions values (${sessionId}, 'MAIN', 'main', ${at})`)
+    tx.run(sql`insert into teammates (id,session_id,name,name_key,origin,created_at) values (${teammateId}, ${sessionId}, 'OLD', 'old', 'imported', ${at})`)
+    return { value: undefined, changed: true }
+  })
+  const pane = await paneOf(socket, "A:A")
+  const reply = ops.execute(read({ incarnation: db.incarnation, registration: { actor: await claim(tmux, pane, "MAIN", "OLD"), targets: [] } }))
+  assert.ok(reply.resolved)
+  assert.equal(reply.resolved.actor.sessionId, sessionId)
+  assert.equal(reply.resolved.actor.teammateId, teammateId)
+  assert.equal(counts(db).sessions, 1)
+  assert.equal(counts(db).teammates, 1)
+  assert.equal(counts(db).bindings, 1)
+})
