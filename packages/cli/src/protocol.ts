@@ -58,11 +58,11 @@ export type StreamHeader = { callId: string; requestId: string | null; incarnati
 export type StreamPlan = { header: StreamHeader; bodies: BodySummary[]; end: string }
 /** Longest single `watch` park; a longer wait parks again. It holds a connection job slot, never a worker. */
 export const WATCH_LIMIT_MS = 60_000
-/** Daemon-stamped connection evidence for one mutation: the caller's socket ID and every socket live at dispatch. */
+/** Daemon-stamped connection evidence for one mutation or query: the caller's socket ID and every socket live at dispatch. */
 export type SocketStamp = { socket: string; live: string[] }
 export type WorkerJob =
-  | { kind: "job"; jobId: number; type: "execute"; callId: string; value: unknown; stamp: SocketStamp }
-  | { kind: "job"; jobId: number; type: "query" | "lookup"; callId: string; value: unknown }
+  | { kind: "job"; jobId: number; type: "execute" | "query"; callId: string; value: unknown; stamp: SocketStamp }
+  | { kind: "job"; jobId: number; type: "lookup"; callId: string; value: unknown }
   | { kind: "job"; jobId: number; type: "records"; callId: string; value: unknown }
   | { kind: "job"; jobId: number; type: "chunk"; header: StreamHeader; body: BodySummary; offset: number }
 export type JobDone = { kind: "done"; jobId: number; frame: string; stream: StreamPlan | null }

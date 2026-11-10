@@ -13,6 +13,7 @@ import { decodeResult } from "./results.ts"
 import { admitRead, admitSendWait, arrived, claimWait, finishWait, openWait, required, sendWait } from "./waits.ts"
 import type { WaitContext } from "./waits.ts"
 import { bodyReferences, bodySlice, fitResult, fitsResult, identity, messageView, receiptView, verifyBody } from "./views.ts"
+import { eligibleReceipt } from "./notices.ts"
 import { parseQuery, querySnapshot } from "./queries.ts"
 import type { ObservedResultV1 } from "./queries.ts"
 
@@ -135,12 +136,13 @@ export class MailboxOperations {
     })
   }
 
-  query(value: unknown, now: string = new Date().toISOString()): ObservedResultV1 {
+  /** With a daemon context, `now` is its wall sample: expiry and live-wait cover share one clock reading. */
+  query(value: unknown, now: string = new Date().toISOString(), context: WaitContext | null = null): ObservedResultV1 {
     const query = parseQuery(value)
-    const time = stamp(now)
+    const time = stamp(context === null ? now : new Date(context.clock.wallMs).toISOString())
     return this.db.read((tx) => {
       currentIncarnation(tx, query.incarnation)
-      return querySnapshot(tx, query, time)
+      return querySnapshot(tx, query, time, context)
     })
   }
 
@@ -277,7 +279,7 @@ export class MailboxOperations {
     const { input } = request
     const only = input.only === null ? sql`1` : input.only.length === 0 ? sql`0` : sql`m.id in (${idList(input.only)})`
     const filter = thread === null ? only : sql`${only} and m.thread_id=${thread}`
-    const eligible = sql`r.recipient_id=${input.actor.teammateId} and r.state='unread' and (m.expires_at is null or m.expires_at>${now}) and ${filter}`
+    const eligible = sql`${eligibleReceipt(input.actor.teammateId, now)} and ${filter}`
     const total = sequence(tx.get<{ n: number }>(sql`select count(*) as n from receipts r join messages m on m.id=r.message_id where ${eligible}`)?.n ?? 0)
     const cancelled = sequence(tx.get<{ n: number }>(sql`select count(*) as n from receipts where recipient_id=${input.actor.teammateId} and state='cancelled'`)?.n ?? 0)
     const direction = sql.raw(input.latest ? "desc" : "asc")
