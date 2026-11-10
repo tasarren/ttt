@@ -3,7 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { OperationCode, canonicalJson, parseRequest } from "@ttt/board"
 import type { RequestV1, WaitDeadlineV1, WaitViewV1 } from "@ttt/board"
 import { CliError } from "../cli-error.ts"
-import { WATCH_LIMIT_MS } from "../protocol.ts"
+import { TransportCode, WATCH_LIMIT_MS } from "../protocol.ts"
 import { DaemonConnection } from "./connection.ts"
 import type { ApiCall, ApiOutcome } from "./connection.ts"
 import type { RecoveryOutput } from "./output.ts"
@@ -232,7 +232,11 @@ export async function continueWait(options: Options & { saved: SavedRequest; rea
         const state = await read(await store.publish(step("read", { max: options.read.max, latest: options.read.latest, only: null, audit: wait.op === "wait" ? null : wait.input.audit })))
         if (state === "done") return
         if (state === "closed") break
-        await woken
+        const wake = await woken
+        if (wake.kind === "error") {
+          if (wake.code === TransportCode.Draining || wake.code === OperationCode.Busy) throw new Lost(wake.code)
+          throw new CliError(`wait ${waitId}: watch refused (${wake.code}); records retained`, 4)
+        }
       }
       for (let attempt = 0; ; attempt++) {
         const request = step("wait-finish", { outcome: "timed-out" })

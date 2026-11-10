@@ -95,6 +95,11 @@ test("ACC-24 waits: one live claimant, watch wake, disconnect release, restart k
     const taken = await raw(rivals[0]!, "wait-claim", { actor: BOB, waitId: held.input.waitId }) as { result: { data: { generation: number } } }
     assert.equal(taken.result.data.generation, 1, "disconnect during a parked watch releases the claim")
     for (const r of rivals) r.end()
+    const twice = await DaemonConnection.open(home)
+    const parked = twice.call({ type: "watch", timeoutMs: 200 })
+    assert.equal((await twice.call({ type: "watch", timeoutMs: 200 }) as { code?: string }).code, "INVALID_REQUEST", "a second parked watch is a settled error, not a broken connection")
+    assert.equal((await parked).kind, "wake")
+    twice.close()
     assert.equal(status(await ttt(home, "daemon", "status")).state, "ready", "the dropped watch left no stuck job")
 
     const live = await DaemonConnection.open(home)
