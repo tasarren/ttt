@@ -151,6 +151,8 @@ test("a rejected send leaves no session, teammate, binding or message", async() 
   // A syntactically invalid body is refused before any transaction.
   assert.throws(() => ops.execute(send({ incarnation: db.incarnation, registration, targets: 1, body: " " })))
   assert.deepEqual(counts(db), { sessions: 0, teammates: 0, bindings: 0, sessionBindings: 0, messages: 0 })
+  // A refused operation never reaches the post-commit stamp step.
+  assert.equal((await raw(socket, "show-options", "-pqv", "-t", a, "@ttt_agent")).trim(), "")
 })
 
 test("eight first calls from one pane converge on one immutable identity", async() => {
@@ -435,7 +437,7 @@ test("the client retries once with a verified absence proof over the daemon wire
   }
 })
 
-test("a known offline teammate reconnects with its existing IDs", async() => {
+test("a known offline teammate reconnects with its existing IDs and queued mail", async() => {
   const { socket, tmux } = await server("offline")
   const { db, ops } = await database()
   const sessionId = randomUUID()
@@ -446,12 +448,22 @@ test("a known offline teammate reconnects with its existing IDs", async() => {
     tx.run(sql`insert into teammates (id,session_id,name,name_key,origin,created_at) values (${teammateId}, ${sessionId}, 'OLD', 'old', 'imported', ${at})`)
     return { value: undefined, changed: true }
   })
+  // A registered caller queues mail for the offline identity; no destination seat exists yet.
+  const callerPane = (await raw(socket, "split-window", "-d", "-t", "A:A", "-P", "-F", "#{pane_id}", "sh")).trim()
+  const caller = ops.execute(read({ incarnation: db.incarnation, registration: { actor: await claim(tmux, callerPane, "MAIN", "C"), targets: [] } }))
+  const callerRef = caller.resolved?.actor
+  if (callerRef === undefined) throw new Error("expected the caller registration")
+  const base = send({ incarnation: db.incarnation, targets: 1 })
+  const queued = ops.execute({ ...base, input: { ...base.input, actor: callerRef, targets: [{ sessionId, teammateId }] } })
+  assert.equal(queued.outcome, "committed")
   const pane = await paneOf(socket, "A:A")
   const reply = ops.execute(read({ incarnation: db.incarnation, registration: { actor: await claim(tmux, pane, "MAIN", "OLD"), targets: [] } }))
   assert.ok(reply.resolved)
   assert.equal(reply.resolved.actor.sessionId, sessionId)
   assert.equal(reply.resolved.actor.teammateId, teammateId)
+  if (reply.result.op !== "read") throw new Error("expected a read result")
+  assert.equal(reply.result.data.items.length, 1, "queued mail survives the offline period")
   assert.equal(counts(db).sessions, 1)
-  assert.equal(counts(db).teammates, 1)
-  assert.equal(counts(db).bindings, 1)
+  assert.equal(counts(db).teammates, 2)
+  assert.equal(counts(db).bindings, 2)
 })
