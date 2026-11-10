@@ -727,7 +727,13 @@ test("cleanup reaps a live owner before the home disappears", async() => {
   assert.equal(owners.length, 1)
   assert.equal(probeOwnership(home), "held")
   await stopOwned()
-  for (const [pid] of owners) assert.equal(await identity(pid), undefined)
+  // A killed owner may linger briefly as a zombie (empty cmdline) until its parent reaps it; it runs no code.
+  const alive = async(pid: number): Promise<boolean> => ((await identity(pid))?.cmd ?? "") !== ""
+  for (const [pid] of owners) {
+    const gone = Date.now() + 1000
+    while (await alive(pid) && Date.now() < gone) await sleep(25)
+    assert.equal(await alive(pid), false, `owner ${pid} still running`)
+  }
   await released(home)
 })
 
