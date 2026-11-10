@@ -66,7 +66,7 @@ export function serializeLayout(layout: Layout): string {
 
 /** Publish exact saved/imported text to a user path; refuse an existing destination without `force`. */
 export async function writeExportedText(path: string, content: string, options: { force: boolean }): Promise<void> {
-  if (!options.force && await exists(path)) throw new CliError(`${path} already exists; pass --force to overwrite`)
+  if (!options.force && await exists(path)) throw new CliError(`${path} already exists; pass --force to overwrite`, 2)
   const temporary = `${path}.tmp.${process.pid}`
   try {
     await writeFile(temporary, content, "utf8")
