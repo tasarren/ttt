@@ -31,8 +31,8 @@ export interface LayoutPane {
   /** Shell command line; `null` is a plain shell. */
   command: string | null
   /**
-   * `true`: the window's main agent sits here (at most one per window). A name: a second agent
-   * registered under it. A window with neither is built unregistered: its first pane receives.
+   * A name: an agent registered under it. `true`: shorthand for an agent named like the window.
+   * Absent or `false`: a plain pane with no agent.
    */
   agent?: boolean | string
   /** Helper-pane title (`@ttt_title`); never together with `agent`. */
@@ -174,16 +174,15 @@ function parseWindow(raw: unknown, file: string, path: string): LayoutWindow {
     throw new CliError(`${file}: ${error instanceof Error ? error.message : String(error)}`, 2)
   }
   const panesRaw = window["panes"]
-  // `{ "name": "LEAD" }` is the one-agent shorthand: one shell pane that is the main agent. A window
-  // that lists panes and marks none is built unregistered (what `save` writes for a fresh W-N).
+  // `{ "name": "LEAD" }` is the one-agent shorthand: one shell pane with an agent named LEAD.
+  // A window that lists panes and marks none is built with no agent.
   const panes = Array.isArray(panesRaw) && panesRaw.length > 0
     ? panesRaw.map((pane, index) => parsePane(pane, file, `${path}.panes[${index}]`))
     : [{ command: null, agent: true }]
-  const agents = panes.filter((pane) => pane.agent === true).length
-  if (agents > 1) throw new CliError(`${file}: ${path} marks ${agents} panes as the main agent; at most one`, 2)
-  const named = panes.flatMap((pane) => (typeof pane.agent === "string" ? [pane.agent] : []))
-  const twice = named.find((agent, index) => named.indexOf(agent) !== index || agent === name)
-  if (twice !== undefined) throw new CliError(`${file}: ${path} seats agent ${JSON.stringify(twice)} twice${twice === name ? " (the window's own name is \"agent\": true)" : ""}`, 2)
+  // `agent: true` is shorthand for an agent named like the window; one name seats one pane.
+  const named = panes.flatMap((pane) => (pane.agent === true ? [name] : typeof pane.agent === "string" ? [pane.agent] : []))
+  const twice = named.find((agent, index) => named.indexOf(agent) !== index)
+  if (twice !== undefined) throw new CliError(`${file}: ${path} seats agent ${JSON.stringify(twice)} twice`, 2)
   const layout = optionalText(window["layout"], file, `${path}.layout`)
   if (layout !== undefined) {
     const cells = layoutCellCount(layout)

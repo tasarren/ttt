@@ -7,7 +7,7 @@ import { boundedInt, parseCommandArgs, splitAtTerminator } from "../args.ts"
 import { usageError } from "../cli-error.ts"
 import type { Context, Handler } from "../context.ts"
 import { actorOf, actorOfOptional, query, registrationOf } from "../context.ts"
-import { actorInput, auditOf, claimWait, dispatch, finishWait, openWait, toBoardMessage, toReceipt, waitForArrival } from "./messages.ts"
+import { actorInput, auditOf, claimWait, dispatch, ensureRegistered, finishWait, openWait, toBoardMessage, toReceipt, waitForArrival } from "./messages.ts"
 
 interface PeekData {
   actor: { sessionId: string; teammateId: string; session: string; teammate: string }
@@ -134,6 +134,7 @@ export const inbox: Handler = async(argv, ctx) => {
   if (positionals.length > 0) throw usageError("inbox takes no positional arguments")
   if (values.count && values.detail) throw usageError("--count cannot be combined with --detail")
   if (values.from !== undefined && !values.detail) throw usageError("--from needs --detail")
+  await ensureRegistered(ctx)
   if (values.count) {
     const summary = await queryInbox(ctx)
     process.stdout.write(`${summary?.counts["unread"] ?? 0}\n`)
@@ -316,7 +317,7 @@ export function formatStatus(message: import("@ttt/board").BoardMessage, receipt
       ...(receipt.ackNote ? [`note ${JSON.stringify(receipt.ackNote)}`] : []),
       ...(foreign ? [`by ${foreign}`] : []),
       ...(receipt.supersededBy ? [`superseded by ${receipt.supersededBy}`] : []),
-      ...(!receipt.supersededBy && receipt.supersededAt ? ["expired"] : []),
+      ...((!receipt.supersededBy && receipt.supersededAt) || (receipt.state === "unread" && message.expiresAt !== undefined && message.expiresAt <= new Date().toISOString()) ? ["expired"] : []),
     ]
     lines.push(`${recipient}: ${receipt.state}  ${stamps.join("  ")}`)
   }

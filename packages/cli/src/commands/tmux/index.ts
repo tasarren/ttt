@@ -63,11 +63,11 @@ export const TMUX_USAGE = `  ttt tmux create [--window NAME] [--shell|--harness 
   ttt tmux doctor [--json] [--strict]
   ttt tmux close NAME                           ttt tmux respawn NAME [-- COMMAND]
   ttt tmux close --pane TARGET
-  ttt tmux rename OLD NEW                       (refused once OLD has a mailbox: the name is the mailbox key)
+  ttt tmux rename OLD NEW                       (the window only; agents keep their names)
   ttt tmux type TARGET -- TEXT                  ttt tmux press TARGET KEY
   ttt tmux interrupt TARGET                     ttt tmux wait TARGET --for PATTERN [--timeout SECONDS]
-TARGET is NAME (the agent's pane), NAME.N (pane index N) or %id.
-An unregistered window receives through its first pane. Create new teammates with "ttt tmux create".
+TARGET is NAME (a registered agent's pane), WINDOW.N (pane index N) or %id.
+A window name is not an agent. Create new teammates with "ttt tmux create".
   ttt tmux popup [--title TEXT] [--width W] [--height H] [--cwd DIR] -- COMMAND
   ttt tmux flash -- TEXT
 Outside tmux, put --session NAME before the command. "ttt tmux" verbs never touch the message board.`

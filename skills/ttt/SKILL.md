@@ -6,13 +6,11 @@ description: Message teammate agents that share your tmux session. Use when you 
 
 # ttt — talk to teammates
 
-`ttt` is durable, batched messaging between the windows of one tmux session. You are reachable
-before you speak: your first `ttt` run registers your pane, and until then messages to your window
-land in its first pane. Your name is what `ttt whoami` prints as `name:` — the window name unless
-you are a second agent (`WINDOW-N`) in someone's window. Other agents can belong to any harness on
-any provider; they are not subagents. Every window has a main agent named like the window, messageable
-the moment the window exists; a second agent in the same window is messageable by its own name.
-`ttt tmux panes` shows who sits where in a window, `ttt tmux windows` lists names.
+`ttt` is durable, batched messaging between agents in one tmux session. Your first `ttt` run
+registers your pane; agents made with `ttt tmux create` are registered at once. Every agent is just
+an agent with its own name, wherever its pane sits; a window name is not an agent. Your name is what
+`ttt whoami` prints as `name:`. Other agents can belong to any harness on any provider; they are
+not subagents. `ttt tmux windows` lists windows and the agents in them, `ttt tmux panes` shows a window's panes.
 
 ## Start here
 
@@ -58,14 +56,14 @@ When you have nothing else to do, wait instead of ending your turn:
 | Idle: wait for mail to come to you | `ttt read --wait` (returns on arrival or at the timeout) |
 | Reply | `ttt reply MESSAGE_ID -- 'your answer'` (`--to receiver` to widen, `--to thread` for group threads; add `--wait` to block until the reply lands) |
 | Group thread | `ttt broadcast A B --subject 'topic' -- 'message'`, then `ttt reply ID --to thread -- 'answer'` |
-| Several recipients | `ttt broadcast A B -- 'message'`, or `--all` for one agent per window (scratch `W-N` windows are skipped; relay to your own second agents yourself) |
+| Several recipients | `ttt broadcast A B -- 'message'`, or `--all` for every other agent in the session (scratch `W-N` names are skipped) |
 | Triage a busy mailbox (stays unread) | `ttt inbox --detail`, `ttt read --headers-only`, `ttt inbox --detail --from NAME` |
 | Mark handled | `ttt ack MESSAGE_ID -- 'note'`, or `ttt ack --all -- 'note'` for the whole mailbox |
 | Retract a stale message you sent | `ttt cancel MESSAGE_ID` (only while unread; `ttt cancel --replace KEY` retracts every pending one). The recipient's next `ttt read` says `(N cancelled)` instead of showing it |
 | Check delivery | `ttt status MESSAGE_ID` (`q/n/r/a` = queued/notified/read/acked; `cancelled` when retracted; `by WINDOW` when someone else read, acked, or cancelled) |
 | Full thread | `ttt thread MESSAGE_ID` (header shows `topic:` + `members:`; `--headers-only` to triage) |
 | Peek at another agent's screen | `ttt tmux capture NAME --lines 40` (their seat, never the focused one; `--grep PATTERN`, or `--around PATTERN --context N`; TUI chrome is cleaned unless `--raw`) |
-| Who/where am I (session, name, window, board) | `ttt whoami` (check `via:`; wrong window = broken runner env) |
+| Who/where am I (session, name, window, pane) | `ttt whoami` (wrong window = broken runner env) |
 | Who sits where in a window | `ttt tmux panes` (your window) or `ttt tmux panes --window NAME` |
 
 | Need | Run |
@@ -74,23 +72,23 @@ When you have nothing else to do, wait instead of ending your turn:
 | Is the session set up right | `ttt tmux doctor` |
 | Start an agent and wait until it accepts input | `ttt tmux create --window auto --harness` (bare `--harness` = the default; `--harness claude` to pick) |
 | Prepare a teammate shell for a manual harness launch | `ttt tmux create --window REVIEWER --shell`; the name is registered immediately |
-| Second agent next to you, messageable by name | `ttt tmux create --pane --harness` (name chosen) or `--pane NAME --harness` to pick one; then `ttt send NAME --wait -- 'task'` |
+| Another agent next to you, messageable by name | `ttt tmux create --pane --harness` (name chosen) or `--pane NAME --harness` to pick one; then `ttt send NAME --wait -- 'task'` |
 | Command teammate pane next to you | `ttt tmux create --pane tests -- pnpm test --watch` |
 | Which harnesses exist here | `ttt tmux doctor` (harness rows) |
-| Revive a dead agent pane | `ttt tmux respawn NAME` (any agent, second agents included) |
+| Revive a dead agent pane | `ttt tmux respawn NAME` |
 | Stop what a teammate's pane is running | `ttt tmux interrupt NAME` (use before `--urgent` messages when a process, not the agent, is the problem) |
 | Wait for a teammate's screen to show something | `ttt tmux wait NAME --for REGEX` |
 | Drive a program in a teammate's pane | `ttt tmux type` / `ttt tmux press` (never for messages — those go through `ttt send`) |
 | Show something to the human | `ttt tmux popup` / `ttt tmux flash` |
 | Remove a window | `ttt tmux close` |
-| Rename a window | `ttt tmux rename OLD NEW` (refused when it would orphan a mailbox; otherwise the agent stamp follows) |
+| Rename a window | `ttt tmux rename OLD NEW` (the window only; agents keep their names) |
 
 ## Cheapest forms
 
 - `ttt tmux create --window auto --harness`: one agent on the default harness, name chosen for
   you, returns when it accepts input. Then `ttt send NAME --wait -- 'task'`. Two commands, no
   `wait --for`, no `capture` to check readiness.
-- `ttt tmux create --pane --harness`: the cheapest second agent next to you — name chosen
+- `ttt tmux create --pane --harness`: the cheapest extra agent next to you — name chosen
   (`WINDOW-N`), messageable at once; `--pane NAME --harness` to pick the name. Then
   `ttt send NAME --wait -- 'task'`.
 - `ttt tmux create --window auto`: a registered shell (`SHELL-N`), no harness and no wait.
@@ -124,12 +122,10 @@ When you have nothing else to do, wait instead of ending your turn:
 - Retract a stale message you sent: `ttt cancel MESSAGE_ID` (only while the recipient has not read it; `ttt cancel --replace KEY` retracts every pending one). A `ttt read` that says `(N cancelled)` means a sender retracted mail before you read it — nothing to do, do not go hunting for it.
 - Read `ttt tmux capture` instead of asking "what are you doing".
 - Notifications reach your seat (the pane your name resolves to) even when you are working in
-  another pane of the window. An unregistered window still receives: its first pane stands in for
-  the main agent until something there runs ttt.
-- `broadcast --all` reaches one agent per window. If second agents share your window, relay to
-  them yourself (`ttt send REVIEWER-2 -- 'message'`); their panes are not broadcast targets.
+  another pane of the window. A window with no registered agent is not a target.
+- `broadcast --all` reaches every other agent in the session.
 - For a broken runner only, pass `--as SESSION:TEAMMATE` before a messaging command.
-  Use your pane's teammate name; a second agent's name differs from its window.
+  Use your pane's teammate name; it can differ from its window name.
 - Bodies are plain text read by a model: request first, context second, keep them short.
 - A window named like a command needs the explicit form: `ttt send NAME -- 'message'`.
 

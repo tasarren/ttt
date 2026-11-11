@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto"
 
 import { MessageKind, MessagePriority } from "@ttt/board"
 import type { MessageViewV1, WaitDeadlineV1 } from "@ttt/board"
-import { winnersByName } from "@ttt/tmux"
 
 import { MESSAGE_OPTIONS, boundedInt, parseCommandArgs, readMessagePayload, splitAtTerminator } from "../args.ts"
 import type { Parsed } from "../args.ts"
@@ -29,15 +28,11 @@ export const broadcast: Handler = async(argv, ctx) => {
   let targets = positionals
   if (values.all) {
     if (positionals.length > 0) throw usageError("--all cannot be combined with target names")
-    const winners = winnersByName(await ctx.tmux.inventory.listWindows(ctx.session))
-    const skipped: string[] = []
-    targets = []
-    for (const window of winners.values()) {
-      if (window.name === ctx.senderName || window.name === ctx.windowName) continue
-      if (isScratchName(window.name)) skipped.push(window.name)
-      else targets.push(window.name)
-    }
-    if (skipped.length > 0) process.stderr.write(`ttt: skipping ${skipped.join(", ")}: scratch window\n`)
+    const live = (await ctx.tmux.inventory.listAllPanes()).filter((pane) => pane.session === ctx.session)
+    const agents = [...new Set(live.flatMap((pane) => (pane.agent === undefined || pane.agent === ctx.senderName ? [] : [pane.agent])))].sort()
+    const skipped = agents.filter(isScratchName)
+    targets = agents.filter((agent) => !isScratchName(agent))
+    if (skipped.length > 0) process.stderr.write(`ttt: skipping ${skipped.join(", ")}: scratch name\n`)
   }
   if (targets.length === 0) throw usageError("broadcast has no recipients")
   await deliver(ctx, { targets, kind: MessageKind.Broadcast, op: "broadcast" }, values, body)

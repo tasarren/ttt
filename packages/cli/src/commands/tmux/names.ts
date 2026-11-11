@@ -22,7 +22,7 @@ export function generateWindowName(stem: string, taken: ReadonlySet<string>): st
   return generateName(stem.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, MAX_WINDOW_NAME - 3) || "W", taken, 1)
 }
 
-/** `WINDOW-N` for a second agent in WINDOW, counting from 2: the window's own name is seat 1. */
+/** `WINDOW-N` for a new agent in WINDOW when the window name is taken, counting from 2. */
 export function generateSeatName(windowName: string, taken: ReadonlySet<string>): string {
   return generateName(windowName, taken, 2)
 }

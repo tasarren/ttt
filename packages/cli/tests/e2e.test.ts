@@ -1,10 +1,12 @@
 // Real CLI from source against a private tmux server (`-L ttt-e2e-<pid>`), never the developer's session.
 import assert from "node:assert/strict"
 import { execFile, spawn } from "node:child_process"
+import { randomUUID } from "node:crypto"
 import { once } from "node:events"
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { setTimeout as sleep } from "node:timers/promises"
 import { promisify } from "node:util"
 import { afterAll, beforeAll, test } from "vitest"
@@ -82,19 +84,35 @@ test("mail flow: batched notice, badge, read, ack, reply, urgent, cancel and ref
 
 test("identity follows PID ancestry; a second pane is its own seat; a gui seat gets no paste", async() => {
   await tmux("send-keys", "-t", panes["B"]!, `TTT_HOME=${home} TMUX_PANE=%99999 "${process.execPath}" "${BIN}" whoami`, "Enter")
-  assert.match(await shows(panes["B"]!, "via: pid-walk"), /^name: B *$/m)
+  assert.match(await shows(panes["B"]!, "pane: "), /^name: B *$/m)
   const second = await tmux("split-window", "-t", "work:A", "-P", "-F", "#{pane_id}", "sh")
   await tmux("send-keys", "-t", second, `TTT_HOME=${home} "${process.execPath}" "${BIN}" send B --no-reply -- pane probe`, "Enter")
-  await until(async() => option(second, "@ttt_agent"), (name) => name === "A-1")
+  await until(async() => option(second, "@ttt_agent"), (name) => name === "A-2")
   assert.equal(await option(panes["A"]!, "@ttt_agent"), "A")
-  assert.match(await ttt("B", "read"), /\[1\/1\] A-1 ttt-[^]*pane probe/)
-  panes["A-1"] = second
-  await ttt("B", "send", "A-1", "--no-reply", "--", "second seat probe")
+  assert.match(await ttt("B", "read"), /\[1\/1\] A-2 ttt-[^]*pane probe/)
+  panes["A-2"] = second
+  await ttt("B", "send", "A-2", "--no-reply", "--", "second seat probe")
   await shows(second, "ttt: 1 new from B(1);")
-  assert.match(await ttt("A-1", "whoami"), /^window: A \(its main agent is A; you are a second agent there\)$/m)
+  assert.equal(await ttt("A-2", "whoami"), `session: work\nname: A-2\nwindow: A\npane: ${second}`)
+  assert.match(await ttt("B", "tmux", "windows"), /^A\t@\d+\tA, A-2$/m)
   const wide = await ttt("B", "broadcast", "--all", "--no-reply", "--", "all hands")
-  assert.match(wide, /-> A$/)
-  assert.doesNotMatch(wide, /A-1/)
+  assert.match(wide, /-> A, A-2$/)
+  // A window with no registered agent is not a target: no first-pane stand-in.
+  await tmux("new-window", "-d", "-t", "work", "-n", "EMPTY", "sh")
+  await assert.rejects(ttt("B", "send", "EMPTY", "--", "x"), /unknown target: EMPTY/)
+  await assert.rejects(ttt("B", "tmux", "capture", "EMPTY"), /unknown target: work:EMPTY/)
+  // Mail queued for an unbound (imported) teammate pastes once after `whoami` registers its pane.
+  const db = new DatabaseSync(join(home, "ttt.sqlite"))
+  db.exec(`insert into teammates (id,session_id,name,name_key,origin,created_at) select '${randomUUID()}', session_id, 'EMPTY', 'empty', 'imported', created_at from teammates where name='B'`)
+  db.close()
+  await ttt("B", "send", "EMPTY", "--no-reply", "--", "queued before registration")
+  panes["EMPTY"] = await option("work:EMPTY", "pane_id")
+  assert.match(await ttt("EMPTY", "whoami"), /^name: EMPTY\n[^]*registered now as EMPTY/m)
+  assert.equal((await shows(panes["EMPTY"], "ttt: 1 new from B(1)")).match(/ttt: 1 new from B/g)?.length, 1)
+  await tmux("kill-window", "-t", "work:EMPTY")
+  // The daemon settles an overdue unread receipt by itself; status names it before and after.
+  const short = sent(await ttt("A", "send", "B", "--ttl", "1", "--no-reply", "--", "short-lived"))
+  assert.match(await until(async() => ttt("A", "status", short), (text) => /^B: superseded /m.test(text)), /^B: superseded .*expired$/m)
   await ttt("B", "read", "--gui")
   const gui = sent(await ttt("A", "send", "B", "--urgent", "--no-reply", "--", "gui now"))
   assert.match(await ttt("A", "status", gui), /^B: unread {2}q /m)

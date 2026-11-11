@@ -132,19 +132,13 @@ async function profileFindings(ctx: TmuxVerbContext, session: string, profile: S
 function windowFindings(window: TreeWindow, historyLimit: number, live: TreePane[]): Finding[] {
   const subject = `window ${window.name}`
   const findings: Finding[] = []
-  if (!window.panes.some((pane) => pane.agent === window.name)) {
-    findings.push({ severity: Severity.Ok, subject, detail: `unregistered: pane ${window.panes[0]?.index ?? 1} receives until something there runs ttt` })
-  }
   for (const pane of window.panes) {
-    if (pane.agent === undefined || pane.agent === window.name) continue
-    // A second agent's name must not be a window's name too: the stamp would win and the window's main agent go unreachable.
-    const collides = live.find((other) => other.window === pane.agent && other.windowId !== window.id)
-    if (collides) findings.push({ severity: Severity.Warn, subject, detail: `pane ${pane.pane} is stamped @ttt_agent=${pane.agent}, also the name of window ${collides.windowId}; messages to ${pane.agent} land here, not there`, fix: `tmux set-option -p -t ${pane.pane} -u @ttt_agent, then run ttt in that pane to register it as ${window.name}-N` })
+    if (pane.agent === undefined) continue
     const twin = live.find((other) => other.agent === pane.agent && other.pane !== pane.pane)
     if (twin && twin.pane > pane.pane) findings.push({ severity: Severity.Warn, subject, detail: `panes ${pane.pane} and ${twin.pane} are both stamped @ttt_agent=${pane.agent}; the first wins`, fix: `tmux set-option -p -t ${twin.pane} -u @ttt_agent` })
   }
   for (const pane of window.panes) {
-    if (pane.dead) findings.push({ severity: Severity.Warn, subject, detail: `pane ${pane.pane} is dead`, fix: `ttt tmux respawn ${pane.agent ?? window.name}` })
+    if (pane.dead) findings.push({ severity: Severity.Warn, subject, detail: `pane ${pane.pane} is dead`, fix: `ttt tmux respawn ${pane.agent ?? pane.pane}` })
     if (pane.historyLimit < historyLimit) findings.push({ severity: Severity.Warn, subject, detail: `pane ${pane.pane} keeps only ${pane.historyLimit} lines of history` })
   }
   return findings

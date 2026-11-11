@@ -1,12 +1,12 @@
-import { OptionScope, UserOption, winnersByName } from "@ttt/tmux"
+import { OptionScope, UserOption } from "@ttt/tmux"
 
 import type { Context } from "./context.ts"
 import { readDirectory } from "./commands/directory.ts"
 
 /**
  * Copies unread counters into the `@ttt_unread` window option so the status line can
- * render a badge: a window's badge sums the mailboxes of every agent seated in it (its
- * own name plus stamped second agents). The board keeps counting as before; this only
+ * render a badge: a window's badge sums the mailboxes of every agent stamped in it.
+ * The board keeps counting as before; this only
  * mirrors. One `list-windows` and one pane read, writes only what differs, then one status redraw.
  * Best-effort: a stale badge self-heals on anyone's next command, so a failure is
  * reported once and dropped.
@@ -25,10 +25,10 @@ export async function syncBadges(ctx: Context): Promise<void> {
       if (name !== undefined) counts.set(name, item.count)
     }
     const writes: Promise<void>[] = []
-    for (const [name, window] of winnersByName(badges)) {
-      let wanted = counts.get(name) ?? 0
+    for (const window of badges) {
+      let wanted = 0
       for (const pane of live) {
-        if (pane.windowId === window.id && pane.agent !== undefined && pane.agent !== name) wanted += counts.get(pane.agent) ?? 0
+        if (pane.windowId === window.id && pane.agent !== undefined) wanted += counts.get(pane.agent) ?? 0
       }
       if (wanted === window.unread) continue
       const ref = { scope: OptionScope.Window, target: window.id, key: UserOption.Unread } as const

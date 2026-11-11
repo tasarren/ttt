@@ -96,13 +96,12 @@ Ownership rules:
 - Session records and layouts live in the application store. `packages/cli/src/session-record.ts` and
   `layout.ts` parse, validate and serialize their JSONC text; runtime never reads old files.
 - Layouts live in `packages/cli/src/layout.ts` (schema, parser, file io — every error names file
-  and path). `LayoutPane.agent` is `true` (the window's main agent, at most one) or a string (a
-  second agent's name, checked with `assertName`, never a window's name — `seats agent "X" twice`);
+  and path). `LayoutPane.agent` is a string (an agent's name, checked with `assertName`) or `true`
+  (shorthand for an agent named like the window); one name seated twice is `seats agent "X" twice`;
   `title` is a helper-pane title, refused on an agent pane.
   `commands/tmux/build.ts` builds a layout into a session: panes in file order, each extra pane
   split from the pane created last so `pane_index` follows the file (the saved `layout` string binds
-  cells by index); the `agent` panes are stamped (main agent, or the named second agent) — a window
-  whose panes mark none is built unregistered;
+  cells by index); the `agent` panes are stamped — a window whose panes mark none has no agent;
   `title` stamps `@ttt_title`; `setup.ts` validates each pane's `harness` against the declared
   harnesses before building (exit 2 naming the pane); the shorthand `{ "name": "X" }` parses as one
   shell agent pane.
@@ -236,8 +235,8 @@ adapter) and `packages/cli/tests/e2e.test.ts` (the real CLI from source with the
 a process inside a pane (`TMUX`, `TMUX_PANE`, plus a temp `TTT_HOME` with `notifySeconds: 1`), asserting
 on `capture-pane` output and the SQLite store). Neither touches your own tmux session. The CLI e2e declares
 a `shell` harness in its settings file (`bin sh`, a prompt regex), so its opens never depend on the
-machine's `harnesses` section, and covers the seat model end to end ("delivery targets the seat: a
-stamp, else the first pane; a second pane becomes WINDOW-N, never the window's name").
+machine's `harnesses` section, and covers the seat model end to end (a second pane becomes WINDOW-N;
+a window with no registered agent is an unknown target; mail queued before registration arrives once).
 
 ## Adding a setting
 
@@ -274,21 +273,19 @@ stamp, else the first pane; a second pane becomes WINDOW-N, never the window's n
 
 ## tmux verb files
 
-- `packages/cli/src/context.ts` builds the `Context`. `registerSeat` (first `ttt` run from a pane,
-  any command) stamps the pane: already stamped -> keep the name; the window's first pane and a
-  free name -> the window's name; else `WINDOW-N`, lowest N not a live window, a live stamp, or a
-  mailbox on disk. `Context.windowName` is the caller's window, `Context.claimed` says whether this
-  run did the stamping (the `(registered now as NAME ...)` pane line in `whoami`). `requireAgent`
-  resolves a messaging target to `Agent = { window, seat }` via `agentIn` (`resolveAgent`: a stamp
-  anywhere in the session, else the window's first pane); `isSelf(ctx, name)` compares names, so a
-  second agent may message its window's main agent.
+- `packages/cli/src/context.ts` builds the `Context`. An unstamped caller's default name is the
+  window name when no live agent in the session has it, else `WINDOW-N` (`defaultName`; naming
+  only, no routing meaning). A committed claim stamps the pane (`adoptClaims`); `Context.claimed`
+  says this run registered it. `whoami` and `inbox` call `ensureRegistered` (`commands/messages.ts`),
+  which registers an unbound pane through a no-effect cancel (ponytail: one retained empty result per
+  first registration until a `register` operation exists). `requireAgent`/`agentIn` resolve a name to
+  `Agent = { window, seat }` through `resolveAgent`: the pane stamped NAME in the session, nothing
+  else; a window name is never an agent.
 - `commands/panes.ts` is `ttt panes [--window NAME] [--json]`: one `PaneRow` per pane (`index`,
-  `pane`, `agent` (the stamp, or the window name when the pane is the seat), `seat`, `registered`,
-  `runs` (harness, else title, else command), `dead`).
+  `pane`, `agent` (the stamp), `runs` (harness, else title, else command), `dead`).
 - `commands/tmux/target.ts` holds the shared pane truth: `requireSession`, `resolveAgentTarget`
-  (any NAME: its seat via `resolveAgent`, so an unregistered window resolves to its first pane),
-  `resolvePaneTarget` (`parsePaneAddress`: NAME -> seat, NAME.N -> `pane_index`, %id; `agent` is
-  the agent seated there if any), and `requireTypable` (the two refusals: dead pane,
+  (NAME -> the pane stamped NAME, else `unknown target`), `resolvePaneTarget` (`parsePaneAddress`:
+  NAME -> agent, WINDOW.N -> `pane_index`, %id; `agent` is the stamp there if any), and `requireTypable` (the two refusals: dead pane,
   `synchronize-panes` on).
 - `lifecycle.ts` is create/close/rename/respawn; `typing.ts` is type/press/interrupt; `screen.ts`
   is wait/popup/flash. The interactive setup wizard lives in `setup.ts`. Pastes go through
@@ -310,8 +307,8 @@ stamp, else the first pane; a second pane becomes WINDOW-N, never the window's n
   flag, not a value), `resolveProgram`/`pickHarness` (default or declared harness, the exact refusal
   lines), `pickWindow`/`takenNames` (a new name avoids live windows, live stamps, and mailboxes), and
   `awaitReady` (harness regex or `--ready`, visible screen only). `create --pane` seats
-  a second agent (`@ttt_agent=NAME` on its own pane), regardless of whether it runs a shell,
-  harness, or custom command. `create --window` always stamps its main agent; existing windows
+  an agent (`@ttt_agent=NAME` on its own pane), regardless of whether it runs a shell,
+  harness, or custom command. `create --window` stamps an agent named like the window; existing windows
   are refused without restarting. Harnesses additionally stamp `@ttt_harness` and commands
   stamp `@ttt_command`. Shells reject readiness flags. Global identity overrides that match
   the detected identity warn once on stderr; matching session-only overrides on create/tmux
@@ -319,13 +316,8 @@ stamp, else the first pane; a second pane becomes WINDOW-N, never the window's n
 - `names.ts` owns window names: `MAX_WINDOW_NAME` (12, fits the bar), `checkWindowName` (charset
   plus the length error), `generateWindowName` (`<STEM>-N` from the resolved harness or `SHELL` for create, `W` for the normalization hook,
   lowest N free of live windows *and* mailbox directories — a reused name would silently inherit an
-  old inbox), `generateSeatName` (second agents: `WINDOW-N` counting from 2 — the window's own name
-  is seat 1), and `mailboxNames`.
-- `doctor`'s window findings (`windowFindings(window, historyLimit, live)`) report unregistered
-  windows (`ok window X: unregistered: pane 1 receives until something there runs ttt` —
-  information, no fix), a second agent's stamp colliding with a window name (`warn window X: pane
-  %id is stamped @ttt_agent=Y, also the name of window @id; messages to Y land here, not there`),
-  twin stamps (`warn window X: panes %a and %b are both stamped @ttt_agent=Y; the first wins`),
+  old inbox), `generateSeatName` (`WINDOW-N` counting from 2 when the window name is taken), and `mailboxNames`.
+- `doctor`'s window findings (`windowFindings(window, historyLimit, live)`) report twin stamps (`warn window X: panes %a and %b are both stamped @ttt_agent=Y; the first wins`),
   dead panes (the fix names the seated agent, `ttt tmux respawn REVIEWER-2`),
   and thin history. `harnessFindings` lists the section and finds each `bin` on `Settings.path`
   (`findBinary`: absolute as is, else first PATH hit), warning when it is missing. It also reports

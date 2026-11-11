@@ -70,7 +70,7 @@ test("harness and layout parsing, layout files, saver-free process tree", async(
   assert.ok(!layout.cwd!.startsWith("~"))
   assert.throws(() => parseLayout("{\"version\": 1, \"windows\": [{\"name\": \"A\", \"panes\": [{}, {}]}]}", file),
     (error: { exitCode?: number; message: string }) => error.exitCode === 2 && /team\.jsonc.*has 2 panes but no layout string/.test(error.message))
-  assert.throws(() => parseLayout("{\"version\": 1, \"windows\": [{\"name\": \"A\", \"panes\": [{\"agent\": \"A\"}]}]}", file), /seats agent "A" twice/)
+  assert.throws(() => parseLayout("{\"version\": 1, \"windows\": [{\"name\": \"A\", \"layout\": \"aaaa,80x24,0,0{40x24,0,0,0,39x24,41,0,1}\", \"panes\": [{\"agent\": true}, {\"agent\": \"A\"}]}]}", file), /seats agent "A" twice/)
   const dir = await scratch()
   await writeLayout(dir, "team", layout, { force: false })
   await assert.rejects(writeLayout(dir, "team", layout, { force: false }), /already exists; pass --force/)
@@ -113,6 +113,7 @@ test("a refused send leaves no stamp; a committed send stamps the caller after c
   try {
     await tmux("-f", "/dev/null", "new-session", "-d", "-s", "A", "-n", "A", "sh")
     await tmux("new-window", "-d", "-t", "A:", "-n", "B", "sh")
+    await tmux("set-option", "-p", "-t", "A:B", "@ttt_agent", "B")
     const caller = await tmux("display-message", "-p", "-t", "A:A", "#{pane_id}")
     const socketPath = await tmux("display-message", "-p", "#{socket_path}")
     const env = { TMUX: `${socketPath},0,0`, TMUX_PANE: caller, PATH: process.env["PATH"] ?? "" }

@@ -8,7 +8,7 @@ export interface PaneTarget {
   session: string
   window: TmuxWindow
   paneId: string
-  /** The agent seated in `paneId` (a stamp, or the window's main agent when its first pane stands in); undefined for a plain pane. */
+  /** The agent stamped on `paneId`; undefined for a plain pane. */
   agent: string | undefined
   live: LivePane[]
 }
@@ -19,15 +19,12 @@ export function requireSession(ctx: TmuxVerbContext): string {
   return ctx.session
 }
 
-/**
- * `NAME` -> the seat of that agent (the same truth notify and capture use): a pane stamped NAME
- * anywhere in the session, else the first pane of the window called NAME.
- */
+/** `NAME` -> the pane stamped NAME in the session (the same truth notify and capture use). */
 export async function resolveAgentTarget(ctx: TmuxVerbContext, name: string): Promise<PaneTarget> {
   const session = requireSession(ctx)
   const live = (await ctx.tmux.inventory.listAllPanes()).filter((pane) => pane.session === session)
-  const seat = resolveAgent(live, await ctx.tmux.windows.find(session, name), name)
-  if (!seat) throw new CliError(`tmux window does not exist: ${session}:${name}`)
+  const seat = resolveAgent(live, name)
+  if (!seat) throw new CliError(`unknown target: ${session}:${name} (no registered agent; use NAME.N or %id for a pane)`)
   return { session, window: { id: seat.windowId, name: seat.windowName }, paneId: seat.paneId, agent: name, live }
 }
 
@@ -47,13 +44,7 @@ export async function resolvePaneTarget(ctx: TmuxVerbContext, text: string): Pro
     throw new CliError(`window ${address.window} has no pane ${address.index}`)
   }
   const window = { id: pane.windowId, name: pane.window }
-  return { session, window, paneId: pane.pane, agent: seatedIn(live, window, pane), live }
-}
-
-/** Who a pane answers for: its stamp, or the window's main agent when nothing there is stamped and this is the first pane. */
-function seatedIn(live: LivePane[], window: TmuxWindow, pane: LivePane): string | undefined {
-  if (pane.agent !== undefined) return pane.agent
-  return resolveAgent(live, window, window.name)?.paneId === pane.pane ? window.name : undefined
+  return { session, window, paneId: pane.pane, agent: pane.agent, live }
 }
 
 /**

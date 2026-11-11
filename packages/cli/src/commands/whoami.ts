@@ -1,17 +1,14 @@
-import { join } from "node:path"
-
 import { parseCommandArgs } from "../args.ts"
 import { usageError } from "../cli-error.ts"
 import type { Handler } from "../context.ts"
+import { ensureRegistered } from "./messages.ts"
 
-/** `ttt whoami`: the resolved session, name, window and binding, without writing anything. */
+/** `ttt whoami`: the caller's session, name, window and pane; registers an unbound pane. */
 export const whoami: Handler = async(argv, ctx) => {
   const { positionals } = parseCommandArgs(argv, {} as const)
   if (positionals.length > 0) throw usageError("usage: ttt whoami")
-  const lines = [`session: ${ctx.session}`, `name: ${ctx.senderName}`]
-  if (ctx.windowName !== ctx.senderName) lines.push(`window: ${ctx.windowName} (its main agent is ${ctx.windowName}; you are a second agent there)`)
-  lines.push(`via: ${ctx.via}`)
+  await ensureRegistered(ctx)
+  const lines = [`session: ${ctx.session}`, `name: ${ctx.senderName}`, `window: ${ctx.windowName}`]
   if (ctx.senderPane !== "") lines.push(`pane: ${ctx.senderPane}${ctx.claimed ? ` (registered now as ${ctx.senderName}: messages to that name land here)` : ""}`)
-  lines.push(`store: ${join(ctx.settings.home, "ttt.sqlite")}`)
   process.stdout.write(`${lines.join("\n")}\n`)
 }

@@ -2,10 +2,11 @@ import { randomUUID } from "node:crypto"
 
 import { canonicalJson } from "@ttt/board"
 import type { ActorRef, DirectoryDataV1, QueryV1, RegistrationClaimV1, RegistrationV1, RequestV1 } from "@ttt/board"
-import { Tmux, UserOption, resolveAgent, winnersByName } from "@ttt/tmux"
+import { Tmux, UserOption, resolveAgent } from "@ttt/tmux"
 import type { AgentSeat, DetectionSource, LivePane, TmuxWindow } from "@ttt/tmux"
 
 import { CliError, usageError } from "./cli-error.ts"
+import { generateSeatName } from "./commands/tmux/names.ts"
 import { DaemonConnection } from "./client/connection.ts"
 import type { ApiOutcome, BodySink } from "./client/connection.ts"
 import { RecoveryStore, recordRef } from "./client/recovery.ts"
@@ -70,13 +71,23 @@ export async function createContext(overrides: GlobalOverrides, binPath: string)
   const detected = await detectCaller(tmux, settings)
   const evidence = await tmux.identity.evidence(detected.paneId)
   const stamped = await tmux.options.get({ scope: "pane", target: detected.paneId, key: UserOption.Agent }).catch(() => undefined)
-  const teammate = stamped ?? detected.windowName
+  const teammate = stamped ?? await defaultName(tmux, detected.session, detected.windowName)
   return { settings, tmux, binPath, session: detected.session, senderName: teammate, windowName: detected.windowName,
     senderPane: detected.paneId, via: detected.via, claim: { session: detected.session, teammate, evidence: {
       version: 1, server: evidence.server,
       session: { id: evidence.session.id, created: evidence.session.created },
       pane: evidence.pane,
     } }, actor: null, api: null, directory: null, claimed: false }
+}
+
+/**
+ * A naming default for an unstamped pane, with no routing meaning: the window name when no live
+ * agent in the session holds it, else `WINDOW-N`. The board still suffixes a durable collision.
+ */
+async function defaultName(tmux: Tmux, session: string, windowName: string): Promise<string> {
+  const taken = new Set((await tmux.inventory.listAllPanes().catch(() => [])).filter((pane) => pane.session === session)
+    .flatMap((pane) => (pane.agent === undefined ? [] : [pane.agent])))
+  return taken.has(windowName) ? generateSeatName(windowName, taken) : windowName
 }
 
 async function detectCaller(tmux: Tmux, settings: Settings): Promise<{ session: string; windowName: string; paneId: string; via: DetectionSource }> {
@@ -196,7 +207,7 @@ export async function resolveTargets(ctx: Context, names: string[]): Promise<Res
     if (seat === undefined) throw new CliError(`unknown target: ${name}`, 1)
     const evidence = await ctx.tmux.identity.evidence(seat.paneId)
     refs.push(placeholder())
-    claims.push({ position: refs.length - 1, claim: { session: ctx.session, teammate: seat.agent ?? teammate,
+    claims.push({ position: refs.length - 1, claim: { session: ctx.session, teammate: seat.agent,
       evidence: { version: 1, server: evidence.server, session: { id: evidence.session.id, created: evidence.session.created }, pane: evidence.pane } } })
   }
   return { refs, claims }
@@ -214,14 +225,11 @@ function splitTarget(name: string): { session: string | null; teammate: string }
   return { session, teammate }
 }
 
-async function tmuxSeat(ctx: Context, name: string): Promise<{ paneId: string; agent: string | undefined } | undefined> {
+async function tmuxSeat(ctx: Context, name: string): Promise<{ paneId: string; agent: string } | undefined> {
   if (!ctx.settings.tmux.enabled) return undefined
   const live = await ctx.tmux.inventory.listAllPanes()
-  const windows = winnersByName(await ctx.tmux.inventory.listWindows(ctx.session))
-  const seat = resolveAgent(live.filter((pane) => pane.session === ctx.session), windows.get(name), name)
-  if (seat === undefined) return undefined
-  const agent = live.find((pane) => pane.pane === seat.paneId)?.agent
-  return { paneId: seat.paneId, agent }
+  const seat = resolveAgent(live.filter((pane) => pane.session === ctx.session), name)
+  return seat && { paneId: seat.paneId, agent: name }
 }
 
 export function registrationOf(ctx: Context, targets: ResolvedTargets | null = null): RegistrationV1 | undefined {
@@ -301,22 +309,19 @@ export interface ViewContext {
   senderName: string
 }
 
-/** An agent's seat plus the window it sits in; every window name resolves, registered or not. */
+/** A registered agent's seat plus the window it sits in. */
 export interface Agent {
   window: TmuxWindow
   seat: AgentSeat
 }
 
 export async function requireAgent(ctx: Pick<Context, "tmux" | "session">, name: string): Promise<Agent> {
-  const live = await ctx.tmux.inventory.listAllPanes()
-  const winners = winnersByName(await ctx.tmux.inventory.listWindows(ctx.session))
-  return agentIn(ctx, live, winners, name)
+  return agentIn(ctx, await ctx.tmux.inventory.listAllPanes(), name)
 }
 
-export function agentIn(ctx: Pick<Context, "session">, live: LivePane[], winners: Map<string, TmuxWindow>, name: string): Agent {
-  const inSession = live.filter((pane) => pane.session === ctx.session)
-  const seat = resolveAgent(inSession, winners.get(name), name)
-  if (!seat) throw new CliError(`tmux window does not exist: ${ctx.session}:${name}`)
+export function agentIn(ctx: Pick<Context, "session">, live: LivePane[], name: string): Agent {
+  const seat = resolveAgent(live.filter((pane) => pane.session === ctx.session), name)
+  if (!seat) throw new CliError(`unknown target: ${ctx.session}:${name} (no registered agent)`)
   return { window: { id: seat.windowId, name: seat.windowName }, seat }
 }
 

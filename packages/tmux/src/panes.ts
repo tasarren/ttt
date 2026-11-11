@@ -1,35 +1,26 @@
-import type { LivePane, TmuxWindow } from "./inventory.ts"
+import type { LivePane } from "./inventory.ts"
 import { OptionScope, UserOption } from "./options.ts"
 import type { Options } from "./options.ts"
 import type { TmuxRunner } from "./runner.ts"
 
-/** Where an agent's messages land: its window and pane, and whether a stamp says so. */
+/** Where an agent's messages land: its window and pane. */
 export interface AgentSeat {
   windowId: string
   windowName: string
   paneId: string
-  /** True when a pane is stamped `@ttt_agent=NAME`; false when the window's lowest pane stands in. */
-  registered: boolean
 }
 
 /**
- * One pane truth for notify, capture and typing. A pane stamped `@ttt_agent=NAME` anywhere in
- * the session is NAME's seat (a secondary agent lives in another agent's window). Without a
- * stamp, the window called NAME seats its main agent in its lowest-index pane: a teammate is
- * reachable before it has ever run ttt. Never the active pane. Pure: unit-tests run on fake
- * arrays, no tmux server.
+ * One pane truth for notify, capture and typing: the pane stamped `@ttt_agent=NAME` in the
+ * session. A window name is never a stand-in for an agent. Pure: tests run on fake arrays.
  */
-export function resolveAgent(live: LivePane[], window: TmuxWindow | undefined, name: string): AgentSeat | undefined {
+export function resolveAgent(live: LivePane[], name: string): AgentSeat | undefined {
   const stamped = live.find((pane) => pane.agent === name)
-  if (stamped) return { windowId: stamped.windowId, windowName: stamped.window, paneId: stamped.pane, registered: true }
-  if (!window) return undefined
-  const lowest = live.filter((pane) => pane.windowId === window.id).sort((a, b) => a.index - b.index)[0]
-  if (!lowest) return undefined
-  return { windowId: window.id, windowName: window.name, paneId: lowest.pane, registered: false }
+  return stamped && { windowId: stamped.windowId, windowName: stamped.window, paneId: stamped.pane }
 }
 
 /**
- * How a `ttt tmux` verb names a pane: `NAME` is the window's agent pane, `NAME.N` its pane with
+ * How a `ttt tmux` verb names a pane: `NAME` is that agent's pane, `NAME.N` window NAME's pane with
  * index N (`pane_index`, base-index aware), `%id` a pane id anywhere in the session.
  */
 export type PaneAddress =
@@ -47,7 +38,7 @@ export function parsePaneAddress(text: string): PaneAddress | undefined {
 
 /** What ttt stamps on a pane it starts or identifies; each field maps to one `@ttt_*` option. */
 export interface PaneStamp {
-  /** The agent seated here: the window name for its main agent, `WINDOW-N` or a given name otherwise. */
+  /** The agent seated here. */
   agent?: string
   harness?: string
   command?: string

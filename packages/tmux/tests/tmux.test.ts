@@ -33,9 +33,9 @@ test("pure parsers: failure classes, versions, pane addresses and agent seats", 
   assert.deepEqual([parsePaneAddress("C"), parsePaneAddress("C.2"), parsePaneAddress("%4"), parsePaneAddress("a.b")], [{ kind: "agent", window: "C" }, { kind: "index", window: "C", index: 2 }, { kind: "id", pane: "%4" }, undefined])
   const pane = (window: string, id: string, index: number, agent?: string): LivePane => ({ session: "s", window, windowId: `@${window}`, pane: id, index, pid: 1, agent })
   const live = [pane("A", "%10", 2, "A"), pane("A", "%11", 1, "A-2"), pane("B", "%13", 2), pane("B", "%12", 1), pane("C", "%14", 1, "B")]
-  assert.equal(resolveAgent(live, { id: "@A", name: "A" }, "A")?.paneId, "%10", "a stamp beats a lower index")
-  assert.deepEqual(resolveAgent(live, { id: "@B", name: "B" }, "B"), { windowId: "@C", windowName: "C", paneId: "%14", registered: true })
-  assert.equal(resolveAgent(live, undefined, "Z"), undefined)
+  assert.equal(resolveAgent(live, "A")?.paneId, "%10", "a stamp beats a lower index")
+  assert.deepEqual(resolveAgent(live, "B"), { windowId: "@C", windowName: "C", paneId: "%14" }, "the stamp, not window B")
+  assert.equal(resolveAgent(live, "Z"), undefined)
   await assert.rejects(createRunner({ socket: `ttt-none-${process.pid}` })(["list-windows"]), failsWith(TmuxFailure.NoServer))
 })
 

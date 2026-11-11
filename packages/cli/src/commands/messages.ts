@@ -1,13 +1,14 @@
+import { randomUUID } from "node:crypto"
 import { setTimeout as sleep } from "node:timers/promises"
 
-import { BOARD_VERSION } from "@ttt/board"
+import { BOARD_VERSION, canonicalJson } from "@ttt/board"
 import type {
   ActorRef, AuditV1, BoardMessage, MessageHeaderV1, MessageReceipt, MessageViewV1, ReceiptViewV1, RegistrationV1, RequestV1, WaitDeadlineV1, WaitPolicyV1,
 } from "@ttt/board"
 
 import { CliError } from "../cli-error.ts"
 import type { Context, Executed } from "../context.ts"
-import { actorOf, adoptClaims, execute, openApi, placeholder, requestOf, resolveExplicit } from "../context.ts"
+import { actorOf, adoptClaims, directory, execute, openApi, placeholder, registrationOf, requestOf, resolveExplicit } from "../context.ts"
 
 /** The body text of a view: inline text, or the streamed bytes the daemon sent for its reference. */
 export function bodyOf(view: MessageViewV1 | MessageHeaderV1, bodies: Map<string, string>): string {
@@ -57,7 +58,31 @@ export function toReceipt(view: ReceiptViewV1, recipient: string): MessageReceip
 }
 
 export function auditOf(ctx: Context): AuditV1 {
-  return ctx.senderPane === "" ? null : { session: ctx.session, window: ctx.windowName }
+  // The audit `window` field carries the acting teammate's name, which `status` shows as `by NAME`.
+  return ctx.senderPane === "" ? null : { session: ctx.session, window: ctx.senderName }
+}
+
+/**
+ * Registers an unbound tmux caller for commands that only observe (`whoami`, `inbox`): the claim
+ * rides on a cancel of a fresh random replace key, which matches no message and changes no
+ * receipt. A pane with an active binding stays query-only.
+ * ponytail: each first registration retains one empty cancel result; replace this with a real
+ * `register` operation in the next schema change.
+ */
+export async function ensureRegistered(ctx: Context): Promise<void> {
+  if (ctx.claim === null) return
+  const found = await directory(ctx)
+  const wanted = canonicalJson({ version: 1, kind: "tmux", server: ctx.claim.evidence.server, session: ctx.claim.evidence.session, pane: ctx.claim.evidence.pane })
+  const bound = found.bindings.find((binding) => binding.descriptor === wanted)
+  const teammate = found.teammates.find((item) => item.id === bound?.teammateId)
+  if (teammate !== undefined) {
+    ctx.actor = { sessionId: teammate.sessionId, teammateId: teammate.id }
+    ctx.senderName = teammate.name
+    return
+  }
+  const input = { actor: placeholder(), selection: { kind: "replace", replaceKey: `register-${randomUUID()}` }, audit: auditOf(ctx), previousRequestId: null }
+  const { complete } = await dispatch(ctx, "cancel", input, registrationOf(ctx))
+  await complete()
 }
 
 /** Request actor: a verified caller uses random placeholders its claim replaces; --as resolves now. */

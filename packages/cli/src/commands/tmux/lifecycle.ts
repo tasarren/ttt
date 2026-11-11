@@ -7,7 +7,7 @@ import { CliError, usageError } from "../../cli-error.ts"
 import type { HarnessSettings, ResolvedHarness } from "../../harnesses.ts"
 import type { TmuxVerb, TmuxVerbContext } from "../../tmux-context.ts"
 import { checkWindowName, generateSeatName, generateWindowName } from "./names.ts"
-import { requireSession, resolveAgentTarget, resolvePaneTarget } from "./target.ts"
+import { requireSession, resolvePaneTarget } from "./target.ts"
 
 const CREATE_OPTIONS = {
   window: { type: "string" },
@@ -181,12 +181,21 @@ async function takenNames(ctx: TmuxVerbContext, session: string, live: LivePane[
   ])
 }
 
+/** The lowest pane index of window NAME: where `--in NAME` splits. */
+async function firstIndex(ctx: TmuxVerbContext, name: string): Promise<number> {
+  const session = requireSession(ctx)
+  const window = await ctx.tmux.windows.find(session, name)
+  if (!window) throw new CliError(`tmux window does not exist: ${session}:${name}`)
+  const panes = (await ctx.tmux.inventory.listAllPanes()).filter((pane) => pane.windowId === window.id)
+  return Math.min(...panes.map((pane) => pane.index))
+}
+
 /** Every new pane has its own teammate name, even when it starts a plain shell. */
 async function createPane(ctx: TmuxVerbContext, values: CreateValues, program: Program): Promise<void> {
   const given = values.pane === "" ? undefined : values.pane
   const windowName = values.in ?? ctx.self?.windowName
   if (windowName === undefined) throw usageError("--pane needs --in WINDOW when not run from inside an agent window")
-  const target = await resolveAgentTarget(ctx, windowName)
+  const target = await resolvePaneTarget(ctx, `${windowName}.${await firstIndex(ctx, windowName)}`)
   const agent = given ?? generateSeatName(target.window.name, await takenNames(ctx, target.session, target.live))
   if (given !== undefined) {
     checkWindowName(given)
@@ -231,11 +240,7 @@ export const close: TmuxVerb = async(argv, ctx) => {
   process.stdout.write(`closed ${name} ${window.id}\n`)
 }
 
-/**
- * `ttt tmux rename OLD NEW`: renames a window and moves its main agent's stamp with it; second
- * agents (`OLD-N`, given names) keep theirs. Refused once OLD has a mailbox on disk: the name is
- * the mailbox key, and a rename would orphan queued messages and split the thread history.
- */
+/** `ttt tmux rename OLD NEW`: renames a window only; the agents seated in it keep their names. */
 export const rename: TmuxVerb = async(argv, ctx) => {
   const { positionals } = parseCommandArgs(argv, {} as const)
   const [from, to, ...extra] = positionals
@@ -245,13 +250,8 @@ export const rename: TmuxVerb = async(argv, ctx) => {
   const window = await ctx.tmux.windows.find(session, from)
   if (!window) throw new CliError(`tmux window does not exist: ${session}:${from}`)
   if (await ctx.tmux.windows.find(session, to)) throw new CliError(`tmux window already exists: ${session}:${to}`)
-  const live = (await ctx.tmux.inventory.listAllPanes()).filter((pane) => pane.session === session)
-  const stamped = live.find((pane) => pane.agent === to)
-  if (stamped) throw new CliError(`agent ${to} already exists in ${session}: pane ${stamped.pane} of ${stamped.window}`)
-  const agentPane = live.find((pane) => pane.windowId === window.id && pane.agent === from)?.pane
   await ctx.tmux.windows.rename(window.id, to)
-  if (agentPane !== undefined) await ctx.tmux.panes.stamp(agentPane, live, { agent: to })
-  process.stdout.write(`renamed ${from} to ${to} ${window.id}${agentPane !== undefined ? ` (agent pane ${agentPane} follows)` : ""}\n`)
+  process.stdout.write(`renamed ${from} to ${to} ${window.id}\n`)
 }
 
 /** `ttt tmux respawn NAME [-- COMMAND]`: restarts NAME's seat (default: its recorded `@ttt_command`) and re-stamps it. */
@@ -260,13 +260,13 @@ export const respawn: TmuxVerb = async(argv, ctx) => {
   const { positionals } = parseCommandArgs(head, {} as const)
   const [name, ...extra] = positionals
   if (name === undefined || extra.length > 0) throw usageError("usage: ttt tmux respawn NAME [-- COMMAND]")
-  const target = await resolveAgentTarget(ctx, name)
+  const target = await resolvePaneTarget(ctx, name)
   const tree = await ctx.tmux.inventory.tree(target.session)
   const recorded = tree.windows.find((window) => window.id === target.window.id)?.panes.find((pane) => pane.pane === target.paneId)
   const command = body?.join(" ") || recorded?.startCommand
   await ctx.tmux.panes.respawn(target.paneId, command)
   await ctx.tmux.panes.stamp(target.paneId, await ctx.tmux.inventory.listAllPanes(), {
-    agent: name,
+    ...(target.agent !== undefined ? { agent: target.agent } : {}),
     ...(recorded?.harness !== undefined ? { harness: recorded.harness } : {}),
     ...(command !== undefined ? { command } : {}),
   })

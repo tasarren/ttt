@@ -35,7 +35,19 @@ the `0.2.0` date records local release preparation, pending publication.
 - Message, read, wait, ack, cancel and status commands now run through the shared daemon and SQLite
   store. `--as SESSION:TEAMMATE` selects an existing teammate and replaces the old global
   `--session`/`--from` actor overrides. `_notify`, `prune` and `ttt web` are retired with guidance;
-  notices are delivered by the daemon. `ttt whoami` reports the SQLite store instead of a board path.
+  notices are delivered by the daemon.
+- No main agent per window: every agent is a registered pane with its own name. A window name with no
+  registered agent is an unknown target for messages and `ttt tmux` verbs. An unstamped pane's default
+  name is the window name when free, else `WINDOW-N`. `broadcast --all` reaches every other agent.
+  `ttt tmux windows` lists the agents in each window; `tree`, `panes` and `doctor` drop the
+  unregistered stand-in; `ttt tmux rename` renames the window only.
+- `ttt whoami` prints only `session:`, `name:`, `window:` and `pane:`, and like `ttt inbox` registers an
+  unbound pane. `ttt status` shows `by NAME` (the acting teammate) and `expired` for unread mail past
+  its TTL.
+
+### Fixed
+
+- The daemon settles unread mail past its TTL to `superseded` in batches of 100, without a client call.
 - Every root command answers `--help` locally, before config, daemon or tmux. `SESSION:TEAMMATE` targets
   address another durable session, and replies keep that cross-session audience. `ttt migrate` lists
   untransferred legacy layouts and session records with their exact import commands.
