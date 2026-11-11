@@ -1,158 +1,264 @@
-import { join } from "node:path"
+import { randomUUID } from "node:crypto"
 
-import { Board, assertName } from "@ttt/board"
-import type { Actor, RegistrationClaimV1 } from "@ttt/board"
-import { Tmux, resolveAgent, winnersByName } from "@ttt/tmux"
+import { canonicalJson } from "@ttt/board"
+import type { ActorRef, DirectoryDataV1, QueryV1, RegistrationClaimV1, RegistrationV1, RequestV1 } from "@ttt/board"
+import { Tmux, UserOption, resolveAgent, winnersByName } from "@ttt/tmux"
 import type { AgentSeat, DetectionSource, LivePane, TmuxWindow } from "@ttt/tmux"
 
 import { CliError, usageError } from "./cli-error.ts"
-import { generateSeatName, mailboxNames } from "./commands/tmux/names.ts"
-import { resolveSettings } from "./settings.ts"
+import { DaemonConnection } from "./client/connection.ts"
+import type { ApiOutcome, BodySink } from "./client/connection.ts"
+import { RecoveryStore } from "./client/recovery.ts"
+import { startDaemon } from "./daemon/start.ts"
+import { daemonSettings, resolveSettings } from "./settings.ts"
 import type { Settings } from "./settings.ts"
-import { assertTmuxEnabled } from "./tmux-context.ts"
 
-/** Everything a command needs, wired once per invocation. */
+export interface Api {
+  connection: DaemonConnection
+  store: RecoveryStore
+  incarnation: string
+  configRevision: string
+}
+
+/** One invocation's resolved caller. A tmux caller carries the verified seat; `--as` never does. */
 export interface Context {
   settings: Settings
-  session: string
-  /** The agent name messages are sent as, and the mailbox that is read. */
-  senderName: string
-  /** The current tmux window name; equals senderName for a window's main agent. */
-  windowName: string
-  /** The current tmux window id, or "" when the identity was overridden with `--from`. */
-  senderId: string
-  /** The exact pane this invocation runs in, or "" when overridden or undetectable. */
-  senderPane: string
-  /** Which link of the resolution chain identified us; `override` for explicit flags. */
-  via: DetectionSource | "override"
-  /** Detected performer for receipt audit; undefined when undetectable (detached). */
-  actor: Actor | undefined
-  /** True when this invocation stamped its own pane: the agent registered its seat just now. */
-  claimed: boolean
   tmux: Tmux
-  board: Board
-  /** Path of this executable, used to spawn the detached notifier. */
   binPath: string
+  session: string
+  senderName: string
+  windowName: string
+  senderPane: string
+  via: DetectionSource | "explicit"
+  /** Verified seat claim; null for `--as`. */
+  claim: RegistrationClaimV1 | null
+  /** Concrete actor for `--as`, or the registered one after a committed claim. */
+  actor: ActorRef | null
+  api: Api | null
+  directory: DirectoryDataV1 | null
+  claimed: boolean
 }
 
 export type Handler = (argv: string[], ctx: Context) => Promise<void>
 
 export interface GlobalOverrides {
-  session?: string
-  from?: string
+  as?: string
 }
 
-/** Sender name used by the detached notifier process. */
-export const NOTIFIER_NAME = "ttt"
+/** A claim-carrying request uses random placeholder refs; the board replaces them from the claim. */
+export const placeholder = (): ActorRef => ({ sessionId: randomUUID(), teammateId: randomUUID() })
+
+export function parseAddress(value: string): { session: string; teammate: string } {
+  const parts = value.split(":")
+  const [session, teammate] = parts
+  if (parts.length !== 2 || session === undefined || teammate === undefined || session === "" || teammate === "") {
+    throw usageError("--as needs SESSION:TEAMMATE")
+  }
+  return { session, teammate }
+}
 
 export async function createContext(overrides: GlobalOverrides, binPath: string): Promise<Context> {
   const settings = await resolveSettings()
-  assertTmuxEnabled(settings)
   const tmux = new Tmux(settings.tmux)
-
-  let session: string
-  let senderName: string
-  let windowName: string
-  let senderId = ""
-  let senderPane = ""
-  let via: Context["via"]
-  let actor: Actor | undefined
-  let claimed = false
-  if (overrides.session !== undefined) {
-    if (overrides.from === undefined) throw usageError("--session needs --from NAME")
-    session = overrides.session
-    senderName = overrides.from
-    windowName = overrides.from
-    via = "override"
-    // The override picks the mailbox, but detection still feeds receipt audit.
-    // Detached processes (the notifier) detect nothing; fields stay absent.
-    try {
-      const actual = await tmux.identity.detect(settings.currentPane)
-      actor = { window: actual.windowName, session: actual.session }
-      if (session === actual.session) {
-        const live = await tmux.inventory.listAllPanes().catch(() => [])
-        const me = live.find((pane) => pane.pane === actual.paneId)
-        const main = resolveAgent(live.filter((pane) => pane.session === session), { id: actual.windowId, name: actual.windowName }, actual.windowName)
-        const detectedName = me?.agent ?? (main?.paneId === actual.paneId ? actual.windowName : undefined)
-        if (senderName === detectedName) process.stderr.write("ttt: identity is automatic here; omit global --session and --from.\n")
-      }
-    } catch {
-      actor = undefined
-    }
-  } else {
-    let detected
-    try {
-      detected = await tmux.identity.detect(settings.currentPane)
-    } catch(error) {
-      const reason = error instanceof Error ? error.message : String(error)
-      throw new CliError(`ttt must run inside tmux, or pass --session SESSION --from NAME (${reason})`)
-    }
-    session = detected.session
-    windowName = detected.windowName
-    senderName = overrides.from ?? detected.windowName
-    if (overrides.from === undefined) {
-      senderId = detected.windowId
-      senderPane = detected.paneId
-    }
-    via = overrides.from === undefined ? detected.via : "override"
-    actor = { window: detected.windowName, session: detected.session }
-    // Running ttt from a pane registers it as the seat of an agent: the window's main agent when
-    // no other pane holds that name, else a second agent named WINDOW-N. Both detection sources
-    // name the exact pane (the env hint is `$TMUX_PANE` of this process's shell, never the
-    // active pane). Awaited so a short command cannot exit before the stamp lands; best-effort
-    // so a failed stamp never fails the command.
-    if (overrides.from === undefined) {
-      try {
-        const seat = await registerSeat(tmux, settings.boardRoot, detected.session, detected.windowName, detected.paneId)
-        senderName = seat.name
-        claimed = seat.claimed
-      } catch {
-        // tmux refused the option write; identity falls back to the window name for this run
-        claimed = false
-      }
-    }
+  if (overrides.as !== undefined) {
+    const address = parseAddress(overrides.as)
+    return { settings, tmux, binPath, session: address.session, senderName: address.teammate, windowName: address.teammate,
+      senderPane: "", via: "explicit", claim: null, actor: null, api: null, directory: null, claimed: false }
   }
+  if (!settings.tmux.enabled) throw new CliError("tmux is disabled by tmux.enabled: false; pass --as SESSION:TEAMMATE to act as an existing teammate", 2)
+  const detected = await detectCaller(tmux, settings)
+  const evidence = await tmux.identity.evidence(detected.paneId)
+  const stamped = await tmux.options.get({ scope: "pane", target: detected.paneId, key: UserOption.Agent }).catch(() => undefined)
+  const teammate = stamped ?? detected.windowName
+  return { settings, tmux, binPath, session: detected.session, senderName: teammate, windowName: detected.windowName,
+    senderPane: detected.paneId, via: detected.via, claim: { session: detected.session, teammate, evidence: {
+      version: 1, server: evidence.server,
+      session: { id: evidence.session.id, created: evidence.session.created },
+      pane: evidence.pane,
+    } }, actor: null, api: null, directory: null, claimed: false }
+}
 
+async function detectCaller(tmux: Tmux, settings: Settings): Promise<{ session: string; windowName: string; paneId: string; via: DetectionSource }> {
   try {
-    assertName(session, "tmux session name")
-    assertName(senderName, "sender name")
+    return await tmux.identity.detect(settings.currentPane)
   } catch(error) {
-    throw new CliError(error instanceof Error ? error.message : String(error), 2)
+    const reason = error instanceof Error ? error.message : String(error)
+    throw new CliError(`ttt must run inside tmux, or pass --as SESSION:TEAMMATE (${reason})`)
   }
+}
 
-  const board = new Board({
-    sessionRoot: join(settings.boardRoot, session),
-    notifySeconds: settings.notifySeconds,
-    notifyOverrides: settings.notifyOverrides,
-    lock: settings.lock,
-  })
-  void board.sweepTempFiles()
-  return { settings, session, senderName, windowName, senderId, senderPane, via, actor, claimed, tmux, board, binPath }
+export async function openApi(ctx: Context): Promise<Api> {
+  if (ctx.api !== null) return ctx.api
+  const settings = await daemonSettings()
+  const status = await startDaemon({ home: settings.home, configRevision: settings.configRevision, binPath: ctx.binPath })
+  if (!("application" in status) || status.application.kind !== "ready") {
+    const code = "application" in status && status.application.kind === "unavailable" ? status.application.code : "STARTING"
+    if (code === "MIGRATION_REQUIRED") throw new CliError("this home has JSON history and no application store; run ttt migrate first (MIGRATION_REQUIRED)", 4)
+    throw new CliError(`daemon application store is not ready: ${code}`, 4)
+  }
+  ctx.api = { connection: await DaemonConnection.open(status.home), store: await RecoveryStore.open(status.home),
+    incarnation: status.application.incarnation, configRevision: settings.configRevision }
+  return ctx.api
+}
+
+/** One directory read per invocation, or a fresh read after a commit. */
+export async function directory(ctx: Context, refresh = false): Promise<DirectoryDataV1> {
+  if (!refresh && ctx.directory !== null) return ctx.directory
+  const result = await query<DirectoryDataV1>(ctx, { op: "directory", input: { session: ctx.session } })
+  ctx.directory = result
+  return result
+}
+
+export async function resolveExplicit(ctx: Context): Promise<ActorRef> {
+  const found = await directory(ctx)
+  const session = found.sessions.find((item) => item.key === ctx.session.toLowerCase())
+  const teammate = session === undefined ? undefined : found.teammates.find((item) => item.sessionId === session.id && item.key === ctx.senderName.toLowerCase())
+  if (teammate === undefined) throw new CliError(`unknown teammate: ${ctx.session}:${ctx.senderName}`, 1)
+  ctx.actor = { sessionId: teammate.sessionId, teammateId: teammate.id }
+  return ctx.actor
+}
+
+/** The caller ref when it already exists; a tmux caller with no durable binding yields null. */
+export async function actorOfOptional(ctx: Context): Promise<ActorRef | null> {
+  if (ctx.actor !== null) return ctx.actor
+  if (ctx.claim === null) return resolveExplicit(ctx)
+  const found = await directory(ctx)
+  const session = found.sessions.find((item) => item.key === ctx.session.toLowerCase())
+  const teammate = session === undefined ? undefined : found.teammates.find((item) => item.sessionId === session.id && item.key === ctx.senderName.toLowerCase())
+  if (teammate === undefined) return null
+  ctx.actor = { sessionId: teammate.sessionId, teammateId: teammate.id }
+  return ctx.actor
+}
+
+/** The caller ref for a query or a claim-free request. A tmux caller resolves only after a commit. */
+export async function actorOf(ctx: Context): Promise<ActorRef> {
+  const actor = await actorOfOptional(ctx)
+  if (actor === null) throw new CliError(`teammate ${ctx.session}:${ctx.senderName} is not registered yet`, 1)
+  return actor
+}
+
+/** Re-read the directory after a claimed commit and adopt its resolved actor and targets. */
+export async function adoptClaims(ctx: Context): Promise<void> {
+  if (ctx.claim === null) return
+  const found = await directory(ctx, true)
+  const wanted = canonicalJson({ version: 1, kind: "tmux", ...claimDescriptor(ctx.claim) })
+  const actorId = found.bindings.find((binding) => binding.descriptor === wanted)?.teammateId
+  if (actorId === undefined) return
+  const teammate = found.teammates.find((item) => item.id === actorId)
+  if (teammate === undefined) return
+  ctx.actor = { sessionId: teammate.sessionId, teammateId: teammate.id }
+  ctx.senderName = teammate.name
+  ctx.claimed = true
+  if (ctx.senderPane !== "") {
+    const live = await ctx.tmux.inventory.listAllPanes().catch(() => [])
+    await ctx.tmux.panes.stamp(ctx.senderPane, live, { agent: teammate.name }).catch(() => undefined)
+  }
+}
+
+function claimDescriptor(claim: RegistrationClaimV1): { server: unknown; session: unknown; pane: unknown } {
+  return { server: claim.evidence.server, session: claim.evidence.session, pane: claim.evidence.pane }
+}
+
+export interface ResolvedTargets {
+  /** Concrete refs for existing teammates; placeholders for claimed seats. */
+  refs: ActorRef[]
+  claims: { position: number; claim: RegistrationClaimV1 }[]
 }
 
 /**
- * The name this pane answers to: its own stamp when it has one; else the window name when no
- * pane carries it yet and this is the window's first pane (the seat an unregistered window
- * already answers from); else `WINDOW-N`, N lowest such that no window, stamp, or mailbox in
- * the session uses it (an old mailbox would be inherited silently).
+ * Target names in the caller's session: existing durable teammates first, else (only for a verified
+ * tmux caller) an exact verified seat carried as a claim. A typed name alone creates nothing.
  */
-async function registerSeat(tmux: Tmux, boardRoot: string, session: string, windowName: string, paneId: string): Promise<{ name: string; claimed: boolean }> {
-  const live = await tmux.inventory.listAllPanes()
-  const me = live.find((pane) => pane.pane === paneId)
-  if (me?.agent !== undefined) return { name: me.agent, claimed: false }
-  const inSession = live.filter((pane) => pane.session === session)
-  const main = resolveAgent(inSession, me ? { id: me.windowId, name: windowName } : undefined, windowName)
-  let name = windowName
-  if (main?.paneId !== paneId) {
-    const taken = new Set<string>([
-      ...inSession.map((pane) => pane.window),
-      ...inSession.flatMap((pane) => (pane.agent === undefined ? [] : [pane.agent])),
-      ...await mailboxNames(boardRoot, session),
-    ])
-    name = generateSeatName(windowName, taken)
+export async function resolveTargets(ctx: Context, names: string[]): Promise<ResolvedTargets> {
+  const found = await directory(ctx)
+  const session = found.sessions.find((item) => item.key === ctx.session.toLowerCase())
+  const refs: ActorRef[] = []
+  const claims: { position: number; claim: RegistrationClaimV1 }[] = []
+  for (const name of names) {
+    if (name.toLowerCase() === ctx.senderName.toLowerCase()) throw new CliError("refusing to send a message to yourself", 1)
+    const existing = session === undefined ? undefined : found.teammates.find((item) => item.sessionId === session.id && item.key === name.toLowerCase())
+    if (existing !== undefined) {
+      refs.push({ sessionId: existing.sessionId, teammateId: existing.id })
+      continue
+    }
+    if (ctx.claim === null) throw new CliError(`unknown target: ${name}`, 1)
+    const seat = await tmuxSeat(ctx, name)
+    if (seat === undefined) throw new CliError(`unknown target: ${name}`, 1)
+    const evidence = await ctx.tmux.identity.evidence(seat.paneId)
+    refs.push(placeholder())
+    claims.push({ position: refs.length - 1, claim: { session: ctx.session, teammate: seat.agent ?? name,
+      evidence: { version: 1, server: evidence.server, session: { id: evidence.session.id, created: evidence.session.created }, pane: evidence.pane } } })
   }
-  await tmux.panes.stamp(paneId, live, { agent: name })
-  return { name, claimed: true }
+  return { refs, claims }
+}
+
+async function tmuxSeat(ctx: Context, name: string): Promise<{ paneId: string; agent: string | undefined } | undefined> {
+  if (!ctx.settings.tmux.enabled) return undefined
+  const live = await ctx.tmux.inventory.listAllPanes()
+  const windows = winnersByName(await ctx.tmux.inventory.listWindows(ctx.session))
+  const seat = resolveAgent(live.filter((pane) => pane.session === ctx.session), windows.get(name), name)
+  if (seat === undefined) return undefined
+  const agent = live.find((pane) => pane.pane === seat.paneId)?.agent
+  return { paneId: seat.paneId, agent }
+}
+
+export function registrationOf(ctx: Context, targets: ResolvedTargets | null = null): RegistrationV1 | undefined {
+  const claims = targets?.claims ?? []
+  if (ctx.claim === null) return undefined
+  return { actor: ctx.claim, targets: claims }
+}
+
+export function requestOf(ctx: Context, api: Api, op: RequestV1["op"], input: unknown): RequestV1 {
+  return { v: 1, inputVersion: 1, resultVersion: 1, requestId: randomUUID(), incarnation: api.incarnation,
+    configRevision: api.configRevision, caller: { mode: "explicit" }, op, input } as RequestV1
+}
+
+export interface Executed {
+  outcome: ApiOutcome & { kind: "result" }
+  bodies: Map<string, string>
+}
+
+/** Dispatch one request with its claim, using the absence proof once on the first try. */
+export async function execute(ctx: Context, request: RequestV1, registration?: RegistrationV1): Promise<Executed> {
+  const api = await openApi(ctx)
+  const bodies = new Map<string, string>()
+  const sink: BodySink = (messageId, bytes) => {
+    bodies.set(messageId, (bodies.get(messageId) ?? "") + new TextDecoder("utf-8", { fatal: true }).decode(bytes))
+  }
+  const call = async(claimed: RequestV1 & { registration?: RegistrationV1 }): Promise<ApiOutcome> => {
+    try { return await api.connection.call({ type: "execute", request: claimed }, sink) } catch(error) {
+      throw new CliError(`request ${request.requestId} outcome unknown; inspect with: ttt recover show ${request.requestId} (${error instanceof Error ? error.message : String(error)})`, 3)
+    }
+  }
+  let outcome = await call(registration === undefined ? request : { ...request, registration })
+  if (outcome.kind === "error" && outcome.code === "IDENTITY_UNCERTAIN" && outcome.detail !== undefined && registration !== undefined) {
+    const stale = outcome.detail
+    if (await ctx.tmux.inventory.serverAbsent(stale)) {
+      const proven = (claim: RegistrationClaimV1): RegistrationClaimV1 => ({ ...claim, absence: stale })
+      outcome = await call({ ...request, registration: { actor: proven(registration.actor), targets: registration.targets.map((target) => ({ ...target, claim: proven(target.claim) })) } })
+    }
+  }
+  if (outcome.kind !== "result") throw refusal(outcome)
+  return { outcome, bodies }
+}
+
+/** Receipt-neutral query. A rejection is never an empty result. */
+export async function query<T>(ctx: Context, input: Omit<QueryV1, "v" | "queryVersion" | "callId" | "incarnation">): Promise<T> {
+  const api = await openApi(ctx)
+  let outcome: ApiOutcome
+  try {
+    outcome = await api.connection.call({ type: "query", query: { ...input, v: 1, queryVersion: 1, callId: crypto.randomUUID(), incarnation: api.incarnation } as QueryV1 })
+  } catch(error) {
+    throw new CliError(`daemon query outcome unknown (${error instanceof Error ? error.message : String(error)})`, 3)
+  }
+  if (outcome.kind !== "result") throw refusal(outcome)
+  return (outcome.result as { data: unknown }).data as T
+}
+
+export function refusal(outcome: ApiOutcome): CliError {
+  if (outcome.kind === "error") return new CliError(outcome.code, 1)
+  if (outcome.kind === "missing") return new CliError(`no retained result for ${outcome.requestId}`, 1)
+  return new CliError("daemon returned an unexpected outcome", 4)
 }
 
 /** An agent's seat plus the window it sits in; every window name resolves, registered or not. */
@@ -161,28 +267,6 @@ export interface Agent {
   seat: AgentSeat
 }
 
-/**
- * The exact registration claim for a verified seat. It carries the TASK-18 evidence, never a label
- * alone; the daemon resolves or creates the durable session, teammate and immutable binding.
- */
-export async function verifiedClaim(tmux: Tmux, paneId: string, session: string, teammate: string): Promise<RegistrationClaimV1> {
-  const evidence = await tmux.identity.evidence(paneId)
-  return {
-    session,
-    teammate,
-    evidence: {
-      version: 1,
-      server: evidence.server,
-      session: { id: evidence.session.id, created: evidence.session.created },
-      pane: evidence.pane,
-    },
-  }
-}
-
-/**
- * NAME is a stamped pane anywhere in the session, else the lowest pane of the window called
- * NAME (a teammate that has not run ttt yet is still reachable), else an error.
- */
 export async function requireAgent(ctx: Context, name: string): Promise<Agent> {
   const live = await ctx.tmux.inventory.listAllPanes()
   const winners = winnersByName(await ctx.tmux.inventory.listWindows(ctx.session))
@@ -196,7 +280,10 @@ export function agentIn(ctx: Context, live: LivePane[], winners: Map<string, Tmu
   return { window: { id: seat.windowId, name: seat.windowName }, seat }
 }
 
-/** Names, not window ids: a secondary agent may message the main agent of its own window. */
 export function isSelf(ctx: Context, name: string): boolean {
   return name === ctx.senderName
+}
+
+export function closeContext(ctx: Context): void {
+  ctx.api?.connection.close()
 }

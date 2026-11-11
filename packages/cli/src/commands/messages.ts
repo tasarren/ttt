@@ -1,0 +1,132 @@
+import { setTimeout as sleep } from "node:timers/promises"
+
+import { BOARD_VERSION } from "@ttt/board"
+import type {
+  ActorRef, AuditV1, BoardMessage, MessageHeaderV1, MessageReceipt, MessageViewV1, ReceiptViewV1, RegistrationV1, RequestV1, WaitDeadlineV1, WaitPolicyV1,
+} from "@ttt/board"
+
+import { CliError } from "../cli-error.ts"
+import type { Context, Executed } from "../context.ts"
+import { actorOf, adoptClaims, execute, openApi, placeholder, requestOf, resolveExplicit } from "../context.ts"
+
+/** The body text of a view: inline text, or the streamed bytes the daemon sent for its reference. */
+export function bodyOf(view: MessageViewV1 | MessageHeaderV1, bodies: Map<string, string>): string {
+  if (!("body" in view)) return view.preview
+  return view.body.kind === "inline" ? view.body.text : bodies.get(view.messageId) ?? ""
+}
+
+/** Adapter to the existing renderers; one behavior lives in the formatters, not here. */
+export function toBoardMessage(view: MessageViewV1 | MessageHeaderV1, bodies: Map<string, string>): BoardMessage {
+  return {
+    boardVersion: BOARD_VERSION,
+    messageId: view.messageId,
+    threadId: view.threadId,
+    kind: view.kind,
+    timestamp: view.timestamp,
+    from: view.sender.teammate,
+    recipients: view.recipients.map((recipient) => recipient.teammate),
+    ...(view.inReplyTo === null ? {} : { inReplyTo: view.inReplyTo }),
+    replyExpected: view.replyExpected,
+    priority: view.priority,
+    ...(view.replaceKey === null ? {} : { replaceKey: view.replaceKey }),
+    ...(view.subject === null ? {} : { subject: view.subject }),
+    ...(view.expiresAt === null ? {} : { expiresAt: view.expiresAt }),
+    body: bodyOf(view, bodies),
+  }
+}
+
+export function toReceipt(view: ReceiptViewV1, recipient: string): MessageReceipt {
+  return {
+    receiptVersion: 1,
+    messageId: view.messageId,
+    recipient,
+    enqueuedAt: view.enqueuedAt,
+    state: view.state,
+    ...(view.seq === null ? {} : { seq: view.seq }),
+    ...(view.notifiedAt === null ? {} : { notifiedAt: view.notifiedAt }),
+    ...(view.readAt === null ? {} : { readAt: view.readAt }),
+    ...(view.ackedAt === null ? {} : { ackedAt: view.ackedAt }),
+    ...(view.ackNote === null ? {} : { ackNote: view.ackNote }),
+    ...(view.supersededAt === null ? {} : { supersededAt: view.supersededAt }),
+    ...(view.supersededBy === null ? {} : { supersededBy: view.supersededBy }),
+    ...(view.cancelledAt === null ? {} : { cancelledAt: view.cancelledAt }),
+    ...(view.cancelledBy === null ? {} : { cancelledBy: view.cancelledBy }),
+    ...(view.readBy === null ? {} : { readBy: view.readBy }),
+    ...(view.ackedBy === null ? {} : { ackedBy: view.ackedBy }),
+  }
+}
+
+export function auditOf(ctx: Context): AuditV1 {
+  return ctx.senderPane === "" ? null : { session: ctx.session, window: ctx.windowName }
+}
+
+/** Request actor: a verified caller uses random placeholders its claim replaces; --as resolves now. */
+export async function actorInput(ctx: Context): Promise<ActorRef> {
+  if (ctx.claim === null) return resolveExplicit(ctx)
+  return ctx.actor ?? placeholder()
+}
+
+export async function dispatch(ctx: Context, op: RequestV1["op"], input: unknown, registration?: RegistrationV1): Promise<Executed & { request: RequestV1 }> {
+  const api = await openApi(ctx)
+  const request = requestOf(ctx, api, op, input)
+  const result = await execute(ctx, request, registration)
+  if (registration !== undefined) await adoptClaims(ctx)
+  return { ...result, request }
+}
+
+export interface WaitOpening {
+  deadline: WaitDeadlineV1 | null
+  idle: boolean
+}
+
+/** Open a read wait (or claim the wait a send opened) and return its frozen deadline. */
+export async function openWait(ctx: Context, waitId: string, options: {
+  timeoutSeconds: number | null
+  policy: WaitPolicyV1
+  registration?: RegistrationV1
+}): Promise<WaitOpening> {
+  const actor = await actorInput(ctx)
+  const { outcome } = await dispatch(ctx, "wait", { actor, waitId, timeoutSeconds: options.timeoutSeconds, policy: options.policy }, options.registration)
+  const data = (outcome.result as { data: { outcome: "waiting" | "idle-exit"; deadline: WaitDeadlineV1 | null } }).data
+  return { deadline: data.deadline, idle: data.outcome === "idle-exit" }
+}
+
+/** Claim the wait on this connection. A wait that already closed is a normal terminal outcome. */
+export async function claimWait(ctx: Context, waitId: string): Promise<boolean> {
+  try {
+    const { outcome } = await dispatch(ctx, "wait-claim", { actor: await concreteActor(ctx), waitId })
+    const state = (outcome.result as { data: { state: string } }).data.state
+    if (state !== "active" && state !== "arrived") throw new CliError(`wait ${waitId} is ${state}`, 1)
+    return true
+  } catch(error) {
+    if (error instanceof CliError && error.message === "WAIT_CLOSED") return false
+    throw error
+  }
+}
+
+export async function finishWait(ctx: Context, waitId: string): Promise<void> {
+  await dispatch(ctx, "wait-finish", { actor: await concreteActor(ctx), waitId, outcome: "timed-out" })
+}
+
+async function concreteActor(ctx: Context): Promise<ActorRef> {
+  if (ctx.actor !== null) return ctx.actor
+  return actorOf(ctx)
+}
+
+/** Poll the linked read until mail arrives or the frozen deadline passes. */
+export async function waitForArrival(ctx: Context, waitId: string, deadline: WaitDeadlineV1, max: number, audit: AuditV1): Promise<BoardMessage[] | null> {
+  for (;;) {
+    let executed: Executed
+    try {
+      executed = await dispatch(ctx, "read", { actor: await concreteActor(ctx), max, latest: false, only: null, audit, waitId })
+    } catch(error) {
+      if (error instanceof CliError && error.message === "WAIT_CLOSED") return null
+      throw error
+    }
+    const data = (executed.outcome.result as { data: { items: { message: MessageViewV1; receipt: ReceiptViewV1 }[]; empty: boolean } }).data
+    if (!data.empty) return data.items.map((item) => toBoardMessage(item.message, executed.bodies))
+    const left = deadline.wallMs - Date.now()
+    if (left <= 0) return null
+    await sleep(Math.min(left, 250))
+  }
+}

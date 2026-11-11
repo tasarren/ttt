@@ -1,7 +1,6 @@
 // Real CLI from source against a private tmux server (`-L ttt-e2e-<pid>`), never the developer's session.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { existsSync } from "node:fs"
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -53,18 +52,18 @@ afterAll(async() => {
 
 test("mail flow: batched notice, badge, read, ack, reply, urgent, cancel and refusals", async() => {
   const id = sent(await ttt("A", "send", "B", "--", "hello from A"))
-  assert.match(await ttt("A", "B", "--", "second, via shorthand"), /joins pending batch/)
+  assert.match(await ttt("A", "B", "--", "second, via shorthand"), /^queued ttt-/)
   await shows(panes["B"]!, "ttt: 2 new from A(2); 2 unread. Run: ttt read")
   assert.equal(await option("work:B", "@ttt_unread"), "2")
   assert.match(await ttt("B", "read"), /^ttt: 2 messages[^]*hello from A[^]*second, via shorthand[^]*0 unread messages remain\.$/)
   assert.equal(await option("work:B", "@ttt_unread"), "")
   assert.equal(await ttt("B", "ack", id, "--", "handled"), `acked ${id}`)
   assert.match(await ttt("A", "status", id), /^B: acked .*note "handled"/m)
-  assert.match(await ttt("B", "reply", id, "--", "on it"), new RegExp(`-> A \\(notify in ~1s\\) \\(thread ${id}\\)$`))
+  assert.match(await ttt("B", "reply", id, "--", "on it"), new RegExp(`-> A \\(thread ${id}\\)$`))
   assert.match(await ttt("A", "thread", id), /\(2 messages\)[^]*on it/)
   const body = "urgent-body: keep \"quotes\", $(cmd) and `ticks`\n\nline two"
   const urgent = sent(await ttt("A", "send", "B", "--urgent", "--no-reply", "--", body))
-  assert.doesNotMatch(await shows(panes["B"]!, `ttt: URGENT from A [${urgent}]. Run: ttt read`), /urgent-body/)
+  assert.doesNotMatch(await shows(panes["B"]!, `ttt: URGENT from A(1) [${urgent}]. Run: ttt read`), /urgent-body/)
   assert.match(await ttt("A", "status", urgent), /^B: unread .* n /m)
   assert.ok((await ttt("B", "read", "--peek")).includes(body))
   assert.match(await ttt("B", "read", "--headers-only"), /\(headers; still unread\)[^]*\(no-reply\)/)
@@ -76,7 +75,7 @@ test("mail flow: batched notice, badge, read, ack, reply, urgent, cancel and ref
   assert.equal(await ttt("B", "read"), "ttt: no unread messages (1 cancelled).")
   assert.match(await ttt("A", "status", retract), /^B: cancelled\b[^]*\bby A\b/m)
   await assert.rejects(ttt("A", "send", "A", "--", "me"), /refusing to send a message to yourself/)
-  await assert.rejects(ttt("A", "send", "ZZZ", "--", "x"), /tmux window does not exist: work:ZZZ/)
+  await assert.rejects(ttt("A", "send", "ZZZ", "--", "x"), /unknown target: ZZZ/)
   assert.match(await ttt("A", "capture", "B", "--lines", "40", "--grep", "URGENT from A"), /URGENT from A/)
 })
 
@@ -85,16 +84,16 @@ test("identity follows PID ancestry; a second pane is its own seat; a gui seat g
   assert.match(await shows(panes["B"]!, "via: pid-walk"), /^name: B *$/m)
   const second = await tmux("split-window", "-t", "work:A", "-P", "-F", "#{pane_id}", "sh")
   await tmux("send-keys", "-t", second, `TTT_HOME=${home} "${process.execPath}" "${BIN}" send B --no-reply -- pane probe`, "Enter")
-  await until(async() => option(second, "@ttt_agent"), (name) => name === "A-2")
+  await until(async() => option(second, "@ttt_agent"), (name) => name === "A-1")
   assert.equal(await option(panes["A"]!, "@ttt_agent"), "A")
-  assert.match(await ttt("B", "read"), /\[1\/1\] A-2 ttt-[^]*pane probe/)
-  panes["A-2"] = second
-  await ttt("B", "send", "A-2", "--no-reply", "--", "second seat probe")
+  assert.match(await ttt("B", "read"), /\[1\/1\] A-1 ttt-[^]*pane probe/)
+  panes["A-1"] = second
+  await ttt("B", "send", "A-1", "--no-reply", "--", "second seat probe")
   await shows(second, "ttt: 1 new from B(1);")
-  assert.match(await ttt("A-2", "whoami"), /^window: A \(its main agent is A; you are a second agent there\)$/m)
+  assert.match(await ttt("A-1", "whoami"), /^window: A \(its main agent is A; you are a second agent there\)$/m)
   const wide = await ttt("B", "broadcast", "--all", "--no-reply", "--", "all hands")
-  assert.match(wide, /-> A \(/)
-  assert.doesNotMatch(wide, /A-2/)
+  assert.match(wide, /-> A$/)
+  assert.doesNotMatch(wide, /A-1/)
   await ttt("B", "read", "--gui")
   const gui = sent(await ttt("A", "send", "B", "--urgent", "--no-reply", "--", "gui now"))
   assert.match(await ttt("A", "status", gui), /^B: unread {2}q /m)
@@ -104,13 +103,11 @@ test("identity follows PID ancestry; a second pane is its own seat; a gui seat g
 
 test("a waiter gets its reply directly, never pasted; empty waits time out honestly", async() => {
   await ttt("A", "ack", "--all")
-  const presence = join(home, "boards", "work", "state", "A.waiting.json")
   const asking = ttt("A", "send", "B", "--wait", "--timeout", "20", "--", "what is the answer?")
-  await until(async() => existsSync(presence), Boolean)
+  await sleep(1_000)
   const question = sent(await ttt("B", "read"))
-  assert.match(await ttt("B", "reply", question, "--", "forty-two"), /\(A waiting: delivered directly\)$/)
+  assert.match(await ttt("B", "reply", question, "--", "forty-two"), /-> A \(thread ttt-/)
   assert.match(await asking, /forty-two/)
-  assert.equal(existsSync(presence), false)
   assert.equal(await ttt("A", "read", "--wait", "--timeout", "1"), "ttt: nothing arrived within 1s; 0 unread.")
   await assert.rejects(ttt("A", "read", "--timeout", "5"), /--timeout needs --wait/)
 })

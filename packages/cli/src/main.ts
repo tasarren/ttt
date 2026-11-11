@@ -4,20 +4,18 @@ import { cancel } from "./commands/cancel.ts"
 import { capture } from "./commands/capture.ts"
 import { ack, inbox, read, status, thread } from "./commands/inbox.ts"
 import { migrate } from "./commands/migrate.ts"
-import { notify } from "./commands/notify.ts"
 import { panes } from "./commands/panes.ts"
-import { prune } from "./commands/prune.ts"
 import { broadcast, reply, send } from "./commands/send.ts"
 import { TMUX_USAGE, runTmuxVerb } from "./commands/tmux/index.ts"
 import { CREATE_USAGE, create } from "./commands/tmux/lifecycle.ts"
 import { windows } from "./commands/windows.ts"
 import { whoami } from "./commands/whoami.ts"
-import { createContext } from "./context.ts"
+import { createContext, closeContext } from "./context.ts"
 import type { GlobalOverrides, Handler } from "./context.ts"
 import { createTmuxContext } from "./tmux-context.ts"
 
 /** Commands that only read: no receipt changes, so no badge to refresh. */
-const READ_ONLY = new Set(["inbox", "status", "thread", "capture", "windows", "panes", "whoami", "migrate", "prune"])
+const READ_ONLY = new Set(["inbox", "status", "thread", "capture", "windows", "panes", "whoami", "migrate"])
 
 const COMMANDS: Record<string, Handler> = {
   send,
@@ -33,9 +31,7 @@ const COMMANDS: Record<string, Handler> = {
   windows,
   panes,
   whoami,
-  prune,
   migrate,
-  _notify: notify,
 }
 
 export const USAGE = `ttt — durable, batched messaging between windows of the current tmux session
@@ -67,7 +63,6 @@ usage:
   ttt windows                                   one line per window (its main agent)
   ttt panes [--window NAME] [--json]            the panes of one window: index, %id, agent, what runs
   ttt whoami
-  ttt prune --days N [--dry-run]
   ttt migrate [--dry-run] [--all]
   ttt daemon start|status|stop|restart           shared SQLite owner lifecycle
   ttt --daemon                                  run the owner in the foreground
@@ -94,10 +89,11 @@ Normal messages are queued. A target gets one notification per burst and reads t
 A pane stamped with "ttt read --gui" seats a GUI app that has no reader on its console; notification
 pastes are suppressed there and mail waits unread until a background "ttt read" picks it up. ACK is board state only; it sends nothing, and an ACK note on a message that expected a reply warns you to use "ttt reply" instead. Cancel retracts a message you sent from recipients who had not read it; the same --replace KEY you sent with retracts every pending one. Settings: ~/.ttt/config.jsonc
 Shorthand "ttt TARGET -- MESSAGE" sends; a window named like a command (send, read, inbox,
-status, thread, capture, cancel, broadcast, reply, windows, whoami, prune, migrate, create, tmux, config) needs the explicit "ttt send" form.
-Identity is automatic (PID ancestry, then TMUX_PANE) and never uses the active window.
-Recovery overrides only come as a pair: --session NAME --from WINDOW; lone --from is rejected.
-For create/tmux, --session alone selects a session outside tmux. Redundant overrides warn once.
+status, thread, capture, cancel, broadcast, reply, windows, whoami, migrate, create, tmux, config) needs the explicit "ttt send" form.
+Identity is automatic inside tmux (PID ancestry, then TMUX_PANE) and never uses the active window.
+Outside tmux, or to act as a known teammate deliberately, pass --as SESSION:TEAMMATE. It selects
+an existing teammate and never registers one.
+For create/tmux, --session alone selects a session outside tmux.
 "ttt inbox --from NAME" filters senders; it does not override your identity.
 Capture output is cleaned of TUI chrome (borders, spinners) unless --raw is passed.`
 
@@ -111,7 +107,7 @@ export async function main(argv: string[], binPath: string): Promise<void> {
   }
 
   if (first === "create") {
-    if (overrides.from !== undefined) throw usageError("--from does not apply to ttt create")
+    if (overrides.as !== undefined) throw usageError("--as does not apply to ttt create")
     const args = rest.slice(1)
     if (args[0] === "--help" || args[0] === "-h" || args[0] === "help") {
       process.stdout.write(`${CREATE_USAGE}\n`)
@@ -123,36 +119,45 @@ export async function main(argv: string[], binPath: string): Promise<void> {
 
   // Creation and tmux verbs share a composition root: no board or sender, works outside tmux.
   if (first === "tmux") {
-    if (overrides.from !== undefined) throw usageError("--from does not apply to ttt tmux commands")
+    if (overrides.as !== undefined) throw usageError("--as does not apply to ttt tmux commands")
     await runTmuxVerb(rest.slice(1), overrides.session, binPath)
     return
   }
 
   // Shorthand `ttt TARGET -- MESSAGE` means `send`.
   const [command, args] = first in COMMANDS ? [first, rest.slice(1)] : ["send", rest]
-  const ctx = await createContext(overrides, binPath)
-  await COMMANDS[command]!(args, ctx)
-  if (!READ_ONLY.has(command)) await syncBadges(ctx)
+  const ctx = await createContext({ ...(overrides.as === undefined ? {} : { as: overrides.as }) }, binPath)
+  try {
+    await COMMANDS[command]!(args, ctx)
+    if (!READ_ONLY.has(command)) await syncBadges(ctx)
+  } finally {
+    closeContext(ctx)
+  }
 }
 
-/** `--session S --from NAME` before the command. Recovery/automation only; the notifier relies on them. */
-function parseGlobals(argv: string[]): { overrides: GlobalOverrides; rest: string[] } {
-  const overrides: GlobalOverrides = {}
+interface Globals extends GlobalOverrides {
+  /** Legacy local target option for create/tmux only; never an acting identity. */
+  session?: string
+}
+
+function parseGlobals(argv: string[]): { overrides: Globals; rest: string[] } {
+  const overrides: Globals = {}
   let index = 0
   while (index < argv.length) {
     const flag = argv[index]
-    if (flag !== "--session" && flag !== "--from") break
+    if (flag !== "--as" && flag !== "--session" && flag !== "--from") break
     const value = argv[index + 1]
     if (value === undefined) throw usageError(`${flag} needs a value`)
-    overrides[flag === "--session" ? "session" : "from"] = value
+    if (flag === "--from") throw usageError("global --from was removed; use --as SESSION:TEAMMATE")
+    if (flag === "--as") {
+      if (overrides.as !== undefined) throw usageError("--as may be given once")
+      overrides.as = value
+    } else {
+      const next = argv[index + 2]
+      if (next !== "tmux" && next !== "create") throw usageError("--session is a local target option for ttt tmux/create; use --as SESSION:TEAMMATE for an acting identity")
+      overrides.session = value
+    }
     index += 2
   }
-  const rest = argv.slice(index)
-  if (overrides.from !== undefined && overrides.session === undefined) {
-    throw usageError("--from needs --session SESSION; overrides only come as a pair")
-  }
-  if (overrides.session !== undefined && overrides.from === undefined && rest[0] !== "tmux" && rest[0] !== "create") {
-    throw usageError("--session needs --from NAME")
-  }
-  return { overrides, rest }
+  return { overrides, rest: argv.slice(index) }
 }

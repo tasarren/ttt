@@ -5,20 +5,17 @@ import { join } from "node:path"
 import { Readable } from "node:stream"
 import { afterAll, test } from "vitest"
 
-import { BOARD_VERSION, Board, MessageKind, MessagePriority } from "@ttt/board"
+import { BOARD_VERSION, MessageKind } from "@ttt/board"
 import type { BoardMessage } from "@ttt/board"
-import { Tmux } from "@ttt/tmux"
 
 import { MESSAGE_OPTIONS, parseCommandArgs, readMessagePayload, splitAtTerminator } from "../src/args.ts"
 import { filterAround, normalizePane } from "../src/commands/capture.ts"
 import { formatBatch, formatHeaders, formatThread } from "../src/commands/inbox.ts"
-import { notify } from "../src/commands/notify.ts"
 import { withBareValues } from "../src/commands/tmux/lifecycle.ts"
 import { generateSeatName, generateWindowName } from "../src/commands/tmux/names.ts"
 import { descendantCommand } from "../src/commands/tmux/save.ts"
 import { parseHarnesses, shippedHarnesses } from "../src/harnesses.ts"
 import { listLayouts, parseLayout, readLayout, writeLayout } from "../src/layout.ts"
-import { defaultSettings } from "../src/settings.ts"
 import { SkillState, skillInstalls } from "../src/skill-status.ts"
 
 const homes: string[] = []
@@ -93,34 +90,3 @@ test("skill installs are reported read-only per harness", async() => {
     [SkillState.Symlink, "9.9.9", SkillState.Broken, SkillState.Missing])
 })
 
-for (const action of ["arrival", "read"] as const) {
-  test(`the screen-quiet gate holds no mailbox lock; delivery rechecks after ${action}`, async() => {
-    const home = await scratch()
-    const board = new Board({ sessionRoot: join(home, "boards", "work"), notifySeconds: 0, lock: { timeoutMs: 200, staleMs: 60_000 } })
-    const options = { kind: MessageKind.Message, priority: MessagePriority.Normal, replyExpected: true }
-    const first = await board.send("A", ["B"], "first", options)
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
-    const pasted: string[] = []
-    const tmux = new Tmux({ inputSettleMs: 0, postPasteMs: 0, enterPresses: 1, postSendMs: 0 }, async(args) => {
-      if (args[0] === "list-windows") return "B\t@2\n"
-      if (args[0] === "list-panes") return "work\tB\t@2\t%5\t1\t1234\tB\n"
-      if (args[0] === "capture-pane") {
-        entered.resolve()
-        await release.promise
-        return "steady"
-      }
-      if (args[0] === "set-buffer") pasted.push(args.at(-1)!)
-      return ""
-    })
-    const delivering = notify(["--target", "B", "--token", first.notifications[0]!.token], { settings: defaultSettings(home), session: "work",
-      senderName: "ttt", windowName: "ttt", senderId: "", senderPane: "", claimed: false, actor: undefined, via: "override", tmux, board, binPath: join(home, "none.mjs") })
-    await entered.promise
-    await board.ack("B", first.message.messageId, "done while screen busy")
-    await board.send("A", ["B"], "second", options)
-    if (action === "read") await board.read("B", { max: 10, peek: false, latest: false })
-    release.resolve()
-    await delivering
-    assert.deepEqual(pasted, action === "arrival" ? ["ttt: 1 new from A(1); 1 unread. Run: ttt read"] : [])
-  })
-}

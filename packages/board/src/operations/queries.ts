@@ -352,6 +352,7 @@ function directory(tx: BoardTransaction, query: Extract<QueryV1, { op: "director
   const bindings = tx.all<{ teammate_id: string; kind: string; descriptor: string }>(
     sql`select teammate_id, kind, descriptor from runtime_bindings where active = 1 order by teammate_id`,
   ).filter((binding) => allowed.has(binding.teammate_id))
+  // Same eligibility rule as eligibleReceipt(): keep in step with it so a future change cannot miss this aggregate.
   const unread = tx.all<{ recipient_id: string; total: number }>(
     sql`select r.recipient_id, count(*) as total from receipts r join messages m on m.id = r.message_id
       where r.state = 'unread' and (m.expires_at is null or m.expires_at > ${now}) group by r.recipient_id`,
