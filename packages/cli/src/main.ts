@@ -29,7 +29,6 @@ const COMMANDS: Record<string, Handler> = {
   windows,
   panes,
   whoami,
-  migrate,
 }
 
 export const USAGE = `ttt — durable, batched messaging between windows of the current tmux session
@@ -58,7 +57,7 @@ usage:
   ttt status MESSAGE_ID
   ttt thread MESSAGE_ID [--headers-only]
   ttt whoami
-  ttt migrate [--dry-run] [--all]
+  ttt migrate [--dry-run] [--force] [--cleanup] [--backup]
   ttt daemon start|status|stop|restart           shared SQLite owner lifecycle
   ttt --daemon                                  run the owner in the foreground
   ttt config show|validate                       read-only local configuration diagnostics
@@ -106,6 +105,8 @@ export async function main(argv: string[], binPath: string): Promise<void> {
   }
 
   // Creation and tmux verbs share a composition root: no board or sender, works outside tmux.
+  if (first === "migrate") { await migrate(rest.slice(1)); return }
+
   if (first === "tmux") {
     if (overrides.as !== undefined) throw usageError("--as does not apply to ttt tmux commands")
     await runTmuxVerb(rest.slice(1), overrides.session, binPath)

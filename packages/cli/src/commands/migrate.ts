@@ -7,7 +7,6 @@ import type { CleanupConsent, ImportReport } from "@ttt/migrations"
 
 import { parseCommandArgs } from "../args.ts"
 import { CliError, usageError } from "../cli-error.ts"
-import type { Handler } from "../context.ts"
 import { daemonStatus } from "../daemon/start.ts"
 import { copyLegacySettings, resolveSettings } from "../settings.ts"
 
@@ -19,7 +18,7 @@ const MIGRATE_OPTIONS = {
 } as const
 
 /** `ttt migrate [--dry-run] [--force] [--cleanup] [--backup]`: offline boards import into the application store. */
-export const migrate: Handler = async(argv, _ctx) => {
+export const migrate = async(argv: string[]): Promise<void> => {
   const { values, positionals } = parseCommandArgs(argv, MIGRATE_OPTIONS)
   if (positionals.length > 0) {
     throw usageError("usage: ttt migrate [--dry-run] [--force] [--cleanup] [--backup]")
