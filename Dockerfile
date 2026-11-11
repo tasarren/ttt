@@ -23,7 +23,6 @@ COPY packages/cli/package.json packages/cli/
 COPY packages/migrations/package.json packages/migrations/
 COPY packages/tmux/package.json packages/tmux/
 COPY packages/ui-lib/package.json packages/ui-lib/
-COPY packages/webapp/package.json packages/webapp/
 RUN pnpm install --frozen-lockfile
 
 FROM dependencies AS verify
