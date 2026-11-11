@@ -50,8 +50,8 @@ async function screenOf(socket: string, pane: string): Promise<string> {
 }
 
 /** Fast pacing config plus Alice bound to `pane`; returns a DB handle the caller closes. */
-async function bindAlice(home: string, tmux: Tmux, paneId: string): Promise<DatabaseSync> {
-  await writeFile(join(home, "config.json"), JSON.stringify({ notifySeconds: 1, tmux: { inputSettleMs: 0, postPasteMs: 10, enterPresses: 1, postSendMs: 10 } }))
+async function bindAlice(home: string, tmux: Tmux, paneId: string, pacing = { inputSettleMs: 0, postPasteMs: 10, enterPresses: 1, postSendMs: 10 }): Promise<DatabaseSync> {
+  await writeFile(join(home, "config.json"), JSON.stringify({ notifySeconds: 1, tmux: pacing }))
   const { server, session, pane } = await tmux.identity.evidence(paneId)
   const db = new DatabaseSync(join(home, "ttt.sqlite"))
   db.exec(`insert into runtime_bindings (id,teammate_id,kind,descriptor,active,created_at) values ('${randomUUID()}','${ALICE.teammateId}','tmux',
@@ -260,12 +260,7 @@ test("pacing above the five second floor still completes one paste", async() => 
   const { home, incarnation } = await seededHome()
   const { socket, tmux, a } = await twinServer("pacing")
   try {
-    await writeFile(join(home, "config.json"), JSON.stringify({ notifySeconds: 1,
-      tmux: { inputSettleMs: 100, postPasteMs: 4500, enterPresses: 1, postSendMs: 600 } }))
-    const { server, session, pane } = await tmux.identity.evidence(a)
-    const seat = canonicalJson({ version: 1, kind: "tmux", server, session: { id: session.id, created: session.created }, pane })
-    const db = new DatabaseSync(join(home, "ttt.sqlite"))
-    db.exec(`insert into runtime_bindings (id,teammate_id,kind,descriptor,active,created_at) values ('${randomUUID()}','${ALICE.teammateId}','tmux','${seat}',1,'2026-11-11T00:00:00.000Z')`)
+    const db = await bindAlice(home, tmux, a, { inputSettleMs: 100, postPasteMs: 4500, enterPresses: 1, postSendMs: 600 })
     const store = { incarnation, configRevision: status(await ttt(home, "daemon", "start")).configRevision }
     const peer = connect(home)
     const started = Date.now()
