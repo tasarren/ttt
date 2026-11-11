@@ -1,6 +1,7 @@
 import { OptionScope, UserOption, winnersByName } from "@ttt/tmux"
 
 import type { Context } from "./context.ts"
+import { readDirectory } from "./commands/directory.ts"
 
 /**
  * Copies unread counters into the `@ttt_unread` window option so the status line can
@@ -13,11 +14,16 @@ import type { Context } from "./context.ts"
 export async function syncBadges(ctx: Context): Promise<void> {
   if (!ctx.settings.tmux.badges) return
   try {
-    const [badges, live, counts] = await Promise.all([
+    const [badges, live, directory] = await Promise.all([
       ctx.tmux.inventory.listBadges(ctx.session),
       ctx.tmux.inventory.listAllPanes(),
-      ctx.board.unreadCounts(),
+      readDirectory(ctx.binPath, ctx.session),
     ])
+    const counts = new Map<string, number>()
+    for (const item of directory.unread) {
+      const name = directory.teammates.find((teammate) => teammate.id === item.teammateId)?.name
+      if (name !== undefined) counts.set(name, item.count)
+    }
     const writes: Promise<void>[] = []
     for (const [name, window] of winnersByName(badges)) {
       let wanted = counts.get(name) ?? 0

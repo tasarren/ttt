@@ -13,6 +13,6 @@ export const whoami: Handler = async(argv, ctx) => {
   if (ctx.senderId) lines.push(`id: ${ctx.senderId}`)
   lines.push(`via: ${ctx.via}`)
   if (ctx.senderPane) lines.push(`pane: ${ctx.senderPane}${ctx.claimed ? ` (registered now as ${ctx.senderName}: messages to that name land here)` : ""}`)
-  lines.push(`board: ${join(ctx.settings.boardRoot, ctx.session)}`)
+  lines.push(`board: ${join(ctx.settings.home, "ttt.sqlite")}`)
   process.stdout.write(`${lines.join("\n")}\n`)
 }
