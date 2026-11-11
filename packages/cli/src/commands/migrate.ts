@@ -40,7 +40,7 @@ export const migrate: Handler = async(argv, _ctx) => {
   }
 
   const status = await daemonStatus(home)
-  if ("state" in status && status.state === "ready") throw new CliError("stop the daemon before migrating: ttt daemon stop", 4)
+  if ("state" in status && status.state === "ready") throw new CliError("stop the daemon before migrating: ttt daemon stop", 1)
 
   let report: ImportReport
   try {

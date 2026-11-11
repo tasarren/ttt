@@ -45,7 +45,6 @@
     "jsonc-parser": "catalog:runtime",
     "hono": "catalog:web",
     "@hono/node-server": "catalog:web",
-    "@ttt/webapp": "workspace:*",
     "@ttt/ui": "workspace:*",
     "vite": "catalog:web",
     "ajv": "catalog:ui"
