@@ -517,6 +517,9 @@ export function replaceIncarnation(path: string, incarnation: string): void {
   if (!files.main || files.sidecars) throw new StoreError(StoreErrorCode.Unknown, "store copy is missing or has journal sidecars")
   const { client, orm } = connect(path, false)
   try {
+    // `VACUUM INTO` copies are delete-journal; every installed store is WAL so readers may open it first.
+    const mode = orm.get<{ journal_mode: string }>(sql`pragma journal_mode = WAL`)
+    if (mode?.journal_mode !== "wal") throw new Error(`journal_mode stayed ${String(mode?.journal_mode)}`)
     orm.run(sql`pragma synchronous = FULL`)
     orm.transaction((tx) => {
       inspection(tx)

@@ -31,7 +31,7 @@ test("restore publishes a new incarnation; an interrupted restore keeps starters
     const restored = await ttt(home, "db", "restore", snap)
     assert.equal(restored.code, 0, restored.stderr)
     const first = JSON.parse(restored.stdout) as { outcome: string; incarnation: string; original: string }
-    assert.equal(first.outcome, "restored")
+    assert.deepEqual([first.outcome, (await readFile(join(home, "ttt.sqlite")))[18]], ["restored", 2], "installed store is WAL")
     assert.notEqual(first.incarnation, before)
     assert.equal(inspectStore(first.original).incarnation, before)
     // ACC-31: an envelope saved before the backup never executes against restored history.
