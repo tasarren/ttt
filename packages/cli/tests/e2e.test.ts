@@ -1,7 +1,7 @@
 // Real CLI from source against a private tmux server (`-L ttt-e2e-<pid>`), never the developer's session.
 import assert from "node:assert/strict"
-import { execFile } from "node:child_process"
-import { existsSync } from "node:fs"
+import { execFile, spawn } from "node:child_process"
+import { once } from "node:events"
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -53,18 +53,18 @@ afterAll(async() => {
 
 test("mail flow: batched notice, badge, read, ack, reply, urgent, cancel and refusals", async() => {
   const id = sent(await ttt("A", "send", "B", "--", "hello from A"))
-  assert.match(await ttt("A", "B", "--", "second, via shorthand"), /joins pending batch/)
+  assert.match(await ttt("A", "B", "--", "second, via shorthand"), /^queued ttt-/)
   await shows(panes["B"]!, "ttt: 2 new from A(2); 2 unread. Run: ttt read")
   assert.equal(await option("work:B", "@ttt_unread"), "2")
   assert.match(await ttt("B", "read"), /^ttt: 2 messages[^]*hello from A[^]*second, via shorthand[^]*0 unread messages remain\.$/)
   assert.equal(await option("work:B", "@ttt_unread"), "")
   assert.equal(await ttt("B", "ack", id, "--", "handled"), `acked ${id}`)
   assert.match(await ttt("A", "status", id), /^B: acked .*note "handled"/m)
-  assert.match(await ttt("B", "reply", id, "--", "on it"), new RegExp(`-> A \\(notify in ~1s\\) \\(thread ${id}\\)$`))
+  assert.match(await ttt("B", "reply", id, "--", "on it"), new RegExp(`-> A \\(thread ${id}\\)$`))
   assert.match(await ttt("A", "thread", id), /\(2 messages\)[^]*on it/)
   const body = "urgent-body: keep \"quotes\", $(cmd) and `ticks`\n\nline two"
   const urgent = sent(await ttt("A", "send", "B", "--urgent", "--no-reply", "--", body))
-  assert.doesNotMatch(await shows(panes["B"]!, `ttt: URGENT from A [${urgent}]. Run: ttt read`), /urgent-body/)
+  assert.doesNotMatch(await shows(panes["B"]!, `ttt: URGENT from A(1) [${urgent}]. Run: ttt read`), /urgent-body/)
   assert.match(await ttt("A", "status", urgent), /^B: unread .* n /m)
   assert.ok((await ttt("B", "read", "--peek")).includes(body))
   assert.match(await ttt("B", "read", "--headers-only"), /\(headers; still unread\)[^]*\(no-reply\)/)
@@ -76,8 +76,8 @@ test("mail flow: batched notice, badge, read, ack, reply, urgent, cancel and ref
   assert.equal(await ttt("B", "read"), "ttt: no unread messages (1 cancelled).")
   assert.match(await ttt("A", "status", retract), /^B: cancelled\b[^]*\bby A\b/m)
   await assert.rejects(ttt("A", "send", "A", "--", "me"), /refusing to send a message to yourself/)
-  await assert.rejects(ttt("A", "send", "ZZZ", "--", "x"), /tmux window does not exist: work:ZZZ/)
-  assert.match(await ttt("A", "capture", "B", "--lines", "40", "--grep", "URGENT from A"), /URGENT from A/)
+  await assert.rejects(ttt("A", "send", "ZZZ", "--", "x"), /unknown target: ZZZ/)
+  assert.match(await ttt("A", "tmux", "capture", "B", "--lines", "40", "--grep", "URGENT from A"), /URGENT from A/)
 })
 
 test("identity follows PID ancestry; a second pane is its own seat; a gui seat gets no paste", async() => {
@@ -85,16 +85,16 @@ test("identity follows PID ancestry; a second pane is its own seat; a gui seat g
   assert.match(await shows(panes["B"]!, "via: pid-walk"), /^name: B *$/m)
   const second = await tmux("split-window", "-t", "work:A", "-P", "-F", "#{pane_id}", "sh")
   await tmux("send-keys", "-t", second, `TTT_HOME=${home} "${process.execPath}" "${BIN}" send B --no-reply -- pane probe`, "Enter")
-  await until(async() => option(second, "@ttt_agent"), (name) => name === "A-2")
+  await until(async() => option(second, "@ttt_agent"), (name) => name === "A-1")
   assert.equal(await option(panes["A"]!, "@ttt_agent"), "A")
-  assert.match(await ttt("B", "read"), /\[1\/1\] A-2 ttt-[^]*pane probe/)
-  panes["A-2"] = second
-  await ttt("B", "send", "A-2", "--no-reply", "--", "second seat probe")
+  assert.match(await ttt("B", "read"), /\[1\/1\] A-1 ttt-[^]*pane probe/)
+  panes["A-1"] = second
+  await ttt("B", "send", "A-1", "--no-reply", "--", "second seat probe")
   await shows(second, "ttt: 1 new from B(1);")
-  assert.match(await ttt("A-2", "whoami"), /^window: A \(its main agent is A; you are a second agent there\)$/m)
+  assert.match(await ttt("A-1", "whoami"), /^window: A \(its main agent is A; you are a second agent there\)$/m)
   const wide = await ttt("B", "broadcast", "--all", "--no-reply", "--", "all hands")
-  assert.match(wide, /-> A \(/)
-  assert.doesNotMatch(wide, /A-2/)
+  assert.match(wide, /-> A$/)
+  assert.doesNotMatch(wide, /A-1/)
   await ttt("B", "read", "--gui")
   const gui = sent(await ttt("A", "send", "B", "--urgent", "--no-reply", "--", "gui now"))
   assert.match(await ttt("A", "status", gui), /^B: unread {2}q /m)
@@ -102,15 +102,34 @@ test("identity follows PID ancestry; a second pane is its own seat; a gui seat g
   await ttt("B", "read")
 })
 
+test("migrate --dry-run reports without writing", async() => {
+  const empty = await mkdtemp(join(tmpdir(), "ttt-migrate-"))
+  try {
+    await mkdir(join(empty, "boards"))
+    const env: NodeJS.ProcessEnv = { ...process.env, TTT_HOME: empty }
+    delete env["TMUX"]
+    delete env["TMUX_PANE"]
+    const out = await exec(process.execPath, [BIN, "migrate", "--dry-run"], { env })
+    assert.match(out.stdout, /^ttt: dry-run: 0 session\(s\), 0 teammate\(s\) would import; no changes\.$/m)
+    assert.deepEqual(await readdir(empty), ["boards"])
+  } finally { await rm(empty, { recursive: true, force: true }) }
+})
+
+test("retired root aliases and commands exit 2 with their replacement", async() => {
+  for (const [name, replacement] of [["create", /ttt tmux create/], ["capture", /ttt tmux capture/], ["windows", /ttt tmux windows/],
+    ["panes", /ttt tmux panes/], ["prune", /history is retained/], ["web", /ttt web was removed/], ["_notify", /daemon delivers notices/]] as const) {
+    await assert.rejects(call("A", [name]), (error: { code?: number; stderr?: string }) =>
+      error.code === 2 && replacement.test(error.stderr ?? ""))
+  }
+})
+
 test("a waiter gets its reply directly, never pasted; empty waits time out honestly", async() => {
   await ttt("A", "ack", "--all")
-  const presence = join(home, "boards", "work", "state", "A.waiting.json")
   const asking = ttt("A", "send", "B", "--wait", "--timeout", "20", "--", "what is the answer?")
-  await until(async() => existsSync(presence), Boolean)
+  await sleep(1_000)
   const question = sent(await ttt("B", "read"))
-  assert.match(await ttt("B", "reply", question, "--", "forty-two"), /\(A waiting: delivered directly\)$/)
+  assert.match(await ttt("B", "reply", question, "--", "forty-two"), /-> A \(thread ttt-/)
   assert.match(await asking, /forty-two/)
-  assert.equal(existsSync(presence), false)
   assert.equal(await ttt("A", "read", "--wait", "--timeout", "1"), "ttt: nothing arrived within 1s; 0 unread.")
   await assert.rejects(ttt("A", "read", "--timeout", "5"), /--timeout needs --wait/)
 })
@@ -119,7 +138,7 @@ test("tmux.enabled false refuses tmux work before any effect", async() => {
   const off = await mkdtemp(join(tmpdir(), "ttt-off-"))
   try {
     await writeFile(join(off, "config.jsonc"), "{\"tmux\": {\"enabled\": false}}")
-    for (const args of [["send", "B", "--", "hello"], ["windows"]]) {
+    for (const args of [["send", "B", "--", "hello"], ["tmux", "windows"]]) {
       await assert.rejects(call("A", args, { TTT_HOME: off }), (error: { code?: number; stderr?: string }) =>
         error.code === 2 && /tmux is disabled by tmux\.enabled: false/.test(error.stderr ?? ""))
     }
@@ -151,7 +170,7 @@ test("setup from a hostile install path normalizes session and hook windows; cre
     assert.equal(await server("show-options", "-wA", "-v", "-t", scratch, "remain-on-exit"), "on")
     assert.equal((await readdir(root)).some((name) => /^(INJECTED|TICK)$/.test(name)), false, "path text never ran as shell")
     assert.match(await outside("--session", "team", "tmux", "doctor"), /^ok {3}setup: profile agents/m)
-    assert.match(await outside("--session", "team", "create", "--window", "CODER", "--harness", "shell"), /^created CODER @\d+ pane %\d+ \(shell, ready after/)
+    assert.match(await outside("--session", "team", "tmux", "create", "--window", "CODER", "--harness", "shell"), /^created CODER @\d+ pane %\d+ \(shell, ready after/)
     await outside("--session", "team", "tmux", "type", "CODER", "--", "echo typed-ok")
     await outside("--session", "team", "tmux", "press", "CODER", "Enter")
     assert.equal(await outside("--session", "team", "tmux", "wait", "CODER", "--for", "^typed-ok[ \\t]*$", "--timeout", "5"), "typed-ok")
@@ -164,4 +183,44 @@ test("setup from a hostile install path normalizes session and hook windows; cre
     await rm(root, { recursive: true, force: true })
     await rm(isolated, { recursive: true, force: true })
   }
+})
+
+const childEnv = (): NodeJS.ProcessEnv => ({ ...process.env, TTT_HOME: home, TMUX: `${socketPath},0,0`, TMUX_PANE: panes["A"]! })
+
+async function pendingEnvelope(op: string, linked: boolean | null = null): Promise<string | null> {
+  try {
+    const entries = await readdir(join(home, "recovery"), { recursive: true })
+    for (const entry of entries) {
+      if (typeof entry !== "string" || !entry.endsWith(".json")) continue
+      const parsed = JSON.parse(await readFile(join(home, "recovery", entry), "utf8")) as { requestId?: string; op?: string; input?: { waitId?: string } }
+      if (parsed.op !== op || parsed.requestId === undefined) continue
+      if (linked !== null && Object.hasOwn(parsed.input ?? {}, "waitId") !== linked) continue
+      return parsed.requestId
+    }
+    return null
+  } catch { return null }
+}
+
+test("a killed waiter leaves a recoverable envelope; show reads the retained result and retry does not resend", async() => {
+  const child = spawn(process.execPath, [BIN, "send", "B", "--wait", "--timeout", "20", "--", "killed wait"], { env: childEnv() })
+  const id = await until(async() => pendingEnvelope("send"), Boolean)
+  child.kill("SIGKILL")
+  await once(child, "exit")
+  const shown = await ttt("A", "recover", "show", id!)
+  assert.match(shown, /"kind":"retained"|"outcome":"observed"/)
+  await ttt("A", "recover", "retry", id!)
+  const batch = await ttt("B", "read")
+  assert.equal((batch.match(/killed wait/g) ?? []).length, 1)
+})
+
+test("losing the daemon mid-wait exits 3 with the saved request id", async() => {
+  const child = spawn(process.execPath, [BIN, "read", "--wait", "--timeout", "20"], { env: childEnv(), stdio: ["ignore", "ignore", "pipe"] })
+  const stderr: Buffer[] = []
+  child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk))
+  await until(async() => pendingEnvelope("wait"), Boolean)
+  const pids = (await exec("pgrep", ["-f", home])).stdout.trim().split("\n").filter((pid) => pid !== "")
+  for (const pid of pids) process.kill(Number(pid), "SIGKILL")
+  const [code] = await once(child, "exit")
+  assert.equal(code, 3)
+  assert.match(Buffer.concat(stderr).toString(), /outcome unknown.*ttt recover show/)
 })

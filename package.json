@@ -5,8 +5,8 @@
   "type": "module",
   "scripts": {
     "ttt": "node packages/cli/src/ttt.ts",
-    "build": "pnpm --filter @ttt/tmux build && pnpm --filter @tasarren/ttt build && pnpm --filter @ttt/ui build && pnpm --filter @ttt/webapp build",
-    "typecheck": "pnpm --filter @ttt/ui build && tsc -p tsconfig.json && pnpm --filter @ttt/ui typecheck && pnpm --filter @ttt/webapp typecheck",
+    "build": "pnpm --filter @ttt/tmux build && pnpm --filter @tasarren/ttt build && pnpm --filter @ttt/ui build",
+    "typecheck": "pnpm --filter @ttt/ui build && tsc -p tsconfig.json && pnpm --filter @ttt/ui typecheck",
     "lint": "eslint .",
     "test": "pnpm --filter @ttt/ui build && vitest run",
     "check": "pnpm run version:check && pnpm run typecheck && pnpm run lint && pnpm run check:code && pnpm run test && pnpm run build && pnpm --filter @ttt/ui build:stories",
@@ -14,9 +14,7 @@
     "check:code:duplicity": "jscpd ./packages",
     "check:code": "pnpm run check:code:density && pnpm run check:code:duplicity",
     "version:check": "node .orchestrator/scripts/sync-version.mjs",
-    "version:sync": "node .orchestrator/scripts/sync-version.mjs --write",
-    "web": "pnpm --filter @ttt/webapp dev",
-    "web:start": "pnpm --filter @ttt/webapp start"
+    "version:sync": "node .orchestrator/scripts/sync-version.mjs --write"
   },
   "devDependencies": {
     "@eslint/js": "catalog:devTools",

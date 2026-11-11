@@ -1,10 +1,12 @@
-import type { CancelResult } from "@ttt/board"
-
 import { parseCommandArgs } from "../args.ts"
 import { CliError, usageError } from "../cli-error.ts"
-import type { Handler } from "../context.ts"
+import { directory, type Handler } from "../context.ts"
+import { actorInput, auditOf, dispatch } from "./messages.ts"
+import { registrationOf } from "../context.ts"
 
 const CANCEL_OPTIONS = { replace: { type: "string" } } as const
+
+interface CancelItem { messageId: string; recipientId: string; state: string; changed: boolean }
 
 /** `ttt cancel MESSAGE_ID...` or `ttt cancel --replace KEY`: retract unread messages you sent. */
 export const cancel: Handler = async(argv, ctx) => {
@@ -12,43 +14,37 @@ export const cancel: Handler = async(argv, ctx) => {
   const key = values.replace
   if (key !== undefined && key.trim() === "") throw usageError("--replace key cannot be empty")
   if (key !== undefined && positionals.length > 0) throw usageError("--replace cannot be combined with message ids")
+  if (key === undefined && positionals.length === 0) throw usageError("usage: ttt cancel MESSAGE_ID... | ttt cancel --replace KEY")
 
-  let ids = positionals
-  if (key !== undefined) {
-    ids = (await ctx.board.messagesByReplaceKey(ctx.senderName, key)).map((message) => message.messageId)
-    if (ids.length === 0) throw new CliError(`no messages with replace key ${key}`)
+  const selection = key === undefined ? { kind: "ids" as const, messageIds: positionals } : { kind: "replace" as const, replaceKey: key }
+  const items: CancelItem[] = []
+  const executed: Awaited<ReturnType<typeof dispatch>>[] = []
+  let previousRequestId: string | null = null
+  for (;;) {
+    const input = { actor: await actorInput(ctx), selection, audit: auditOf(ctx), previousRequestId }
+    const call = await dispatch(ctx, "cancel", input, registrationOf(ctx))
+    executed.push(call)
+    const data = (call.outcome.result as { data: { items: CancelItem[]; cursor: unknown } }).data
+    items.push(...data.items)
+    if (data.cursor === null) break
+    previousRequestId = call.request.requestId
   }
-  if (ids.length === 0) throw usageError("usage: ttt cancel MESSAGE_ID... | ttt cancel --replace KEY")
 
-  const failures: string[] = []
-  let cancelledTotal = 0
-  for (const id of ids) {
-    try {
-      const result = await ctx.board.cancel(id, ctx.senderName, ctx.actor)
-      if (result.cancelled.length === 0) {
-        // The key form retracts what is pending; already-handled messages are not an error.
-        if (key === undefined) failures.push(`${id}: nothing to cancel (${describeSkipped(result)})`)
-        continue
-      }
-      cancelledTotal += result.cancelled.length
-      process.stdout.write(`${formatCancelled(result)}\n`)
-    } catch(error) {
-      failures.push(`${id}: ${error instanceof Error ? error.message : String(error)}`)
-    }
+  const changed = items.filter((item) => item.changed)
+  const found = await directory(ctx).catch(() => ctx.directory)
+  const names = new Map((found?.teammates ?? []).map((teammate) => [teammate.id, teammate.name]))
+  for (const messageId of [...new Set(changed.map((item) => item.messageId))]) {
+    const recipients = changed.filter((item) => item.messageId === messageId).map((item) => names.get(item.recipientId) ?? item.recipientId)
+    const skipped = items.filter((item) => item.messageId === messageId && !item.changed)
+    const still = skipped.length > 0 ? ` (still: ${skipped.map((item) => `${names.get(item.recipientId) ?? item.recipientId} ${item.state}`).join(", ")})` : ""
+    process.stdout.write(`cancelled ${messageId} -> ${recipients.join(", ")}${still}\n`)
   }
-  if (key !== undefined && cancelledTotal === 0 && failures.length === 0) {
-    throw new CliError(`nothing pending for replace key ${key} (already read or acked)`)
-  }
-  if (failures.length > 0) throw new CliError(failures.join("; "))
+  await Promise.all(executed.map((item) => item.complete()))
+  if (changed.length > 0) return
+  if (key !== undefined) throw new CliError(`nothing pending for replace key ${key} (already read or acked)`)
+  throw new CliError(positionals.map((id) => `${id}: nothing to cancel (${describe(items.filter((item) => item.messageId === id))})`).join("; "))
 }
 
-function describeSkipped(result: CancelResult): string {
-  return result.skipped.map(({ recipient, state }) => `${recipient} is ${state}`).join(", ")
-}
-
-function formatCancelled(result: CancelResult): string {
-  const still = result.skipped.length > 0
-    ? ` (still: ${result.skipped.map(({ recipient, state }) => `${recipient} ${state}`).join(", ")})`
-    : ""
-  return `cancelled ${result.message.messageId} -> ${result.cancelled.join(", ")}${still}`
+function describe(items: CancelItem[]): string {
+  return items.map((item) => `${item.recipientId} is ${item.state}`).join(", ")
 }

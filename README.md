@@ -13,9 +13,9 @@
 Talk To Teammate (`ttt`) is messaging for the agents sharing one tmux session. You are a window,
 your teammates are the other agents, and `ttt` is how you reach them without talking over each other.
 
-Sending a message drops it on a shared board on disk. The recipient is not interrupted for every
-message: normal messages collect for about twenty seconds then arrive as a single summary line, one per
-burst. When something cannot wait, `--urgent` delivers it right now.
+Sending a message commits it through the shared daemon into the SQLite store. The recipient is not
+interrupted for every message: normal messages collect for about twenty seconds then arrive as a single
+summary line, one per burst. When something cannot wait, `--urgent` delivers it right now.
 
 ```sh
 ttt send CODER -- Review task AE2-001 and reply when done.
@@ -64,8 +64,8 @@ node packages/cli/dist/ttt.mjs --help
 `dist/database.mjs` module, the daemon worker `dist/daemon-worker.mjs`, shared `dist/boundary.mjs` code and
 generated SQL/snapshot files under `migrations/`. Keep the complete package
 directory together; copying only `ttt.mjs` does not include the store resources. The internal module is
-not a second command. This development checkpoint still uses the existing JSON message commands; the
-daemon/SQLite command cutover is not complete.
+not a second command. Message commands now run through the daemon and SQLite store; the JSON board
+remains only as offline migration input.
 
 ### Daemon lifecycle
 
@@ -99,8 +99,8 @@ ttt recover retry REQUEST_ID --incarnation INCARNATION_ID
 List reads local files only. Show inspects an already reachable daemon without starting one or changing
 receipts. Missing server results do not prove an earlier request was never committed. Retry requires the
 original validated local envelope, keeps its exact input and key, and may start the daemon. It accepts no
-replacement body, target or acting identity. These commands do not recover the still-active JSON message
-commands; their durable-envelope cutover remains separate.
+replacement body, target or acting identity. Ordinary message commands keep their own local evidence
+until their envelope publishing is wired; `recover` covers envelopes that exist.
 
 Output uses JSON records, with optional body-chunk records before the final validated result. Chunks alone
 do not establish complete output. Failed output keeps recovery evidence. Exit 3 reports unresolved outcome,
@@ -158,47 +158,6 @@ pnpm run check
 
 See [UI library usage](packages/ui-lib/README.md) and [component API](packages/ui-lib/docs/COMPONENT_API.md).
 
-## Local Webapp (experimental)
-
-Checkout-only preview; not included in the published `@tasarren/ttt` CLI package.
-Desktop Webapp uses Hono SSR, Vue, Pinia, Vue Router, and the `@ttt/ui` library.
-Run from this checkout:
-
-```sh
-pnpm web                  # development, http://127.0.0.1:3000
-pnpm build
-pnpm web:start            # built client and SSR renderer, same address
-```
-
-Boards, threads, receipts, waiting agents, sessions, layouts, activity, projects, diagnostics,
-and settings use real local data. History loads in pages of 50. Viewing mail never marks it read,
-settles expiry, or changes board files. Files remain in their existing locations; SQLite is deferred.
-Boards have All, Threads (multiple messages), Standalone, and Acknowledgements tabs, plus search,
-priority, and receipt-state filters. Acknowledgements are receipt records with recipient, time, and
-note; they are not guessed from message text. Activity is scoped to a session, defaults to the first
-live session, and pages 50 recorded events from newest to oldest.
-
-SSE refreshes state after changes. Sessions lists every window and pane; hide/show windows independently,
-or open one window for focused interaction. xterm.js streams every pane in each expanded window currently
-on screen through tmux control mode. Collapsed, offscreen, and hidden browser windows stop streaming.
-Click a pane to type into it. Input refuses dead panes and synchronized windows. Terminal dimensions
-follow tmux; browser size changes scale the view without resizing another tmux client's panes.
-Metadata refreshes and geometry changes preserve terminal instances and the connected output stream.
-Each pane uses xterm's own scrollback scrollbar and has header controls for Details and Close pane.
-Auto fits the existing tmux columns to pane width; A−/A+ adjust each pane manually. Tall
-output scrolls inside xterm, keeping the pane wrapper fixed and preserving tmux's grid.
-Closing the last pane also closes its window; the Webapp asks before closing. Session, window, and pane
-badges show recorded unread mailbox counts; IDs appear as small labels beside names.
-
-Sessions supports opening panes/windows, closing and renaming windows, interrupting/respawning
-agents, and saving/restoring layouts. Details opens a right sidebar for pane metadata and source.
-Settings/layout edits preserve JSONC comments and reject a save if the file changed since loading.
-Changes run through the existing CLI validation and tmux controls. The server binds localhost only;
-writes require the same origin and a per-process request token.
-
-See [Webapp API spec](packages/webapp/openapi.json), [domain JSON Schema](docs/ttt-system.schema.json),
-and [Webapp development](packages/webapp/README.md).
-
 ## Quick start
 
 Two windows, `A` and `B`, in one tmux session. `A` has something to say, `B` reads it, acks it, and
@@ -249,22 +208,24 @@ skips.
 
 ## Identity
 
-Identity is automatic inside tmux: omit global `--session` and `--from` for normal commands.
+Identity is automatic inside tmux: omit `--as` for normal commands.
 `ttt create` registers every new shell, harness, or command pane immediately; no `whoami`
 setup step is needed. Use `ttt whoami` only to inspect identity or diagnose a broken runner.
-`ttt inbox --from NAME` is a sender filter, separate from the global identity override.
+Outside tmux, or to act as a known teammate deliberately, pass `--as SESSION:TEAMMATE`; it
+selects an existing teammate and never registers one. The old global `--session`/`--from` actor
+overrides are removed. `ttt inbox --from NAME` remains a sender filter.
 
 ttt has no accounts. Your name is what `ttt whoami` prints as `name:` — your window's name unless
 you registered as a second agent (`WINDOW-N`) in someone's window — and `ttt whoami` prints the
-session, name, window, id, and board path so agents never need raw tmux to learn them. Find agents
-with `ttt windows`, panes with `ttt panes`.
+session, name, window, claim source, pane, and SQLite store path so agents never need raw tmux to
+learn them. Find agents with `ttt windows`, panes with `ttt panes`.
 
 Window names are expected to be unique. When two windows share a name, the lowest window id (`@1` beats
 `@2`) receives the paste. `ttt windows` flags the loser as `(dup of @N)`. Duplicates share one mailbox,
 so either twin can `ttt read` the same messages.
 
 A window named like a command (`send`, `read`, `inbox`, `status`, `thread`, `capture`, `broadcast`,
-`reply`, `windows`, `whoami`, `prune`, `migrate`, `create`, `tmux`) needs the explicit `ttt send` form. The
+`reply`, `whoami`, `migrate`, `tmux`) needs the explicit `ttt send` form. The
 shorthand `ttt NAME -- MESSAGE` resolves the command first.
 
 Acking without a prior `ttt read` warns on stderr. The receipt is still marked acked. An ACK note is
@@ -318,14 +279,13 @@ Ways to check what happened to something you sent, or to look at another agent's
 | `ttt capture TARGET [--lines N] [--raw] [--grep PATTERN] [--around PATTERN] [--context N]` | Last N lines of the agent's seat (the pane their name resolves to, never the focused one). TUI chrome (borders, spinners, padding) is cleaned; `--raw` skips the cleanup and keeps tmux line wrapping. `--grep` keeps matching lines. `--around` keeps matches plus N context lines each side (default 3). |
 | `ttt windows` | List windows in this session with ids; each window is its main agent. `(you)` marks the caller, `(unregistered)` that nothing there has run ttt yet. |
 | `ttt panes [--window NAME] [--json]` | One line per pane of one window (default: the caller's): index, pane id, the agent seated there or `-`, and what runs (harness, else helper title, else the foreground command), with `(seat)` on the pane a message to the window lands in, `(unregistered)` when that seat is only the first pane standing in, `(dead)`. `--json` prints `{ window, id, panes: [{ index, pane, agent, seat, registered, runs, dead }] }`. |
-| `ttt whoami` | Print your session, name, window, id, link (`via:`), pane, and board path. A second agent also gets `window: W (its main agent is W; you are a second agent there)`; on the run that registered a new pane the pane line reads `pane: %id (registered now as NAME: messages to that name land here)`. |
+| `ttt whoami` | Print your session, name, window, link (`via:`), pane, and SQLite store path. A second agent also gets `window: W (its main agent is W; you are a second agent there)`; on the run that registered a new pane the pane line reads `pane: %id (registered now as NAME: messages to that name land here)`. |
 
 Ways to clean up and to move the board forward across versions:
 
 | Command | What it does |
 |---|---|
-| `ttt prune --days N [--dry-run]` | Delete acked/superseded/cancelled messages and receipts older than N days. Unread/read history is never touched. |
-| `ttt migrate [--dry-run] [--all]` | Run pending schema migrations for this session (or every session). Newer-than-code boards are refused. |
+| `ttt migrate [--dry-run] [--force] [--cleanup] [--backup]` | Offline import of `~/.ttt/boards` into the SQLite store. `--dry-run` writes nothing; `--force` rebuilds a guarded destination; `--backup` writes a verified archive; `--cleanup` removes old sources after a verified import (a TTY is asked once without it). Stop the daemon first. |
 
 Message options (for `send`, `reply`, `broadcast`):
 
@@ -346,28 +306,25 @@ errors.
 
 ## How it works
 
-- **Board.** Every message is a JSON file under `~/.ttt/boards/<session>/messages/<day>/`. Each recipient
-  gets a receipt under `mailboxes/<window>/` that moves through `unread -> read -> acked`, or `superseded`
-  (replaced or expired) or `cancelled` (retracted by the sender before you read it).
-  Writes are atomic and mailboxes are locked per window, so concurrent senders are safe. A busy mailbox
-  reports `mailbox NAME is busy; retry shortly`. Per-mailbox unread counters and per-thread indexes live
-  under `state/` and `threads/`, so counts and thread views skip tree walks. `state/schema.json` records
-  applied migrations. Run `ttt migrate` after upgrading.
-- **Batching.** A normal send does not interrupt anyone. It schedules one detached notifier for the
-  recipient if none is pending. After
-  the window it pastes a single summary line (`ttt: 3 new from A(2), B(1); 3 unread. Run: ttt read`)
-  and marks those receipts notified. Further sends during the window join the same batch (the send receipt
-  says `joins pending batch`). The waiting notifier refreshes its marker, so a stale marker always means a
-  dead notifier. A failed paste re-arms a live notifier instead of stranding the burst.
+- **Store.** The single owner process keeps messages, ordered audiences, receipts, retained results,
+  identities and layouts in `<TTT_HOME>/ttt.sqlite` (WAL, full synchronous, foreign keys). No client
+  opens that database directly; every command sends a bounded request to the daemon socket. Receipts
+  move through `unread -> read -> acked`, or `superseded` (replaced or expired) or `cancelled`
+  (retracted by the sender before you read it). Every mutation commits its domain effects and exact
+  retained result in one transaction, and retrying the same request ID returns that result instead of
+  repeating the effect. `ttt migrate` imports a v0.2.0 `boards/` tree offline.
+- **Batching.** A normal send does not interrupt anyone. The daemon schedules one notification for the
+  recipient; after the window it pastes a single summary line
+  (`ttt: 3 new from A(2), B(1); 3 unread. Run: ttt read`) and records the notified time. Further sends
+  during the window join the same batch. A failed paste leaves the mail queued and retries without
+  consuming it.
   The paste lands in the recipient's seat -- the pane their name resolves to (a stamp anywhere in
-  the session, else the window's first pane) -- never the active pane,
-  which is whoever touched it last. Before clearing the input line the paste waits for 2 s of
-  screen quiet (a human typing or the agent streaming both defer it, silently, up to 15 s).
-  This wait holds no mailbox lock: reads, acknowledgements, and new sends can proceed. The notifier
-  rechecks its token, unread mail, and waiting receiver under the lock before pasting --
-  no keystrokes are captured, only screen equality.
+  the session, else the window's first pane) -- never the active pane, which is whoever touched it last.
+  Before clearing the input line the paste waits for 2 s of screen quiet (a human typing or the agent
+  streaming both defer it, silently, up to 15 s). A recipient already waiting or reading receives the
+  mail directly instead of a paste. No keystrokes are captured, only screen equality.
 - **Urgent.** `--urgent` immediately pastes one line: `ttt: URGENT from NAME [MESSAGE_ID]. Run: ttt read`.
-  The body and reply instructions stay on the board until `ttt read`; message text is never pasted into
+  The body and reply instructions stay stored until `ttt read`; message text is never pasted into
   the prompt. Notifications use bracketed paste when the receiving application supports it. If the paste
   fails, the message falls back to a batched notification, so nothing is lost. Pasting clears the target
   input line (`C-u`) before pasting, so it can clobber in-progress typing. Urgent broadcasts paste
@@ -385,13 +342,13 @@ errors.
   to `superseded` after the deadline instead. `ttt cancel` retracts a message you sent from recipients
   who had not read it: their receipt becomes `cancelled` and the message never appears in `ttt read`
   (an empty read says `(N cancelled)`), though it stays in `ttt thread`. All three keep history and
-  count as terminal for `prune`.
+  count as terminal for delivery scheduling.
 - **Badges.** After every command that changes receipts (send, reply, broadcast, read, ack, and the
   detached notifier), ttt mirrors each agent's unread counter into the `@ttt_unread` window option;
   a window's badge `[N]` sums the unread of every agent seated in it (lowest window id wins on
   duplicate names; a count of zero unsets the option).
   Attached clients' status bars redraw immediately. Read-only commands (inbox, status, thread,
-  capture, windows, whoami, prune, migrate) leave badges alone. The mirror is best-effort: a failure
+  capture, tmux, whoami, migrate) leave badges alone. The mirror is best-effort: a failure
   prints one line (`ttt: badge sync skipped: ...`) and the command still succeeds, and a stale badge
   self-heals on anyone's next command. The default status line starts rendering the badge with
   `ttt tmux setup`; until then, `tmux display -p -t <window> '#{@ttt_unread}'` shows the value.
@@ -560,9 +517,10 @@ opened later are normalized by the hook.
 
 ## Layouts
 
-A layout is a hand-editable JSONC file at `~/.ttt/layouts/<name>.jsonc` describing the windows and
-panes of a session. Comments and trailing commas are allowed; unknown keys are rejected; every
-error names the file and the path, exit 2.
+A layout is stored as a named record in the application store, remembering the exact JSONC text it was
+imported or saved from. Comments and trailing commas are allowed; unknown keys are rejected; every
+error names the file and the path, exit 2. `ttt tmux layout import/export` transfers a JSONC file
+explicitly; runtime never reads old layout files.
 
 ```jsonc
 {
@@ -619,8 +577,8 @@ error names the file and the path, exit 2.
   a title. Windows
   already present by name are skipped, never duplicated, so reruns are idempotent. A failed build
   kills the session.
-- Restoring under the same session name reconnects to the same board (boards are keyed by session
-  name), so unread messages survive; `restore NAME --as OTHER` starts with a fresh board. A missing
+- Restoring under the same session name reconnects to the same durable session identity, so unread
+  messages survive; `restore NAME --as OTHER` starts with a fresh mailbox. A missing
   layout exits 2 with `no layout named X (run: ttt tmux layouts)`.
 - `ttt tmux save` captures each window's name, geometry (only for
   multi-pane windows), and panes in index order with cwd, command, the helper-pane title
@@ -640,10 +598,10 @@ and hand-editable jsonc.
 
 ## Tmux commands
 
-`create`, `capture`, `windows`, `panes`, and `whoami` are top-level commands. Other tmux
-operations live behind `ttt tmux`. `ttt create --help` and `ttt tmux --help` work without
-settings or a tmux session. Outside tmux, select the session with `--session S` before
-`create` or `tmux`; these commands never touch the message board.
+`ttt tmux create`, `ttt tmux capture`, `ttt tmux windows`, `ttt tmux panes` and top-level `whoami`
+are the tmux-facing commands. Every other tmux operation lives behind `ttt tmux`.
+`ttt tmux create --help` and `ttt tmux --help` work without settings or a tmux session. Outside tmux,
+select the session with `--session S` before `tmux`; these commands never touch mailboxes.
 
 An agent's seat is where its messages land: the pane stamped `@ttt_agent=NAME` anywhere in the
 session, else — for the window named NAME — its first pane (lowest index). So every window is
@@ -675,7 +633,7 @@ printing `ttt: skipping W-1: scratch window` on stderr.
 |---|---|
 | `ttt create --window NAME\|auto [--shell \| --harness [NAME]] [--ready REGEX\|none] [--ready-timeout SECONDS] [--cwd DIR] [-- COMMAND]` | Creates a detached window and registers its main agent immediately. Defaults to the session's shell. `auto` generates `HARNESS-N` for a harness or `SHELL-N` otherwise, avoiding live windows, agent names, and old mailboxes. Names use the window charset and fit within 12 characters. Existing window or agent names are refused, with no restart or adoption. Prints `created NAME @id pane %id`, adding the harness and ready time when applicable. `--in`, `--horizontal`, and `--size` apply only to panes. |
 | `ttt create --pane [NAME] [--shell \| --harness [NAME]] [--ready REGEX\|none] [--ready-timeout SECONDS] [--in WINDOW] [--horizontal] [--size PERCENT] [--cwd DIR] [-- COMMAND]` | Creates a registered teammate pane, including shells and custom commands. `--in` defaults to your own window; outside tmux it is required. A nameless pane becomes `WINDOW-N` (N starts at 2), avoiding windows, agents, and old mailboxes. Named panes follow the same validation and collision rules as windows. `--horizontal` places it to the right, otherwise below; `--size` is 1..99 percent. Prints `created pane %id in WINDOW (agent NAME[, harness, ready after Ns])`. |
-| `ttt tmux close NAME` | Kills the window; refuses to close the window the command itself runs in (exit 1). Prints `closed NAME @id`. The board on disk is untouched. Takes any window, registered or not. |
+| `ttt tmux close NAME` | Kills the window; refuses to close the window the command itself runs in (exit 1). Prints `closed NAME @id`. Stored messages are untouched. Takes any window, registered or not. |
 | `ttt tmux close --pane TARGET` | Kills one pane (`NAME`, `NAME.N`, or `%id`) in the selected session. Refuses the pane the command itself runs in. Closing the last pane closes its window. Message history remains on disk. |
 | `ttt tmux rename OLD NEW` | Renames a window: prints `renamed OLD to NEW @id`, plus `(agent pane %id follows)` when the main agent's stamp moves with the name (second agents keep theirs). Refused, exit 1, when a mailbox would be affected: OLD has one (`OLD has a mailbox; renaming would orphan it. Close OLD and create NEW instead`) or NEW has an old one (`NEW has an old mailbox that OLD would inherit; pick another name`), or when NEW is a live stamp: `agent NEW already exists in S: pane %id of WINDOW`. NEW obeys the 12-char rule. |
 | `ttt tmux respawn NAME [-- COMMAND]` | Restarts NAME's seat's command — any agent's, second agents included: `COMMAND`, else the recorded `@ttt_command`, else the default shell. Re-stamps agent and harness. Prints `respawned NAME pane %id[ with: COMMAND]`. The fix for a `[dead]` pane. |
@@ -771,7 +729,7 @@ below 300 seconds, pass a smaller `--timeout`.
 ttt figures out who you are on its own: first your own process ancestry matched against live
 tmux panes, then the `TMUX_PANE` environment hint. It never trusts the tmux active window, so a
 human switching panes cannot reassign your identity. `ttt whoami` prints the resolved session,
-name, window, id, board path, and which link identified you (`via: pid-walk | pane-env | override`).
+name, window, store path, and which link identified you (`via: pid-walk | pane-env | explicit`).
 The PID walk registers the pane it finds, like any first `ttt` run: stamps `@ttt_agent=NAME` on it
 — that stamp, not send history, is where delivery and `ttt capture` look first. A stamp is never
 cleared by another pane's claim (only the same name elsewhere, as a dedupe); the window's first

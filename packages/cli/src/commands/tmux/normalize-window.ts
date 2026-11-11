@@ -3,7 +3,7 @@ import { OptionScope, PROFILES, UserOption } from "@ttt/tmux"
 import { parseCommandArgs } from "../../args.ts"
 import { usageError } from "../../cli-error.ts"
 import type { TmuxVerb } from "../../tmux-context.ts"
-import { generateWindowName, mailboxNames } from "./names.ts"
+import { generateWindowName } from "./names.ts"
 
 /** Stem of the name a hand-made window gets: `W-1`, `W-2`; visibly not a harness, nobody's chosen name. */
 export const FURNITURE_STEM = "W"
@@ -35,6 +35,6 @@ export const normalizeWindow: TmuxVerb = async(argv, ctx) => {
   if (namedByCaller) return
   const windows = await ctx.tmux.inventory.listWindows(session)
   const live = (await ctx.tmux.inventory.listAllPanes()).filter((pane) => pane.session === session)
-  const taken = new Set([...windows.map((window) => window.name), ...live.flatMap((pane) => (pane.agent === undefined ? [] : [pane.agent])), ...await mailboxNames(ctx.settings.boardRoot, session)])
+  const taken = new Set([...windows.map((window) => window.name), ...live.flatMap((pane) => (pane.agent === undefined ? [] : [pane.agent]))])
   await ctx.tmux.windows.rename(windowId, generateWindowName(FURNITURE_STEM, taken))
 }

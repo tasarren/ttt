@@ -38,5 +38,4 @@ services:
       - ./packages/tmux/src:/workspace/packages/tmux/src
       - ./packages/tmux/tests:/workspace/packages/tmux/tests
       - ./packages/ui-lib/src:/workspace/packages/ui-lib/src
-      - ./packages/webapp/src:/workspace/packages/webapp/src
     command: ["sleep", "infinity"]

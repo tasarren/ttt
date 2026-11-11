@@ -2,13 +2,13 @@ import { createHash, randomUUID } from "node:crypto"
 import { constants } from "node:fs"
 import { link, lstat, mkdir, open, opendir, realpath, unlink } from "node:fs/promises"
 import { basename, dirname, join, resolve } from "node:path"
-import { REQUEST_LIMIT, canonicalJson, isErrno, parseRequest } from "@ttt/board"
-import type { ActorRef, RequestV1 } from "@ttt/board"
+import { REQUEST_LIMIT, canonicalJson, isErrno, parseClaimedRequest } from "@ttt/board"
+import type { ActorRef, RegistrationV1, RequestV1 } from "@ttt/board"
 import { CliError } from "../cli-error.ts"
 import { canonicalHome } from "../daemon/ownership.ts"
 import { isUuid } from "../protocol.ts"
 
-export type SavedRequest = { readonly request: RequestV1; readonly text: string; readonly dev: number; readonly ino: number }
+export type SavedRequest = { readonly request: RequestV1; readonly registration: RegistrationV1 | null; readonly text: string; readonly dev: number; readonly ino: number }
 /** Compact identity of one published envelope, kept instead of its full text for deferred cleanup. */
 export type RecordRef = { readonly requestId: string; readonly incarnation: string; readonly dev: number; readonly ino: number; readonly sha256: string }
 export function recordRef(saved: SavedRequest): RecordRef {
@@ -124,8 +124,8 @@ export class RecoveryStore {
   }
 
   async publish(value: unknown): Promise<SavedRequest> {
-    const request = this.parse(value)
-    const text = canonicalJson(request)
+    const { request, registration } = this.parse(value)
+    const text = canonicalJson(registration === null ? request : { ...request, registration })
     await establish(this.home)
     await canonicalHome(this.home, false)
     await establish(this.root)
@@ -162,9 +162,10 @@ export class RecoveryStore {
       if (length !== before.size || after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs
         || current.dev !== before.dev || current.ino !== before.ino || current.mtimeMs !== after.mtimeMs) invalid(`record changed while reading: ${path}`)
       const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, length))
-      const request = this.parse(text)
-      if (request.requestId !== requestId || request.incarnation !== incarnation || canonicalJson(request) !== text) invalid(`path or canonical bytes differ: ${path}`)
-      return { request, text, dev: before.dev, ino: before.ino }
+      const { request, registration } = this.parse(text)
+      const canonical = canonicalJson(registration === null ? request : { ...request, registration })
+      if (request.requestId !== requestId || request.incarnation !== incarnation || canonical !== text) invalid(`path or canonical bytes differ: ${path}`)
+      return { request, registration, text, dev: before.dev, ino: before.ino }
     } finally { await handle.close() }
   }
 
@@ -191,7 +192,7 @@ export class RecoveryStore {
 
   /** Revalidate exact saved evidence and flush it again. Publication may previously have failed its last flush. */
   async confirm(saved: SavedRequest): Promise<void> {
-    const request = this.parse(saved.text)
+    const { request } = this.parse(saved.text)
     const current = await this.load(request.requestId, request.incarnation)
     this.same(saved, current)
     const path = this.path(request.requestId, request.incarnation)
@@ -241,8 +242,8 @@ export class RecoveryStore {
   }
 
   private path(requestId: string, incarnation: string): string { return join(this.root, id(incarnation), `${id(requestId)}.json`) }
-  private parse(value: unknown): RequestV1 {
-    try { return parseRequest(value) } catch(error) { return invalid(error instanceof Error ? error.message : String(error)) }
+  private parse(value: unknown): { request: RequestV1; registration: RegistrationV1 | null } {
+    try { return parseClaimedRequest(value) } catch(error) { return invalid(error instanceof Error ? error.message : String(error)) }
   }
   private same(a: SavedRequest, b: SavedRequest): void {
     if (a.text !== b.text || a.dev !== b.dev || a.ino !== b.ino) invalid("record changed since it was selected")

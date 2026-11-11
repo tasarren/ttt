@@ -7,22 +7,19 @@ packages/
   tmux/        @ttt/tmux        the tmux adapter, one class per file: runner, context (identity),
                                 inventory, sessions, windows, panes, input, screen, options, hooks,
                                 profile, setup, composed by the `Tmux` root
-  board/       @ttt/board       the message board on disk: messages, receipts, locks, notification markers
-  migrations/  @ttt/migrations  offline JSON import and retained legacy schema steps until CLI cutover
-  cli/         @tasarren/ttt    the `ttt` bin: settings, argument parsing, commands, output
+  board/       @ttt/board       SQLite schema, durable operations and saved records; no tmux imports
+  migrations/  @ttt/migrations  offline JSON import, backup/restore and legacy source scanning
+  cli/         @tasarren/ttt    the `ttt` bin: settings, argument parsing, commands, daemon and client
   ui-lib/      @ttt/ui          Vue components, UI contracts, and Histoire stories
-  webapp/      @ttt/webapp      desktop Vue SSR/client, Pinia, routing, xterm, HTTP/SSE contract
 ```
 
 Ownership rules:
 
-- `@ttt/board` never imports tmux. Delivering text is a callback the CLI passes in
-  (`board.deliverNotification(target, token, deliver)`, `board.deliverUrgent(message, recipient, deliver)`).
-  Its `unreadCounts()` is a lock-free read of the `state/<name>.unread.json` counters, feeding the
-  CLI's badge mirror.
-- Badges live in the CLI (`packages/cli/src/badges.ts`), the only place holding both board and tmux.
-- `@ttt/migrations` orchestrates `@ttt/board` over a session root and owns the version ledger
-  (`state/schema.json`). Steps are idempotent; unknown newer versions are a hard error, never a fallback.
+- `@ttt/board` never imports tmux. It owns the SQLite schema, initialization and atomic mailbox/replay
+  operations. Delivery scheduling belongs to the daemon, which calls tmux through `@ttt/tmux`.
+- Badges live in the CLI (`packages/cli/src/badges.ts`), the only place holding both mailbox counts and
+  tmux; the counts come from the daemon's receipt-neutral directory query.
+- `@ttt/migrations` owns offline JSON import, backup/restore and the untouched legacy source scan.
 - Foundation store: `@ttt/board` owns `src/schema.ts`, `src/database.ts` and generated `migrations/`,
   exported beside the JSON `Board`. `openWriter` initializes the eleven-table schema and metadata in one
   immediate Drizzle transaction; `openReader` cannot create or initialize a store. Callers hold home ownership.
@@ -35,8 +32,6 @@ Ownership rules:
   supplies receipt-neutral peek/inbox/status/thread pages. `lookup` observes retained results only;
   `bodyChunk` returns bounded immutable bytes for oversized history. `settleExpired` separately changes at most
   100 overdue unread receipts. Request/result declarations and decoders live in `src/operations/`.
-  Existing consumers keep JSON exports
-  until switched; TASK-30 removes unused old paths.
 - `@ttt/migrations` exports `importBoards({boardsRoot, databasePath, now})` for offline library callers
   holding home ownership. It scans without changing source files, validates historical facts, maps distinct
   capitalized/suffixed names and reports missing receipts. Board's `createImportedStore` creates generated
@@ -93,21 +88,13 @@ Ownership rules:
   the `@ttt_*` option names (`UserOption` in `options.ts`); nothing else spells them.
 - Application `process.env` reads live in `packages/cli/src/settings.ts` (`TTT_HOME`, `TMUX_PANE`).
   Application code receives typed options; tests and verification may set isolated child environments.
-- `packages/cli/src/context.ts` is the composition root: it resolves settings, detects the tmux context,
-  and constructs one `Tmux` and one `Board` per invocation. Commands are `(argv, ctx) => Promise<void>`
-  and are dispatched from a single map in `main.ts`.
-- `packages/cli/src/tmux-context.ts` is the second composition root, for `ttt create` and `ttt tmux`: no
-  board, no sender identity. `--session NAME` alone is accepted and `--from` is rejected; running
-  outside tmux is fine. `main.ts` routes `create` and `tmux` before `createContext`; their targeted help bypasses settings and tmux detection.
-- `packages/cli/src/web.ts` composes the localhost Hono host with CLI-owned settings/layouts,
-  observational board reads, and tmux. `packages/webapp` owns the SSR renderer, hydrated Vue app,
-  terminal UI, and OpenAPI transport contract. Each SSR request gets its own Pinia and router.
-  `/api/events` sends revision invalidations; route state is fetched in pages of 50. `/api/terminal`
-  streams only the selected window through `@ttt/tmux`'s control client. `/api/input` posts keys.
-  Board observation never settles expiry or updates receipts. JSONC writes check ETags under a
-  directory lock, validate through the CLI parser, then rename atomically. No SQLite or file moves.
-- Session records (`~/.ttt/sessions/<S>/session.json`, written by setup, read by doctor) live in
-  `packages/cli/src/session-record.ts`, outside the boards on purpose.
+- `packages/cli/src/context.ts` is the composition root: it resolves settings, verifies the tmux caller
+  or `--as` teammate, and opens one daemon connection and recovery store per invocation. Commands are
+  `(argv, ctx) => Promise<void>` and are dispatched from a single map in `main.ts`.
+- `packages/cli/src/tmux-context.ts` is the second composition root, for `ttt tmux create` and `ttt tmux`:
+  no store, no sender identity. `--session NAME` alone is accepted; running outside tmux is fine.
+- Session records and layouts live in the application store. `packages/cli/src/session-record.ts` and
+  `layout.ts` parse, validate and serialize their JSONC text; runtime never reads old files.
 - Layouts live in `packages/cli/src/layout.ts` (schema, parser, file io — every error names file
   and path). `LayoutPane.agent` is `true` (the window's main agent, at most one) or a string (a
   second agent's name, checked with `assertName`, never a window's name — `seats agent "X" twice`);
@@ -213,81 +200,27 @@ and worker code bundle Drizzle. Generated Board SQL/snapshot assets ship under t
 
 ## How a normal send flows
 
-1. `commands/send.ts` resolves the target windows (lowest id wins on duplicate names; the caller's
-   own name is `refusing to send a message to yourself`), reads the body, and calls `board.send`.
-2. `board.send` writes `messages/<day>/<id>.json`, appends the thread index, then under each recipient's
-   mailbox lock writes an `unread` receipt, bumps the unread counter, supersedes older messages with the
-   same `--replace` key, and creates a notification marker (`state/<recipient>.notification.json`,
-   carrying that target's resolved delay) if none is live. It returns the new markers.
-3. For each marker the CLI spawns a detached copy of itself:
-   `ttt --session S --from ttt _notify --target T --token K`.
-4. The child heartbeats the marker through the batching window, then (if the token still matches) pastes
-   the one-line summary into the target's seat -- resolved by `resolveAgent` in
-   `packages/tmux/src/panes.ts`: the pane stamped `@ttt_agent=NAME` anywhere in the session, else the
-   first pane of the window called NAME, so an unregistered window still receives -- and marks the
-   receipts notified. A pane stamped `@ttt_gui=1` (`read --gui` seats a GUI app whose console has no
-   reader) swallows the paste instead: the marker is cancelled with no re-arm, receipts stay unread and
-   unnotified, and `pushUrgent` skips that seat the same way. A newer marker means a
-   newer child owns the burst; the old one exits silently. A failed paste cancels the dead token and re-arms
-   a live notifier.
-   The optional `deliverNotification` preparation callback waits for screen quiet after batching,
-   outside the mailbox lock. Delivery then rechecks the token, fresh receipts, and presence under
-   the lock; the actual paste skips the already-completed quiet gate.
-5. `main.ts` runs `syncBadges(ctx)` for every non-read-only command (`packages/cli/src/badges.ts`).
-
-Context creation registers the caller's pane on any `ttt` run from inside tmux (never under
-`--from`): `registerSeat` stamps `@ttt_agent=NAME` — the window name when
-this is the window's first pane and the name is free, else `WINDOW-N` from `generateSeatName`
-(lowest N avoiding live windows, live stamps, and mailboxes on disk) — and clears only the same
-name elsewhere. Best-effort: a failed stamp never fails the command. Commands under
-`--session`/`--from` never register.
+1. `commands/send.ts` resolves target names through the daemon directory: durable teammates first,
+   then (only for a verified tmux caller) an exact seat carried as a registration claim.
+2. The request carries a verified `RegistrationClaimV1`; the daemon resolves or creates the durable
+   session, teammate and immutable binding in the same writer transaction as the message and receipts.
+   A rejected request leaves no identity, message or result. Retrying the same request ID returns the
+   committed result instead of sending again.
+3. The daemon scheduler owns notifications: it batches normal mail and pastes one summary line into the
+   recipient's exact seat, or skips paste when a wait holds the mailbox. `--urgent` bypasses the quiet
+   gate. `read --gui` marks the pane so notifications are suppressed there.
+4. After a committed claim the CLI adopts the resolved identity, stamps `@ttt_agent` on its pane, then
+   mirrors unread counts into `@ttt_unread` badges for every non-read-only command.
+5. `--as SESSION:TEAMMATE` never registers or stamps; a tmux caller is verified through
+   `Identity.evidence` (server generation, session object, pane membership) before any request.
 
 ## Blocking reads (`--wait`)
 
-`--wait` on `send`/`reply`/`broadcast` blocks until something lands in that thread; `read --wait`
-blocks until anything unread arrives. The loop lives in `packages/cli/src/wait.ts`, the send-side
-plumbing (`awaitReply`, `refuseMutualWait`) in `commands/send.ts`, presence in `board.ts`
-(`announcePresence`, `presence`, `presenceUnlocked`).
-
-- The waiter arms `fs.watch` on `mailboxes/<name>/` first, then writes its presence file
-  `state/<name>.waiting.json` (`{ pid, since, expect: "any" | { threadId } }`) — under the mailbox
-  lock, cancelling any pending batch marker, so a sleeping notifier exits silently — then scans the
-  mailbox once — no lost-wake-up window. A 2 s poll is the inotify safety net; the file is
-  withdrawn in `finally`, and SIGINT/SIGTERM share the timeout's abort path. A wait longer than
-  half the presence TTL re-announces (`PRESENCE_STALE_AFTER_MS`, exported for the loop in `wait.ts`).
-- `board.send` checks presence under the recipient's mailbox lock: a live pid (`kill(0)`) younger
-  than 10 minutes means direct delivery — no notification marker, no paste, and the receipt notes
-  `(NAME waiting: delivered directly)`. Otherwise the stale presence file is removed and the normal
-  path runs, so a crashed waiter's mail is still delivered by the notifier; nothing is lost.
-- Delivery time re-checks presence, both for batches (`deliverNotification`) and urgent pastes
-  (`deliverUrgent`): when a live waiter sees the fresh mail (`waiterSees` — any wait sees any mail,
-  a thread wait only its thread), the paste is skipped, the marker is dropped, and the receipts
-  stay unread and unnotified; the next send re-arms if the waiter leaves without reading. A
-  mismatched waiter (waiting on another thread) still gets the paste. At announce time the marker
-  is already cancelled, so this catches mail sent between announce and delivery.
-- `board.send` returns `waiting: string[]` for the queued-line suffix; `refuseMutualWait` turns a
-  mutual wait (target waiting on a thread you participate in) into exit 1 — and an urgent to an
-  all-waiting audience simply has nobody to paste to (`send.ts` skips `pushUrgent`). `ReadOptions.only`
-  restricts a read to given ids, so only the awaited reply is marked read.
-- Empty `read --wait` calls ramp up. Without an explicit `--timeout`, `Board.waitTimeout` reads the
-  streak file `state/<name>.wait.json` (`WaitStreak`: `{ emptyStreak, updatedAt }`, refreshed under
-  the mailbox lock) and returns `min(wait.seconds + WAIT_RAMP_STEP_S * emptyStreak, wait.maxSeconds)`
-  (60 s per step, so 120, 180, 240, 300 with defaults); a streak older than the cap starts over at
-  base. After the wait, `noteWait(senderName, timedOut)` deletes the streak on arrival, extends it
-  on a timeout, and resets it on interrupt; corrupt files count as no streak. `inbox.ts` prints the
-  stderr line `ttt: waiting 180s after 1 empty wait; any arrival resets it` on ramped waits only.
-  `send --wait`/`reply --wait` (`awaitReply`) never touch the streak: they await one thread, not
-  idleness. After `wait.maxIdle` (default 5) consecutive empty waits, the next `read --wait`
-  without `--timeout` exits at once (exit 0) with an idle instruction addressed to the waiting
-  agent (`... End your turn here. Do not run ttt read --wait again. ...`) instead of waiting —
-  unless mail is already unread, which falls through to the wait and arrives immediately. The
-  streak stays on an idle exit, so a re-run exits at once too; explicit `--timeout` waits bypass
-  the cap but still extend the streak.
-
-`--urgent` skips the marker: the CLI pastes a one-line urgent notification right away through
-`board.deliverUrgent` (unless the recipient waits and sees it — then the wait delivers), which marks
-the receipt notified but leaves it unread. The body and reply instructions are retrieved by `ttt read`,
-never pasted. `Input.sendText` uses bracketed paste when the receiving application enables it.
+`read --wait` and `send/reply/broadcast --wait` create a durable wait row in the daemon. The CLI opens
+the wait (or claims the one a send opened), polls a linked read against the frozen deadline, and finishes
+it with `wait-finish` on timeout; a `WAIT_CLOSED` answer is terminal. Idle waits ramp 120/180/240/300 s
+and exit after `wait.maxIdle` empties. The daemon refuses a mutual wait. A waiting recipient is not
+pasted; the wait returns the mail itself. No receipt changes on timeout.
 
 ## Tests
 
@@ -401,11 +334,11 @@ stamp, else the first pane; a second pane becomes WINDOW-N, never the window's n
 
 ## Structure audit (2026-09 cleanup)
 
-Source is ~5,030 lines across the four packages.
+Source is ~5,000 lines across the packages.
 
-- `packages/board/src/board.ts` (809 lines) is intentionally large: one cohesive board
-  owner covering send/read/ack/notify/schema/prune/thread-index. Split
-  only on unrelated reasons to change, never on length alone.
+- `packages/board/src/operations/` keeps one operation per file: mailbox, identities, queries, waits,
+  notices, layouts. `schema.ts` and `database.ts` own the generated store.
+
 - `packages/tmux/src/` (1,286 lines, 14 files) is one class per file composed by the
   `Tmux` root; largest is `inventory.ts` (186 lines), which also owns the tree parsers.
 - `packages/cli/src/commands/inbox.ts` (264 lines) keeps the read side and its

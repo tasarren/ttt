@@ -1,7 +1,4 @@
-import { readdir } from "node:fs/promises"
-import { join } from "node:path"
-
-import { assertName, isErrno } from "@ttt/board"
+import { assertName } from "@ttt/board"
 
 import { usageError } from "../../cli-error.ts"
 
@@ -38,12 +35,3 @@ function generateName(cleaned: string, taken: ReadonlySet<string>, first: number
 }
 
 /** Mailbox names on disk for a session; absent board means none. */
-export async function mailboxNames(boardRoot: string, session: string): Promise<string[]> {
-  try {
-    const entries = await readdir(join(boardRoot, session, "mailboxes"), { withFileTypes: true })
-    return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name)
-  } catch(error) {
-    if (isErrno(error, "ENOENT")) return []
-    throw error
-  }
-}

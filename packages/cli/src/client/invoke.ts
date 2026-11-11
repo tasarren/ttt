@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { setTimeout as sleep } from "node:timers/promises"
-import { OperationCode, canonicalJson, parseRequest } from "@ttt/board"
+import { OperationCode, canonicalJson, parseClaimedRequest, parseRequest } from "@ttt/board"
 import type { RequestV1, WaitDeadlineV1, WaitViewV1 } from "@ttt/board"
 import { CliError } from "../cli-error.ts"
 import { TransportCode, WATCH_LIMIT_MS } from "../protocol.ts"
@@ -73,12 +73,13 @@ export async function retrySaved(options: Options & { saved: SavedRequest }): Pr
 async function execute({ store }: Options, saved: SavedRequest): Promise<RequestV1> {
   await store.confirm(saved)
   // Decode held canonical bytes again: callers cannot mutate the request object to change a retry.
-  return parseRequest(saved.text)
+  return parseClaimedRequest(saved.text).request
 }
 
 async function call({ connection, output }: Options, saved: SavedRequest, request: RequestV1): Promise<ApiOutcome> {
+  const claimed = saved.registration === null ? request : { ...request, registration: saved.registration }
   try {
-    return await connection.call({ type: "execute", request }, (messageId, bytes) => output.body(messageId, bytes))
+    return await connection.call({ type: "execute", request: claimed }, (messageId, bytes) => output.body(messageId, bytes))
   } catch(error) {
     throw new CliError(`request ${request.requestId} in ${request.incarnation}: outcome/output unresolved; recovery record ${saved.request.requestId} retained (${error instanceof Error ? error.message : String(error)})`, 3)
   }

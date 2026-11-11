@@ -1,15 +1,16 @@
+import { randomUUID } from "node:crypto"
+
 import { MessageKind, MessagePriority } from "@ttt/board"
-import type { BoardMessage } from "@ttt/board"
+import type { MessageViewV1, WaitDeadlineV1 } from "@ttt/board"
 import { winnersByName } from "@ttt/tmux"
 
 import { MESSAGE_OPTIONS, boundedInt, parseCommandArgs, readMessagePayload, splitAtTerminator } from "../args.ts"
 import type { Parsed } from "../args.ts"
 import { CliError, usageError } from "../cli-error.ts"
-import { agentIn, isSelf } from "../context.ts"
-import type { Agent, Context, Handler } from "../context.ts"
-import { WaitOutcome, waitForMail } from "../wait.ts"
-import { cancelledNote, formatBatch, formatHeaders } from "./inbox.ts"
-import { pushUrgent, spawnNotifier } from "./notify.ts"
+import type { Context, Handler } from "../context.ts"
+import { registrationOf, resolveTargets } from "../context.ts"
+import { formatBatch, queryInbox, queryStatus, queryThread } from "./inbox.ts"
+import { actorInput, auditOf, claimWait, dispatch, finishWait, toBoardMessage, waitForArrival } from "./messages.ts"
 import { isScratchName } from "./tmux/normalize-window.ts"
 
 export const send: Handler = async(argv, ctx) => {
@@ -17,7 +18,7 @@ export const send: Handler = async(argv, ctx) => {
   const { values, positionals } = parseCommandArgs(head, MESSAGE_OPTIONS)
   const [target, ...extra] = positionals
   if (target === undefined || extra.length > 0) throw usageError("usage: ttt send TARGET [options] -- MESSAGE")
-  await deliver(ctx, { targets: [target], kind: MessageKind.Message }, values, body)
+  await deliver(ctx, { targets: [target], kind: MessageKind.Message, op: "send" }, values, body)
 }
 
 const BROADCAST_OPTIONS = { ...MESSAGE_OPTIONS, all: { type: "boolean", default: false } } as const
@@ -28,20 +29,18 @@ export const broadcast: Handler = async(argv, ctx) => {
   let targets = positionals
   if (values.all) {
     if (positionals.length > 0) throw usageError("--all cannot be combined with target names")
-    // Every window's main agent except the caller's own window; secondary agents hear it from
-    // their main agent. Scratch windows (hook-named W-N) are the one kind nobody named on purpose.
     const winners = winnersByName(await ctx.tmux.inventory.listWindows(ctx.session))
     const skipped: string[] = []
     targets = []
     for (const window of winners.values()) {
-      if (isSelf(ctx, window.name) || window.name === ctx.windowName) continue
+      if (window.name === ctx.senderName || window.name === ctx.windowName) continue
       if (isScratchName(window.name)) skipped.push(window.name)
       else targets.push(window.name)
     }
     if (skipped.length > 0) process.stderr.write(`ttt: skipping ${skipped.join(", ")}: scratch window\n`)
   }
   if (targets.length === 0) throw usageError("broadcast has no recipients")
-  await deliver(ctx, { targets, kind: MessageKind.Broadcast }, values, body)
+  await deliver(ctx, { targets, kind: MessageKind.Broadcast, op: "broadcast" }, values, body)
 }
 
 const REPLY_OPTIONS = { ...MESSAGE_OPTIONS, to: { type: "string", default: "sender" } } as const
@@ -53,110 +52,96 @@ export const reply: Handler = async(argv, ctx) => {
   const [originalId, ...extra] = positionals
   if (originalId === undefined || extra.length > 0) throw usageError("usage: ttt reply MESSAGE_ID [options] -- MESSAGE")
   if (!AUDIENCES.includes(values.to)) throw usageError("--to must be sender, receiver, both, or thread")
-
-  const original = await ctx.board.findMessage(originalId)
   if (values.subject !== undefined) throw usageError("--subject is set on the thread root only")
-  const audience = new Set<string>()
-  if (values.to === "thread") {
-    for (const name of await ctx.board.threadParticipants(original.threadId)) audience.add(name)
-  } else {
-    if (values.to !== "receiver") audience.add(original.from)
-    if (values.to !== "sender") for (const recipient of original.recipients) audience.add(recipient)
-  }
-  audience.delete(ctx.senderName)
+  const audience = await replyAudience(ctx, originalId, values.to)
+  audience.delete(ctx.senderName.toLowerCase())
   if (audience.size === 0) throw new CliError(`message ${originalId} has no reply audience other than yourself`)
+  await deliver(ctx, { targets: [...audience], kind: MessageKind.Reply, op: "reply", inReplyTo: originalId }, values, body)
+}
 
-  await deliver(ctx, { targets: [...audience], kind: MessageKind.Reply, inReplyTo: originalId }, values, body)
+async function replyAudience(ctx: Context, messageId: string, to: string): Promise<Set<string>> {
+  const status = await queryStatus(ctx, messageId)
+  const audience = new Set<string>()
+  if (to === "thread") {
+    const thread = await queryThread(ctx, messageId)
+    for (const item of thread.messages) {
+      audience.add(item.sender.teammate)
+      for (const recipient of item.recipients) audience.add(recipient.teammate)
+    }
+    return audience
+  }
+  if (to !== "receiver") audience.add(status.message.sender.teammate)
+  if (to !== "sender") for (const recipient of status.message.recipients) audience.add(recipient.teammate)
+  return audience
 }
 
 interface Route {
   targets: string[]
   kind: MessageKind
+  op: "send" | "broadcast" | "reply"
   inReplyTo?: string
 }
 
-/** The one send flow: validate windows, read the body, record on the board, schedule or push, report. */
 async function deliver(
   ctx: Context,
   route: Route,
-  values: Parsed<typeof MESSAGE_OPTIONS>["values"],
+  values: Parsed<typeof MESSAGE_OPTIONS>["values"] & { to?: string },
   bodyWords: string[] | undefined,
 ): Promise<void> {
-  const windows = await resolveTargets(ctx, route.targets)
   const payload = await readMessagePayload(values, bodyWords)
   if (values.timeout !== undefined && !values.wait) throw usageError("--timeout needs --wait")
   if (values.wait && values["no-reply"]) throw usageError("--wait needs a reply; drop --no-reply")
   const waitSeconds = values.wait ? boundedInt(values.timeout, "--timeout", ctx.settings.wait.seconds, ctx.settings.wait.maxSeconds) : undefined
-  if (waitSeconds !== undefined) await refuseMutualWait(ctx, route.targets)
-  const { message, notifications, waiting } = await ctx.board.send(ctx.senderName, route.targets, payload.body, {
-    kind: route.kind,
+  const targets = await resolveTargets(ctx, route.targets)
+  const waitId = waitSeconds === undefined ? undefined : randomUUID()
+  const subject = payload.subject ?? null
+  const input = {
+    actor: await actorInput(ctx),
+    targets: targets.refs,
+    body: payload.body,
     priority: payload.priority,
     replyExpected: payload.replyExpected,
-    ...(payload.replaceKey ? { replaceKey: payload.replaceKey } : {}),
-    ...(route.inReplyTo ? { inReplyTo: route.inReplyTo } : {}),
-    ...(payload.subject ? { subject: payload.subject } : {}),
-    ...(payload.ttlMs !== undefined ? { ttlMs: payload.ttlMs } : {}),
-  })
-  for (const marker of notifications) spawnNotifier(ctx, marker)
-
+    replaceKey: payload.replaceKey ?? null,
+    ttlSeconds: payload.ttlMs === undefined ? null : payload.ttlMs / 1_000,
+    audit: auditOf(ctx),
+    ...(waitId === undefined || waitSeconds === undefined ? {} : { wait: { waitId, seconds: waitSeconds } }),
+    ...(route.op === "reply"
+      ? { inReplyTo: route.inReplyTo, audience: (values.to ?? "sender") as "sender" | "receiver" | "both" | "thread" }
+      : route.op === "broadcast" ? { subject, audience: "explicit" as const } : { subject }),
+  }
+  const registration = registrationOf(ctx, targets)
+  const executed = await dispatch(ctx, route.op, input, registration)
+  const { outcome, bodies } = executed
+  const data = (outcome.result as { data: { message: MessageViewV1; wait?: { waitId: string; deadline: WaitDeadlineV1 } } }).data
+  const message = toBoardMessage(data.message, bodies)
   const to = message.recipients.join(", ")
   const thread = route.kind === MessageKind.Reply ? ` (thread ${message.threadId})` : ""
-  const listening = waiting.length > 0 ? ` (${waiting.join(", ")} waiting: delivered directly)` : ""
-  if (payload.priority === MessagePriority.Urgent) {
-    // Everyone waiting means direct delivery already happened; there is nobody to paste to.
-    const unwaiting = new Map([...windows].filter(([name]) => !waiting.includes(name)))
-    if (unwaiting.size > 0) await pushUrgent(ctx, message, unwaiting)
-    process.stdout.write(`sent URGENT ${message.messageId} -> ${to}${thread}${listening}\n`)
-  } else if (notifications.length === 0) {
-    const how = waiting.length === message.recipients.length ? "" : " (joins pending batch)"
-    process.stdout.write(`queued ${message.messageId} -> ${to}${how}${thread}${listening}\n`)
-  } else {
-    const delay = message.recipients.length === 1 ? ctx.board.notifyDelay(message.recipients[0]!) : ctx.settings.notifySeconds
-    process.stdout.write(`queued ${message.messageId} -> ${to} (notify in ~${delay}s)${thread}${listening}\n`)
-  }
-  if (waitSeconds !== undefined) await awaitReply(ctx, message, waitSeconds)
-}
-
-/**
- * Two agents each blocked on the other would sit until both time out. A target already
- * waiting on *our* thread is the only case the board can see; refuse it up front.
- */
-async function refuseMutualWait(ctx: Context, targets: string[]): Promise<void> {
-  for (const target of targets) {
-    const presence = await ctx.board.presence(target)
-    if (presence?.expect === "any") continue
-    if (presence && (await ctx.board.threadParticipants(presence.expect.threadId)).includes(ctx.senderName)) {
-      throw new CliError(`${target} is already waiting on a reply from you (thread ${presence.expect.threadId}); answer first`)
-    }
-  }
-}
-
-/** Blocks for the reply, prints it in full (marking it read), then the rest of the mailbox as headers. */
-async function awaitReply(ctx: Context, message: BoardMessage, seconds: number): Promise<void> {
-  const waited = await waitForMail(ctx, { expect: { threadId: message.threadId }, timeoutMs: seconds * 1_000 })
-  const unread = await ctx.board.unreadCount(ctx.senderName)
-  if (waited.outcome !== WaitOutcome.Arrived) {
-    const why = waited.outcome === WaitOutcome.TimedOut ? `no reply within ${seconds}s` : "wait interrupted"
-    process.stdout.write(`ttt: ${why}; ${unread} unread.\n`)
+  const listening = data.wait === undefined ? "" : " (delivered directly)"
+  if (payload.priority === MessagePriority.Urgent) process.stdout.write(`sent URGENT ${message.messageId} -> ${to}${thread}${listening}\n`)
+  else process.stdout.write(`queued ${message.messageId} -> ${to}${thread}${listening}\n`)
+  if (data.wait !== undefined && waitSeconds !== undefined) {
+    await awaitReply(ctx, data.wait.waitId, data.wait.deadline, waitSeconds)
+    await executed.complete()
     return
   }
-  const only = new Set(waited.messages.map((reply) => reply.messageId))
-  const shown = await ctx.board.read(ctx.senderName, { max: only.size, peek: false, latest: false, only, ...(ctx.actor ? { actor: ctx.actor } : {}) })
-  process.stdout.write(`${formatBatch(shown.messages, shown.remaining, false, cancelledNote(shown.cancelled))}\n`)
-  if (shown.remaining > 0) {
-    const others = await ctx.board.read(ctx.senderName, { max: 1_000, peek: true, latest: false })
-    process.stdout.write(`\n${formatHeaders(others.messages, others.remaining, cancelledNote(others.cancelled))}\n`)
-  }
+  await executed.complete()
 }
 
-/** Every recipient must be a teammate: a window whose pane is stamped, so someone reads the mailbox. */
-async function resolveTargets(ctx: Context, names: string[]): Promise<Map<string, Agent>> {
-  const winners = winnersByName(await ctx.tmux.inventory.listWindows(ctx.session))
-  const live = await ctx.tmux.inventory.listAllPanes()
-  const targets = new Map<string, Agent>()
-  for (const name of names) {
-    if (isSelf(ctx, name)) throw new CliError("refusing to send a message to yourself")
-    targets.set(name, agentIn(ctx, live, winners, name))
+async function awaitReply(ctx: Context, waitId: string, deadline: WaitDeadlineV1, seconds: number): Promise<void> {
+  const active = await claimWait(ctx, waitId)
+  if (!active) {
+    process.stdout.write(`ttt: no reply within ${seconds}s; ${await unreadCount(ctx)} unread.\n`)
+    return
   }
-  return targets
+  const messages = await waitForArrival(ctx, waitId, deadline, ctx.settings.readMax, auditOf(ctx))
+  if (messages === null) {
+    await finishWait(ctx, waitId).catch(() => undefined)
+    process.stdout.write(`ttt: no reply within ${seconds}s; ${await unreadCount(ctx)} unread.\n`)
+    return
+  }
+  process.stdout.write(`${formatBatch(messages, messages.length, false)}\n`)
+}
+
+async function unreadCount(ctx: Context): Promise<number> {
+  return (await queryInbox(ctx))?.eligibleUnread ?? 0
 }

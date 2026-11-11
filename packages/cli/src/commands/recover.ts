@@ -92,7 +92,9 @@ async function show(options: { store: RecoveryStore; output: RecoveryOutput; req
     try { connection = await DaemonConnection.open(status.home) } catch(error) { return { kind: "unavailable", reason: message(error) } }
     let outputError: Error | undefined
     try {
-      const found = await connection.call({ type: "lookup", requestId, incarnation, request: saved?.request ?? null }, async(messageId, bytes) => {
+      const found = await connection.call({ type: "lookup", requestId, incarnation,
+        request: saved === null ? null : saved.registration === null ? saved.request : { ...saved.request, registration: saved.registration } },
+      async(messageId, bytes) => {
         try { await output.body(messageId, bytes) } catch(error) { outputError ??= error instanceof Error ? error : new Error(String(error)); throw error }
       })
       switch (found.kind) {
