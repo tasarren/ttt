@@ -9,6 +9,7 @@ export const COMMAND_USAGE: Readonly<Record<string, string>> = {
   inbox: "usage: ttt inbox [--count]\n       ttt inbox --detail [--max COUNT] [--from NAME]",
   status: "usage: ttt status MESSAGE_ID",
   thread: "usage: ttt thread MESSAGE_ID [--headers-only]",
-  whoami: "usage: ttt whoami",
+  whoami: "usage: ttt whoami\n       ttt whoami --rename NEWNAME",
+  rename: "usage: ttt rename NEWNAME",
   migrate: "usage: ttt migrate [--dry-run] [--force] [--cleanup] [--backup]",
 }

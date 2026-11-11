@@ -88,8 +88,32 @@ function renameSession(tx: BoardTransaction, session: typeof sessions.$inferSele
   return true
 }
 
+/** Current and previous name keys in one session; a previous name stays reserved (DEC-133). */
+function takenNames(tx: BoardTransaction, sessionId: string, except: string | null = null): Set<string> {
+  return new Set(tx.select({ id: teammates.id, nameKey: teammates.nameKey, previousNameKey: teammates.previousNameKey }).from(teammates)
+    .where(eq(teammates.sessionId, sessionId)).all()
+    .filter((row) => row.id !== except).flatMap((row) => row.previousNameKey === null ? [row.nameKey] : [row.nameKey, row.previousNameKey]))
+}
+
+/**
+ * Renames one teammate in the caller's transaction; the single writer makes the session-wide check
+ * race-free. Only `name`, `name_key` and `previous_name` change, so mail and bindings stay with the ID.
+ * Taking back your own previous name swaps the two; the oldest name is then free again.
+ */
+export function renameTeammate(tx: BoardTransaction, actor: ActorRef, name: string): boolean {
+  const teammate = teammateById(tx, actor.teammateId)
+  if (teammate === undefined || teammate.sessionId !== actor.sessionId) fail(OperationCode.UnknownActor)
+  if (teammate.name === name) return false
+  const nameKey = name.toLowerCase()
+  if (takenNames(tx, teammate.sessionId, teammate.id).has(nameKey)) fail(OperationCode.IdentityConflict, `${name} is a current or previous name of another teammate`)
+  const previous = nameKey === teammate.nameKey ? { previousName: teammate.previousName, previousNameKey: teammate.previousNameKey }
+    : { previousName: teammate.name, previousNameKey: teammate.nameKey }
+  tx.update(teammates).set({ name, nameKey, ...previous }).where(eq(teammates.id, teammate.id)).run()
+  return true
+}
+
 function allocateName(tx: BoardTransaction, sessionId: string, requested: string): { name: string; created: boolean } {
-  const taken = new Set(tx.select({ nameKey: teammates.nameKey }).from(teammates).where(eq(teammates.sessionId, sessionId)).all().map((row) => row.nameKey))
+  const taken = takenNames(tx, sessionId)
   if (!taken.has(requested.toLowerCase())) return { name: requested, created: false }
   for (let suffix = 1; ; suffix += 1) {
     const candidate = `${requested}-${String(suffix)}`

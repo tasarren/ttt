@@ -79,11 +79,16 @@ function decode(value: unknown): RetainedResultV1 {
   const o = parseObject(parseJson(value), ["resultVersion", "op", "kind", "data"])
   if (o["resultVersion"] !== 1) fail(OperationCode.UnsupportedVersion)
   const kind = choice(o["kind"], ["snapshot", "body-refs"])
-  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "wait", "wait-claim", "wait-finish", "register"])
+  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "wait", "wait-claim", "wait-finish", "register", "rename"])
   switch (op) {
     case "register": {
       const d = parseObject(o["data"], ["actor"])
       return { resultVersion: 1, op, kind, data: { actor: identityView(d["actor"]) } }
+    }
+    case "rename": {
+      const d = parseObject(o["data"], ["actor", "previousName", "changed"])
+      if (typeof d["changed"] !== "boolean") fail(OperationCode.InvalidRequest)
+      return { resultVersion: 1, op, kind, data: { actor: identityView(d["actor"]), previousName: nullable(d["previousName"], text), changed: d["changed"] } }
     }
     case "wait": {
       const d = parseObject(o["data"], ["actor", "waitId", "outcome", "policy", "durationMs", "deadline", "emptyStreak"])
@@ -229,6 +234,9 @@ export function decodeResult(value: unknown, request: RequestV1, committedAt: st
       }
       case "register":
         if (!sameActor(result.data.actor)) fail(OperationCode.InvalidRequest)
+        break
+      case "rename":
+        if (request.op !== "rename" || !sameActor(result.data.actor) || result.data.actor.teammate !== request.input.name) fail(OperationCode.InvalidRequest)
         break
       case "wait-claim": case "wait-finish":
         if (request.op !== result.op || !sameActor(result.data.actor) || result.data.waitId !== request.input.waitId) fail(OperationCode.InvalidRequest)

@@ -84,6 +84,7 @@ type RequestInput =
   | { op: "wait"; input: { actor: ActorRef; waitId: string; timeoutSeconds: number | null; policy: WaitPolicyV1 } }
   | { op: "wait-claim"; input: { actor: ActorRef; waitId: string } }
   | { op: "register"; input: { actor: ActorRef } }
+  | { op: "rename"; input: { actor: ActorRef; name: string } }
   | { op: "wait-finish"; input: { actor: ActorRef; waitId: string; outcome: "timed-out" | "interrupted" } }
   | { op: "ack"; input: { actor: ActorRef; messageId: string; note: string | null; audit: AuditV1 } }
   | { op: "ack-all"; input: { actor: ActorRef; note: string | null; audit: AuditV1; previousRequestId: string | null } }
@@ -98,6 +99,7 @@ type ResultData =
   | { op: "wait"; data: { actor: IdentityViewV1; waitId: string; outcome: "waiting" | "idle-exit"; policy: "default" | "explicit"; durationMs: number; deadline: WaitDeadlineV1 | null; emptyStreak: number } }
   | { op: "wait-claim" | "wait-finish"; data: WaitViewV1 }
   | { op: "register"; data: { actor: IdentityViewV1 } }
+  | { op: "rename"; data: { actor: IdentityViewV1; previousName: string | null; changed: boolean } }
   | { op: "read"; data: { actor: IdentityViewV1; items: { message: MessageViewV1; receipt: ReceiptViewV1 }[]; empty: boolean; remaining: number; cancelled: number; selection: "oldest" | "latest" } }
   | { op: "ack"; data: { receipt: ReceiptViewV1 } }
   | { op: "ack-all"; data: { actor: IdentityViewV1; receipts: ReceiptViewV1[]; cursor: BulkCursorV1<number> | null } }
@@ -234,7 +236,7 @@ export function parseRequest(value: unknown): RequestV1 {
   const caller = parseObject(o["caller"], ["mode"])
   if (caller["mode"] !== "explicit") fail(OperationCode.InvalidRequest, "unsupported caller")
   const common = { v: 1, inputVersion: 1, resultVersion: 1, requestId: uuid(o["requestId"]), incarnation: uuid(o["incarnation"]), configRevision: digest(o["configRevision"]), caller: { mode: "explicit" } } as const
-  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "wait", "wait-claim", "wait-finish", "register"])
+  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "wait", "wait-claim", "wait-finish", "register", "rename"])
   let request: RequestV1
   switch (op) {
     case "send": case "reply": case "broadcast": {
@@ -281,6 +283,11 @@ export function parseRequest(value: unknown): RequestV1 {
     case "register": {
       const i = parseObject(o["input"], ["actor"])
       request = { ...common, op, input: { actor: actorRef(i["actor"]) } }
+      break
+    }
+    case "rename": {
+      const i = parseObject(o["input"], ["actor", "name"])
+      request = { ...common, op, input: { actor: actorRef(i["actor"]), name: nameText(i["name"]) } }
       break
     }
     case "wait-finish": {

@@ -8,7 +8,7 @@ import {
   BULK_LIMIT, CHUNK_LIMIT, FRAME_UUID, RESULT_LIMIT, OperationCode, OperationError, canonicalJson, digest, fail, messageId, parseClaimedRequest, parseRequest, sequence, stamp, uuid,
 } from "./boundary.ts"
 import type { AuditV1, BodyReferenceV1, BulkCursorV1, OperationReply, ReceiptViewV1, RequestV1, ResultLookup, RetainedResultV1 } from "./boundary.ts"
-import { applyRegistration, refsOf } from "./identities.ts"
+import { applyRegistration, refsOf, renameTeammate } from "./identities.ts"
 import { decodeResult } from "./results.ts"
 import { admitRead, admitSendWait, arrived, claimWait, finishWait, openWait, required, sendWait } from "./waits.ts"
 import type { WaitContext } from "./waits.ts"
@@ -86,6 +86,19 @@ export class MailboxOperations {
         const result: RetainedResultV1 = { resultVersion: 1, op: "register", kind: "snapshot", data: { actor: identity(tx, applied.resolved.actor) } }
         return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null, resolved: applied.resolved }, changed: applied.created }
       }
+      if (request.op === "rename") {
+        // Never retained (no operation_results vocabulary entry): a retry renames to the same name, a no-change success.
+        if (request.configRevision !== this.configRevision) fail(OperationCode.ConfigMismatch)
+        const applied = claimed.registration === null ? null : applyRegistration(tx, request, claimed.registration, time, true)
+        if (claimed.registration !== null && applied === null) fail(OperationCode.StaleBinding)
+        const actor = applied?.resolved.actor ?? request.input.actor
+        const before = identity(tx, actor)
+        const changed = renameTeammate(tx, actor, request.input.name)
+        const result: RetainedResultV1 = { resultVersion: 1, op: "rename", kind: "snapshot",
+          data: { actor: identity(tx, actor), previousName: changed ? before.teammate : null, changed } }
+        return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null, resolved: applied?.resolved ?? null },
+          changed: changed || applied?.created === true }
+      }
       const saved = this.retained(tx, request.requestId, request.incarnation)
       if (saved !== null) {
         if (claimed.registration === null) {
@@ -117,7 +130,7 @@ export class MailboxOperations {
         case "ack-all": case "cancel": result = this.bulk(tx, effective, time); break
         case "wait": ({ result, after } = openWait(tx, effective, time, required(context))); break
         case "wait-finish": result = { resultVersion: 1, op: "wait-finish", kind: "snapshot", data: finishWait(tx, effective, required(context)) }; break
-        case "wait-claim": case "register": fail(OperationCode.InvalidRequest, "operation is never retained")
+        case "wait-claim": case "register": case "rename": fail(OperationCode.InvalidRequest, "operation is never retained")
       }
       fitResult(result, effective.incarnation, effective.requestId, effective.op === "ack-all" || effective.op === "cancel")
       // Decode our own output too: no invalid result may become a durable replay obligation.

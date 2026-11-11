@@ -18,7 +18,7 @@ export const QueryName = { Peek: "peek", Inbox: "inbox", Status: "status", Threa
 export type QueryName = (typeof QueryName)[keyof typeof QueryName]
 /** Receipt-neutral identity directory: names and IDs only, never a body or a receipt transition. */
 export type DirectorySessionV1 = { id: string; name: string; key: string }
-export type DirectoryTeammateV1 = { id: string; sessionId: string; name: string; key: string; origin: string }
+export type DirectoryTeammateV1 = { id: string; sessionId: string; name: string; key: string; origin: string; previousName: string | null }
 export type DirectoryBindingV1 = { teammateId: string; kind: string; descriptor: string }
 export type DirectoryDataV1 = {
   sessions: DirectorySessionV1[]
@@ -213,8 +213,9 @@ export function decodeObserved(value: unknown, query: QueryV1): ObservedResultV1
       }), (item) => item.id)
       const teammateIds = new Set<string>()
       const teammates = unique(array(d["teammates"], (value) => {
-        const item = parseObject(value, ["id", "sessionId", "name", "key", "origin"])
-        const teammate = { id: uuid(item["id"]), sessionId: uuid(item["sessionId"]), name: text(item["name"]), key: text(item["key"]), origin: text(item["origin"]) }
+        const item = parseObject(value, ["id", "sessionId", "name", "key", "origin", "previousName"])
+        const teammate = { id: uuid(item["id"]), sessionId: uuid(item["sessionId"]), name: text(item["name"]), key: text(item["key"]), origin: text(item["origin"]),
+          previousName: nullable(item["previousName"], text) }
         if (!sessions.some((session) => session.id === teammate.sessionId)) fail(OperationCode.InvalidRequest, "teammate outside the directory")
         teammateIds.add(teammate.id)
         return teammate
@@ -344,9 +345,9 @@ function directory(tx: BoardTransaction, query: Extract<QueryV1, { op: "director
   const sessions = tx.all<{ id: string; name: string; name_key: string }>(key === null
     ? sql`select id, name, name_key from sessions order by name_key`
     : sql`select id, name, name_key from sessions where name_key = ${key} order by name_key`)
-  const teammates = tx.all<{ id: string; session_id: string; name: string; name_key: string; origin: string }>(key === null
-    ? sql`select id, session_id, name, name_key, origin from teammates order by session_id, name_key`
-    : sql`select t.id, t.session_id, t.name, t.name_key, t.origin from teammates t join sessions s on s.id = t.session_id
+  const teammates = tx.all<{ id: string; session_id: string; name: string; name_key: string; origin: string; previous_name: string | null }>(key === null
+    ? sql`select id, session_id, name, name_key, origin, previous_name from teammates order by session_id, name_key`
+    : sql`select t.id, t.session_id, t.name, t.name_key, t.origin, t.previous_name from teammates t join sessions s on s.id = t.session_id
       where s.name_key = ${key} order by t.name_key`)
   const allowed = new Set(teammates.map((teammate) => teammate.id))
   const bindings = tx.all<{ teammate_id: string; kind: string; descriptor: string }>(
@@ -359,7 +360,7 @@ function directory(tx: BoardTransaction, query: Extract<QueryV1, { op: "director
   ).filter((row) => allowed.has(row.recipient_id))
   const output: ObservedResultV1 = { queryVersion: 1, op: QueryName.Directory, kind: "snapshot", data: {
     sessions: sessions.map((session) => ({ id: session.id, name: session.name, key: session.name_key })),
-    teammates: teammates.map((teammate) => ({ id: teammate.id, sessionId: teammate.session_id, name: teammate.name, key: teammate.name_key, origin: teammate.origin })),
+    teammates: teammates.map((teammate) => ({ id: teammate.id, sessionId: teammate.session_id, name: teammate.name, key: teammate.name_key, origin: teammate.origin, previousName: teammate.previous_name })),
     bindings: bindings.map((binding) => ({ teammateId: binding.teammate_id, kind: binding.kind, descriptor: binding.descriptor })),
     unread: unread.map((row) => ({ teammateId: row.recipient_id, count: sequence(row.total) })),
   } }
