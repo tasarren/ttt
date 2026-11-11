@@ -187,17 +187,23 @@ test("setup from a hostile install path normalizes session and hook windows; cre
 
 const childEnv = (): NodeJS.ProcessEnv => ({ ...process.env, TTT_HOME: home, TMUX: `${socketPath},0,0`, TMUX_PANE: panes["A"]! })
 
-async function pendingEnvelope(): Promise<string | null> {
+async function pendingEnvelope(op: string, linked: boolean | null = null): Promise<string | null> {
   try {
     const entries = await readdir(join(home, "recovery"), { recursive: true })
-    const found = entries.find((entry) => typeof entry === "string" && entry.endsWith(".json"))
-    return found === undefined ? null : found.slice(found.lastIndexOf("/") + 1, -".json".length)
+    for (const entry of entries) {
+      if (typeof entry !== "string" || !entry.endsWith(".json")) continue
+      const parsed = JSON.parse(await readFile(join(home, "recovery", entry), "utf8")) as { requestId?: string; op?: string; input?: { waitId?: string } }
+      if (parsed.op !== op || parsed.requestId === undefined) continue
+      if (linked !== null && Object.hasOwn(parsed.input ?? {}, "waitId") !== linked) continue
+      return parsed.requestId
+    }
+    return null
   } catch { return null }
 }
 
 test("a killed waiter leaves a recoverable envelope; show reads the retained result and retry does not resend", async() => {
   const child = spawn(process.execPath, [BIN, "send", "B", "--wait", "--timeout", "20", "--", "killed wait"], { env: childEnv() })
-  const id = await until(pendingEnvelope, Boolean)
+  const id = await until(async() => pendingEnvelope("send"), Boolean)
   child.kill("SIGKILL")
   await once(child, "exit")
   const shown = await ttt("A", "recover", "show", id!)
@@ -211,7 +217,7 @@ test("losing the daemon mid-wait exits 3 with the saved request id", async() => 
   const child = spawn(process.execPath, [BIN, "read", "--wait", "--timeout", "20"], { env: childEnv(), stdio: ["ignore", "ignore", "pipe"] })
   const stderr: Buffer[] = []
   child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk))
-  await until(pendingEnvelope, Boolean)
+  await until(async() => pendingEnvelope("wait"), Boolean)
   const pids = (await exec("pgrep", ["-f", home])).stdout.trim().split("\n").filter((pid) => pid !== "")
   for (const pid of pids) process.kill(Number(pid), "SIGKILL")
   const [code] = await once(child, "exit")
