@@ -34,6 +34,9 @@ the `0.2.0` date records local release preparation, pending publication.
   store. `--as SESSION:TEAMMATE` selects an existing teammate and replaces the old global
   `--session`/`--from` actor overrides. `_notify`, `prune` and `ttt web` are retired with guidance;
   notices are delivered by the daemon. `ttt whoami` reports the SQLite store instead of a board path.
+- Every root command answers `--help` locally, before config, daemon or tmux. `SESSION:TEAMMATE` targets
+  address another durable session, and replies keep that cross-session audience. `ttt migrate` lists
+  untransferred legacy layouts and session records with their exact import commands.
 - Refuse an ambiguous tmux caller: when a pane is linked into more than one session, `ttt` reports the
   conflict instead of choosing a session by focus, row order or readable label.
 - Read configuration from `~/.ttt/config.jsonc` (or `config.json`); `config.jsonc` wins and a malformed

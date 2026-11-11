@@ -50,7 +50,7 @@ ttt --help
 
 Global live link: the command above puts a `ttt` on your PATH that runs the checkout source. Edits
 under `packages/*/src` take effect on the next invocation with no build. Verify with `which ttt` and
-`ttt windows` from outside the checkout (inside any tmux session). Re-run `pnpm add -g .` only if the
+`ttt tmux windows` from outside the checkout (inside any tmux session). Re-run `pnpm add -g .` only if the
 `bin` entry itself changes. Never point the link at `dist/` for development.
 
 Build the package for machines without the checkout:
@@ -192,7 +192,7 @@ ttt ack --all -- cleared      # ack everything at once
 Teammates, the second way — start one that is actually ready before you message it:
 
 ```sh
-ttt create --window REVIEWER --harness claude --cwd ~/proj
+ttt tmux create --window REVIEWER --harness claude --cwd ~/proj
 # created REVIEWER @12 pane %31 (claude, ready after 2.1s)
 ttt send REVIEWER --wait -- 'Review src/wait.ts for lost-wakeup bugs and reply with findings.'
 ```
@@ -200,7 +200,7 @@ ttt send REVIEWER --wait -- 'Review src/wait.ts for lost-wakeup bugs and reply w
 An *agent* is a name with a mailbox whose notifications land in exactly one pane (its seat). Every
 window has a main agent named like the window — it exists the moment the window does, whether or
 not anything there has run ttt. A *second agent* is another ttt user in the same window, named
-`WINDOW-N` or a name given to `ttt create --pane NAME`, stamped on its own pane and
+`WINDOW-N` or a name given to `ttt tmux create --pane NAME`, stamped on its own pane and
 messageable by name. *Registered* means a pane carries the stamp; *unregistered* (tab dot, `(unregistered)`)
 means no pane carries an agent stamp — information, never a refusal: a message to the window lands
 in its first pane. A *scratch window* is a hook-named `W-N`; the only windows `broadcast --all`
@@ -209,7 +209,7 @@ skips.
 ## Identity
 
 Identity is automatic inside tmux: omit `--as` for normal commands.
-`ttt create` registers every new shell, harness, or command pane immediately; no `whoami`
+`ttt tmux create` registers every new shell, harness, or command pane immediately; no `whoami`
 setup step is needed. Use `ttt whoami` only to inspect identity or diagnose a broken runner.
 Outside tmux, or to act as a known teammate deliberately, pass `--as SESSION:TEAMMATE`; it
 selects an existing teammate and never registers one. The old global `--session`/`--from` actor
@@ -218,10 +218,10 @@ overrides are removed. `ttt inbox --from NAME` remains a sender filter.
 ttt has no accounts. Your name is what `ttt whoami` prints as `name:` — your window's name unless
 you registered as a second agent (`WINDOW-N`) in someone's window — and `ttt whoami` prints the
 session, name, window, claim source, pane, and SQLite store path so agents never need raw tmux to
-learn them. Find agents with `ttt windows`, panes with `ttt panes`.
+learn them. Find agents with `ttt tmux windows`, panes with `ttt tmux panes`.
 
 Window names are expected to be unique. When two windows share a name, the lowest window id (`@1` beats
-`@2`) receives the paste. `ttt windows` flags the loser as `(dup of @N)`. Duplicates share one mailbox,
+`@2`) receives the paste. `ttt tmux windows` flags the loser as `(dup of @N)`. Duplicates share one mailbox,
 so either twin can `ttt read` the same messages.
 
 A window named like a command (`send`, `read`, `inbox`, `status`, `thread`, `capture`, `broadcast`,
@@ -276,9 +276,9 @@ Ways to check what happened to something you sent, or to look at another agent's
 | `ttt cancel MESSAGE_ID...` / `ttt cancel --replace KEY` | Retract messages you sent that the recipient has not read. Sender-only; replies included; the same `--replace KEY` you sent with retracts every pending one. A recipient who already read it is reported, not changed. An already-pasted line cannot be un-pasted. |
 | `ttt status MESSAGE_ID` | Per-recipient receipt state and short stamps (`q/n/r/a` = queued/notified/read/acked; a cancelled receipt shows `cancelled` and when), with `by WINDOW` when someone else read, acked, or cancelled. |
 | `ttt thread MESSAGE_ID [--headers-only]` | Every message in the thread, oldest first, with `topic:` and `members:` header. `--headers-only` triages without bodies. |
-| `ttt capture TARGET [--lines N] [--raw] [--grep PATTERN] [--around PATTERN] [--context N]` | Last N lines of the agent's seat (the pane their name resolves to, never the focused one). TUI chrome (borders, spinners, padding) is cleaned; `--raw` skips the cleanup and keeps tmux line wrapping. `--grep` keeps matching lines. `--around` keeps matches plus N context lines each side (default 3). |
-| `ttt windows` | List windows in this session with ids; each window is its main agent. `(you)` marks the caller, `(unregistered)` that nothing there has run ttt yet. |
-| `ttt panes [--window NAME] [--json]` | One line per pane of one window (default: the caller's): index, pane id, the agent seated there or `-`, and what runs (harness, else helper title, else the foreground command), with `(seat)` on the pane a message to the window lands in, `(unregistered)` when that seat is only the first pane standing in, `(dead)`. `--json` prints `{ window, id, panes: [{ index, pane, agent, seat, registered, runs, dead }] }`. |
+| `ttt tmux capture TARGET [--lines N] [--raw] [--grep PATTERN] [--around PATTERN] [--context N]` | Last N lines of the agent's seat (the pane their name resolves to, never the focused one). TUI chrome (borders, spinners, padding) is cleaned; `--raw` skips the cleanup and keeps tmux line wrapping. `--grep` keeps matching lines. `--around` keeps matches plus N context lines each side (default 3). |
+| `ttt tmux windows` | List windows in this session with ids; each window is its main agent. `(you)` marks the caller, `(unregistered)` that nothing there has run ttt yet. |
+| `ttt tmux panes [--window NAME] [--json]` | One line per pane of one window (default: the caller's): index, pane id, the agent seated there or `-`, and what runs (harness, else helper title, else the foreground command), with `(seat)` on the pane a message to the window lands in, `(unregistered)` when that seat is only the first pane standing in, `(dead)`. `--json` prints `{ window, id, panes: [{ index, pane, agent, seat, registered, runs, dead }] }`. |
 | `ttt whoami` | Print your session, name, window, link (`via:`), pane, and SQLite store path. A second agent also gets `window: W (its main agent is W; you are a second agent there)`; on the run that registered a new pane the pane line reads `pane: %id (registered now as NAME: messages to that name land here)`. |
 
 Ways to clean up and to move the board forward across versions:
@@ -419,7 +419,7 @@ vocabulary (agent, seat, second agent, registered, scratch window) is stated in
 | `notifySeconds` | integer | `20` | Batching window for normal messages. |
 | `notifyOverrides` | object | `{}` | Per-window batching windows (`{ NAME: seconds }`), else `notifySeconds`. |
 | `readMax` | integer 1–1,000 | `10` | Default `--max` for `ttt read`. |
-| `capture.lines` | integer >= 1 | `40` | Default `--lines` for `ttt capture`. |
+| `capture.lines` | integer >= 1 | `40` | Default `--lines` for `ttt tmux capture`. |
 | `capture.maxLines` | integer >= 1 | `500` | Upper bound for `--lines`. |
 | `wait.seconds` | integer >= 1 | `120` | Default `--timeout` for `--wait`. |
 | `wait.maxSeconds` | integer >= 1 | `300` | Upper bound for `--timeout`; keeps an agent from freezing indefinitely. |
@@ -438,7 +438,7 @@ vocabulary (agent, seat, second agent, registered, scratch window) is stated in
 unread badges, so agents and humans share one normalized environment. Requires tmux 3.2 or newer.
 Setup creates the session or errors; it never reworks a session that already exists.
 
-`ttt create` and `ttt tmux` share a composition root: no board, no sender identity. `--session NAME` alone is
+`ttt tmux create` and `ttt tmux` share a composition root: no board, no sender identity. `--session NAME` alone is
 allowed before the command; `--from` is rejected; running outside tmux is fine.
 
 | Command | What it does |
@@ -631,8 +631,8 @@ printing `ttt: skipping W-1: scratch window` on stderr.
 
 | Command | What it does |
 |---|---|
-| `ttt create --window NAME\|auto [--shell \| --harness [NAME]] [--ready REGEX\|none] [--ready-timeout SECONDS] [--cwd DIR] [-- COMMAND]` | Creates a detached window and registers its main agent immediately. Defaults to the session's shell. `auto` generates `HARNESS-N` for a harness or `SHELL-N` otherwise, avoiding live windows, agent names, and old mailboxes. Names use the window charset and fit within 12 characters. Existing window or agent names are refused, with no restart or adoption. Prints `created NAME @id pane %id`, adding the harness and ready time when applicable. `--in`, `--horizontal`, and `--size` apply only to panes. |
-| `ttt create --pane [NAME] [--shell \| --harness [NAME]] [--ready REGEX\|none] [--ready-timeout SECONDS] [--in WINDOW] [--horizontal] [--size PERCENT] [--cwd DIR] [-- COMMAND]` | Creates a registered teammate pane, including shells and custom commands. `--in` defaults to your own window; outside tmux it is required. A nameless pane becomes `WINDOW-N` (N starts at 2), avoiding windows, agents, and old mailboxes. Named panes follow the same validation and collision rules as windows. `--horizontal` places it to the right, otherwise below; `--size` is 1..99 percent. Prints `created pane %id in WINDOW (agent NAME[, harness, ready after Ns])`. |
+| `ttt tmux create --window NAME\|auto [--shell \| --harness [NAME]] [--ready REGEX\|none] [--ready-timeout SECONDS] [--cwd DIR] [-- COMMAND]` | Creates a detached window and registers its main agent immediately. Defaults to the session's shell. `auto` generates `HARNESS-N` for a harness or `SHELL-N` otherwise, avoiding live windows, agent names, and old mailboxes. Names use the window charset and fit within 12 characters. Existing window or agent names are refused, with no restart or adoption. Prints `created NAME @id pane %id`, adding the harness and ready time when applicable. `--in`, `--horizontal`, and `--size` apply only to panes. |
+| `ttt tmux create --pane [NAME] [--shell \| --harness [NAME]] [--ready REGEX\|none] [--ready-timeout SECONDS] [--in WINDOW] [--horizontal] [--size PERCENT] [--cwd DIR] [-- COMMAND]` | Creates a registered teammate pane, including shells and custom commands. `--in` defaults to your own window; outside tmux it is required. A nameless pane becomes `WINDOW-N` (N starts at 2), avoiding windows, agents, and old mailboxes. Named panes follow the same validation and collision rules as windows. `--horizontal` places it to the right, otherwise below; `--size` is 1..99 percent. Prints `created pane %id in WINDOW (agent NAME[, harness, ready after Ns])`. |
 | `ttt tmux close NAME` | Kills the window; refuses to close the window the command itself runs in (exit 1). Prints `closed NAME @id`. Stored messages are untouched. Takes any window, registered or not. |
 | `ttt tmux close --pane TARGET` | Kills one pane (`NAME`, `NAME.N`, or `%id`) in the selected session. Refuses the pane the command itself runs in. Closing the last pane closes its window. Message history remains on disk. |
 | `ttt tmux rename OLD NEW` | Renames a window: prints `renamed OLD to NEW @id`, plus `(agent pane %id follows)` when the main agent's stamp moves with the name (second agents keep theirs). Refused, exit 1, when a mailbox would be affected: OLD has one (`OLD has a mailbox; renaming would orphan it. Close OLD and create NEW instead`) or NEW has an old one (`NEW has an old mailbox that OLD would inherit; pick another name`), or when NEW is a live stamp: `agent NEW already exists in S: pane %id of WINDOW`. NEW obeys the 12-char rule. |
@@ -671,13 +671,13 @@ of the window called NAME), NAME.N (`pane_index` N — base-index 1 under the ag
 To prepare teammate shells without starting a harness automatically:
 
 ```sh
-ttt create --window REVIEWER --shell
-ttt create --pane TESTER --in REVIEWER
+ttt tmux create --window REVIEWER --shell
+ttt tmux create --pane TESTER --in REVIEWER
 # Launch claude, opencode2, or another program manually in either shell when ready.
 # Both names are already registered; whoami is optional.
 ```
 
-`ttt tmux open` and `ttt tmux split` have been removed. Use `ttt create`; no aliases remain.
+`ttt tmux open` and `ttt tmux split` have been removed. Use `ttt tmux create`; no aliases remain.
 
 `ttt tmux setup` without `--name`, on a terminal, is a wizard: `Session name:`, then
 `Layout (none, a, b) [none]:` when layouts exist, then `Working directory [cwd]:`. `--layout`/`--cwd`
@@ -731,16 +731,14 @@ tmux panes, then the `TMUX_PANE` environment hint. It never trusts the tmux acti
 human switching panes cannot reassign your identity. `ttt whoami` prints the resolved session,
 name, window, store path, and which link identified you (`via: pid-walk | pane-env | explicit`).
 The PID walk registers the pane it finds, like any first `ttt` run: stamps `@ttt_agent=NAME` on it
-— that stamp, not send history, is where delivery and `ttt capture` look first. A stamp is never
+— that stamp, not send history, is where delivery and `ttt tmux capture` look first. A stamp is never
 cleared by another pane's claim (only the same name elsewhere, as a dedupe); the window's first
 pane stands in for its main agent until registered.
 
-`ttt --session NAME --from WINDOW <command>` runs a command as if from that window, from anywhere.
-The flags only come as a pair; a lone `--from` is rejected. The detached notifier uses them, and
-so should any runner whose tmux environment is broken (wrong `whoami` → prefix every command with
-the pair until the runner is fixed). When overrides match the detected identity, ttt warns
-once on stderr to omit them and still honors them. Different identities and detached callers
-do not warn. For `create` and `tmux`, a matching redundant `--session` warns in the same way.
+`ttt --as SESSION:TEAMMATE <command>` acts as an existing teammate from anywhere. It selects that
+teammate and never creates or rebinds one; an unknown name fails without writes. Detected origin stays
+separate. `ttt tmux` uses `--session NAME` as a local target option, never as an actor override, and
+the old global `--session`/`--from` actor pair is rejected.
 
 ## Agents
 
