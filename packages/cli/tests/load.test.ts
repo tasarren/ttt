@@ -25,10 +25,10 @@ function shape(path: string, total: number, unread: number): void {
   db.function("sha", (text) => sha(String(text)))
   db.exec(`pragma foreign_keys=on; begin;
     insert or ignore into sessions values ('${S}','Load','load','2026-10-01T00:00:00.000Z');
-    insert or ignore into teammates values ${[A, B, C, D].map((t, i) => `('${t!.teammateId}','${S}','T${String(i)}','t${String(i)}','tmux','2026-10-01T00:00:00.000Z')`).join(",")};
+    insert or ignore into teammates (id,session_id,name,name_key,origin,created_at) values ${[A, B, C, D].map((t, i) => `('${t!.teammateId}','${S}','T${String(i)}','t${String(i)}','tmux','2026-10-01T00:00:00.000Z')`).join(",")};
     insert or ignore into runtime_bindings (id,teammate_id,kind,descriptor,active,created_at) values ${BINDINGS.map((b, i) => `('${b}','${[B, C, D][i]!.teammateId}','tmux','${b}',1,'2026-10-01T00:00:00.000Z')`).join(",")};
     create temp table n as with recursive k(i) as (select (select count(*) from messages where source_meta = 'seed') union all select i+1 from k where i+1<${String(total)}) select i from k where i<${String(total)};
-    insert or ignore into threads select printf('ttt-20261001-120000-%08x', i - i%100), '${S}', null, strftime('%Y-%m-%dT%H:%M:%fZ', 1790000000 + i/1000.0, 'unixepoch') from n where i%100 = 0;
+    insert or ignore into threads (id,creator_session_id,subject,created_at) select printf('ttt-20261001-120000-%08x', i - i%100), '${S}', null, strftime('%Y-%m-%dT%H:%M:%fZ', 1790000000 + i/1000.0, 'unixepoch') from n where i%100 = 0;
     insert into messages (id,thread_id,sender_id,created_at,kind,priority,reply_expected,body,body_bytes,body_sha256,source_meta)
       select printf('ttt-20261001-120000-%08x', i), printf('ttt-20261001-120000-%08x', i - i%100), '${A!.teammateId}', strftime('%Y-%m-%dT%H:%M:%fZ', 1790000000 + i/1000.0, 'unixepoch'),
         'message', 'normal', 0, printf('%0200d', i), 200, sha(printf('%0200d', i)), 'seed' from n;
