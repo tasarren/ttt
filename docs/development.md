@@ -21,7 +21,8 @@ Ownership rules:
   tmux; the counts come from the daemon's receipt-neutral directory query.
 - `@ttt/migrations` owns offline JSON import, backup/restore and the untouched legacy source scan.
 - Foundation store: `@ttt/board` owns `src/schema.ts`, `src/database.ts` and generated `migrations/`,
-  exported beside the JSON `Board`. `openWriter` initializes the eleven-table schema and metadata in one
+  exported beside the JSON `Board`, which remains only as an importer test fixture. `openWriter`
+  initializes the eighteen-table schema and metadata in one
   immediate Drizzle transaction; `openReader` cannot create or initialize a store. Callers hold home ownership.
   Both validate the packaged SQL digest and refuse incompatible stores. Synchronous `write` callbacks return
   `{value, changed}` to update the newer-write counter atomically; `read` callbacks enforce `query_only`.
@@ -48,8 +49,7 @@ Ownership rules:
   consent and backup selection. Requested ZIPs are readback-verified before deletion. ZIP32 support is
   limited to 64 MiB source bytes, 8,192 entries and 1,024 UTF-8 bytes per entry name; these are engineering
   limits, not measured capacity. Cleanup without backup does not inherit archive size limits.
-  The library does not replace the existing `ttt migrate` command yet; public flag/prompt wiring and
-  installed-upgrade integration follow their assigned tasks. Board never imports migrations.
+  CLI `commands/migrate.ts` wires these into `ttt migrate`. Board never imports migrations.
 - Store backup/restore (TASK-28): Board's `snapshotStore`, `settleStore` and `replaceIncarnation` own the
   SQLite steps. Migrations' `backup.ts` publishes `ttt.sqlite` then `manifest.json` (no replace) and
   `verifyBackup` checks it; `restore.ts` owns the `recovery/restore.json` phase record
@@ -124,7 +124,7 @@ stripping. No enums, namespaces, or parameter properties.
 pnpm install
 pnpm run typecheck   # server and UI TypeScript projects
 pnpm run lint        # eslint (stylistic + typescript-eslint strict, copied from the harness workspace)
-pnpm run check:code  # test share <= 15% and zero-threshold duplicate detection
+pnpm run check:code  # test share <= 20% and zero-threshold duplicate detection
 pnpm run test        # vitest run (packages/*/tests/*.test.{ts,mjs})
 pnpm run build       # CLI, tmux library, Vue UI library, and Webapp client/SSR
 pnpm run check       # all of the above, in order
@@ -164,7 +164,7 @@ The required `check` job aggregates the matrix and succeeds only when every vers
 
 The verify image includes the minimal vendored density auditor and checksum-pinned `scc` executable.
 `check:code` runs `.orchestrator/scripts/check-test-share.mjs`, which reads
-`agent-loader codebase-audit report --format=json` and fails when test code exceeds 15% of all code (DEC-127),
+`agent-loader codebase-audit report --format=json` and fails when test code exceeds 20% of all code (DEC-127 and its 2026-11-11 addendum),
 then jscpd with the copied harness configuration. Keep tests few and scenario-based: one test per behavior a
 user or package depends on, with real files, SQLite, daemons and private tmux servers at those boundaries. Its source/dependency hashes and local-only provenance are recorded under
 `.orchestrator/vendor/density/`. Clean verification does not need the external harness checkout.
@@ -230,12 +230,11 @@ pasted; the wait returns the mail itself. No receipt changes on timeout.
 
 ## Tests
 
-`node:test`, no framework. Unit tests inject a fake tmux runner or a temp `sessionRoot`.
-Two e2e suites, each on its own private tmux server socket: `packages/tmux/tests/e2e.test.ts`
-(`tmux -L ttt-tmux-e2e-<pid>`, the package verbs) and `packages/cli/tests/e2e.test.ts`
-(`tmux -L ttt-e2e-<pid>`, the real CLI from source with the environment tmux gives a process
-inside a pane (`TMUX`, `TMUX_PANE`, plus a temp `TTT_HOME` with `notifySeconds: 1`), asserting on
-`capture-pane` output and board files). Neither touches your own tmux session. The CLI e2e declares
+Vitest scenario tests, with test code at most 20% of all code (`pnpm run check:code:density`).
+Tests that need tmux start a private server socket: `packages/tmux/tests/tmux.test.ts` (the package
+adapter) and `packages/cli/tests/e2e.test.ts` (the real CLI from source with the environment tmux gives
+a process inside a pane (`TMUX`, `TMUX_PANE`, plus a temp `TTT_HOME` with `notifySeconds: 1`), asserting
+on `capture-pane` output and the SQLite store). Neither touches your own tmux session. The CLI e2e declares
 a `shell` harness in its settings file (`bin sh`, a prompt regex), so its opens never depend on the
 machine's `harnesses` section, and covers the seat model end to end ("delivery targets the seat: a
 stamp, else the first pane; a second pane becomes WINDOW-N, never the window's name").
@@ -244,7 +243,7 @@ stamp, else the first pane; a second pane becomes WINDOW-N, never the window's n
 
 1. Add the field to `Settings` and `defaultSettings()` in `packages/cli/src/settings.ts`.
 2. Add its key to the matching `section(...)` known-key list and read it with `int`/`text_`.
-3. Thread it to its consumer through `Context` (or `TmuxOptions` / `BoardOptions` if it belongs there).
+3. Thread it to its consumer through `Context` (or `TmuxOptions` if it belongs there).
 4. Document it in the README table and cover it in `settings.test.ts`.
 
 ## Adding a command

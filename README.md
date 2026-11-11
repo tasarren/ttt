@@ -61,7 +61,7 @@ node packages/cli/dist/ttt.mjs --help
 ```
 
 `pnpm pack` in `packages/cli` produces a tarball with one `ttt` bin at `dist/ttt.mjs`, an internal
-`dist/database.mjs` module, the daemon worker `dist/daemon-worker.mjs`, shared `dist/boundary.mjs` code and
+`dist/database.mjs` module, the daemon worker `dist/daemon-worker.mjs`, a shared `dist/database2.mjs` chunk and
 generated SQL/snapshot files under `migrations/`. Keep the complete package
 directory together; copying only `ttt.mjs` does not include the store resources. The internal module is
 not a second command. Message commands now run through the daemon and SQLite store; the JSON board
@@ -444,7 +444,7 @@ allowed before the command; `--from` is rejected; running outside tmux is fine.
 | Command | What it does |
 |---|---|
 | `ttt tmux setup --name SESSION [--profile agents] [--cwd DIR] [--layout NAME]` | Create a detached session and normalize it with the profile. With `--layout`, builds the layout's windows inside the session and prints `layout NAME: N windows created[, skipped X, Y]` before the attach hint. `--cwd` overrides the layout's cwd; `--profile` overrides the layout's profile. Prints `ttt: session S set up with profile agents: N options pinned, hook after-new-window installed.`, then `attach with: tmux attach -t S`, plus `note: ...` lines for assert-only options that are off-profile. Errors: session exists (exit 1), bad name (exit 2, same charset rule as window names), unknown profile (exit 2), missing `--name` (exit 2). Any failure after the session was created kills the session again and exits 1. |
-| `ttt tmux save NAME [--force]` | Save the current session as layout `NAME` under `~/.ttt/layouts/`. Prints `saved N windows to <path>`. Refuses to overwrite without `--force` (exit 1). |
+| `ttt tmux save NAME [--force]` | Save the current session as layout `NAME` in the application store. Prints `saved N windows to layout NAME (revision R)`. Refuses to overwrite without `--force` (exit 1). |
 | `ttt tmux restore NAME [--as SESSION] [--cwd DIR]` | Shortcut for `ttt tmux setup --name <SESSION or NAME> --layout NAME`. See [Layouts](#layouts) for board semantics. |
 | `ttt tmux layouts [--json]` | List saved layouts, one name per line (or a JSON array). Empty: `ttt: no layouts saved yet (ttt tmux save NAME).` |
 | `ttt tmux tree [--json]` | Live session > window > pane view: `S $id [(attached)]`, then `  index:name @id [*]`, then `    index %id command cwd [agent=..., harness=..., seat (unregistered), dead, active]` — `seat (unregistered)` on the pane standing in for a window's main agent before anything there has run ttt. `--json` prints the `TreeSession` object. Needs `--session S` when run outside tmux. |
