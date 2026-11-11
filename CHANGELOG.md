@@ -22,6 +22,12 @@ the `0.2.1` date records local release preparation, pending publication.
 
 ### Added
 
+- `ttt threads` lists a session's threads, newest activity first, with state, counts, original poster
+  and participants. Filters: `--state open|closed|stale`, `--with NAME`, `--op NAME`. New setting
+  `staleMinutes` (default 15, `0` disables) sets when a quiet thread is stale.
+- `ttt thread ID --title TEXT`, `--close` and `--reopen` let any participant title, close or reopen a
+  thread; other teammates fail `NOT_PARTICIPANT`. A plain reply to a closed thread fails `THREAD_CLOSED`;
+  `ttt reply ID --reopen` reopens and replies in one step. An untitled thread shows its first body line.
 - `ttt tmux create ... --standalone` creates a window or pane with no teammate, no stamp and no
   registration. It is never a mail target and refuses `--harness`.
 

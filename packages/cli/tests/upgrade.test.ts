@@ -31,7 +31,8 @@ const run = async(bin: string, args: string[], env: NodeJS.ProcessEnv, cwd: stri
   }
 }
 
-test("ACC-40 a v0.2.1 store and its backup upgrade once on daemon start and keep every row", async() => {
+/** ACC-40 body, run against the source bin here and the packed bin in the release test. */
+async function upgradesV1Store(bin: string): Promise<void> {
   const home = await mkdtemp(join(tmpdir(), "ttt-acc40-"))
   const path = join(home, "ttt.sqlite")
   const [initial] = readMigrationFiles({ migrationsFolder: fileURLToPath(new URL("../../board/migrations/", import.meta.url)) })
@@ -67,9 +68,9 @@ test("ACC-40 a v0.2.1 store and its backup upgrade once on daemon start and keep
   const meta = (): unknown => read((db) => db.prepare("select schema_version, schema_digest, write_count from store_meta").get())
   const upgraded = { schema_version: SCHEMA_VERSION, schema_digest: SCHEMA_DIGEST, write_count: 4 }
   const start = async(): Promise<void> => {
-    const started = await run(BIN, ["daemon", "start"], { ...process.env, TTT_HOME: home }, home)
+    const started = await run(bin, ["daemon", "start"], { ...process.env, TTT_HOME: home }, home)
     assert.match(started.stdout, /"kind":"ready"/)
-    await run(BIN, ["daemon", "stop"], { ...process.env, TTT_HOME: home }, home)
+    await run(bin, ["daemon", "stop"], { ...process.env, TTT_HOME: home }, home)
   }
   try {
     await start()
@@ -80,13 +81,15 @@ test("ACC-40 a v0.2.1 store and its backup upgrade once on daemon start and keep
     await start()
     assert.deepEqual([meta(), read(fingerprint)], [upgraded, before], "the migration applies once")
     // A v1 backup stays restorable and upgrades on the next open.
-    await run(BIN, ["db", "restore", backup], { ...process.env, TTT_HOME: home }, home)
+    await run(bin, ["db", "restore", backup], { ...process.env, TTT_HOME: home }, home)
     assert.equal(read((db) => db.prepare("select schema_version from store_meta").get())?.["schema_version"], 1)
     await start()
     assert.deepEqual([read(fingerprint), read((db) => db.prepare("select count(*) as n from threads where root_sender_id is not null").get())],
       [before, { n: 1 }])
   } finally { await rm(home, { recursive: true, force: true }) }
-})
+}
+
+test("ACC-40 a v0.2.1 store and its backup upgrade once on daemon start and keep every row", () => upgradesV1Store(BIN))
 
 test("a packed v0.2.0 home upgrades offline, keeps receipts and survives backup and restore", { timeout: 300_000 }, async() => {
   const oldInput = process.env["TTT_V020_TARBALL"]
@@ -110,11 +113,13 @@ test("a packed v0.2.0 home upgrades offline, keeps receipts and survives backup 
     for (const asset of ["package/dist/ttt.mjs", "package/dist/database.mjs", "package/dist/daemon-worker.mjs", "package/skills/ttt/SKILL.md"]) {
       assert.ok(entries.includes(asset), asset)
     }
-    assert.ok(entries.some((entry) => /^package\/migrations\/[^/]+\/migration\.sql$/.test(entry)), "generated migration asset")
+    assert.deepEqual(entries.filter((entry) => entry.endsWith("/migration.sql")).sort(),
+      ["package/migrations/20261111011203_initial/migration.sql", "package/migrations/20261111205429_thread_lifecycle/migration.sql"])
     await exec("tar", ["-xzf", join(pack, tarball), "-C", candidate])
     const oldBin = join(old, "package", "dist", "ttt.mjs")
     const newBin = join(candidate, "package", "dist", "ttt.mjs")
     assert.match((await run(newBin, ["--help"], { ...process.env, TTT_HOME: home }, work)).stdout, /ttt tmux/)
+    await upgradesV1Store(newBin)
 
     await tmux("-f", "/dev/null", "new-session", "-d", "-s", "work", "-n", "A", "-x", "120", "-y", "40", "sh")
     await tmux("new-window", "-t", "work", "-n", "B", "sh")

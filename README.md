@@ -218,7 +218,7 @@ ttt has no accounts. Your name is what `ttt whoami` prints as `name:`; it also p
 window and pane, so agents never need raw tmux to learn them. Find agents with `ttt tmux windows`,
 panes with `ttt tmux panes`.
 
-A window named like a command (`send`, `read`, `inbox`, `status`, `thread`, `capture`, `broadcast`,
+A window named like a command (`send`, `read`, `inbox`, `status`, `thread`, `threads`, `capture`, `broadcast`,
 `reply`, `whoami`, `rename`, `migrate`, `tmux`) needs the explicit `ttt send` form. The
 shorthand `ttt NAME -- MESSAGE` resolves the command first.
 
@@ -247,7 +247,7 @@ Ways to send something:
 |---|---|
 | `ttt send TARGET [options] -- MESSAGE` | Queue a message for window `TARGET`. `ttt TARGET -- MESSAGE` is a shorthand. |
 | `ttt send TARGET [options] --file PATH` | Same, body read from a file. With neither `--` nor `--file`, the body is read from stdin. |
-| `ttt reply MESSAGE_ID [--to sender\|receiver\|both\|thread] [options] -- MESSAGE` | Reply in the same thread. Default audience is the original sender; `--to thread` reaches every participant. Open group threads with `broadcast` + `--subject`, continue with `--to thread`. |
+| `ttt reply MESSAGE_ID [--to sender\|receiver\|both\|thread] [--reopen] [options] -- MESSAGE` | Reply in the same thread. Default audience is the original sender; `--to thread` reaches every participant. Open group threads with `broadcast` + `--subject`, continue with `--to thread`. A plain reply to a closed thread fails `THREAD_CLOSED` and changes nothing; `--reopen` reopens it and replies in one step (participants only, else `NOT_PARTICIPANT`). |
 | `ttt broadcast TARGET... [options] -- MESSAGE` | One message, several recipients. |
 | `ttt broadcast --all [options] -- MESSAGE` | Every other window in the session. |
 
@@ -269,7 +269,9 @@ Ways to check what happened to something you sent, or to look at another agent's
 |---|---|
 | `ttt cancel MESSAGE_ID...` / `ttt cancel --replace KEY` | Retract messages you sent that the recipient has not read. Sender-only; replies included; the same `--replace KEY` you sent with retracts every pending one. A recipient who already read it is reported, not changed. An already-pasted line cannot be un-pasted. |
 | `ttt status MESSAGE_ID` | Per-recipient receipt state and short stamps (`q/n/r/a` = queued/notified/read/acked; a cancelled receipt shows `cancelled` and when), with `by NAME` (the acting teammate) when someone else read, acked, or cancelled, and `expired` for mail past its TTL. |
-| `ttt thread MESSAGE_ID [--headers-only]` | Every message in the thread, oldest first, with `topic:` and `members:` header. `--headers-only` triages without bodies. |
+| `ttt thread MESSAGE_ID [--headers-only]` | Every message in the thread, oldest first, with `topic:` and `members:` header and the thread state. An untitled thread shows its first body line as a fallback. `--headers-only` triages without bodies. |
+| `ttt thread MESSAGE_ID --title TEXT \| --close \| --reopen` | Set the title (last writer wins), close or reopen the thread. Any participant may; others fail `NOT_PARTICIPANT`. Repeating the current state succeeds with no change. |
+| `ttt threads [--session S] [--state open\|closed\|stale] [--with NAME] [--op NAME] [--max N] [--json]` | Threads of the session, newest activity first, with state, message and unread counts, the original poster and participants. `stale` means no message for `staleMinutes`. `--with` filters by participant, `--op` by original poster. |
 | `ttt tmux capture TARGET [--lines N] [--raw] [--grep PATTERN] [--around PATTERN] [--context N]` | Last N lines of the agent's seat (the pane their name resolves to, never the focused one). TUI chrome (borders, spinners, padding) is cleaned; `--raw` skips the cleanup and keeps tmux line wrapping. `--grep` keeps matching lines. `--around` keeps matches plus N context lines each side (default 3). |
 | `ttt tmux windows` | One line per window in this session: name, id and the agents seated in it (`-` for none); `(you)` marks the caller. |
 | `ttt tmux panes [--window NAME] [--json]` | One line per pane of one window (default: the caller's): index, pane id, the agent stamped there or `-`, and what runs (harness, else helper title, else the foreground command), with `(dead)`. `--json` prints `{ window, id, panes: [{ index, pane, agent, runs, dead }] }`. |
@@ -298,6 +300,15 @@ Message options (for `send`, `reply`, `broadcast`):
 Exit codes: `0` ok (including `--wait` timeouts and `doctor` warnings), `1` runtime failure (tmux,
 board, dead pane, no client, `doctor` FAIL or `--strict` warn), `2` usage, settings, or layout-file
 errors.
+
+Thread and name errors (exit 1, nothing is sent or changed):
+
+| Code | When |
+|---|---|
+| `THREAD_CLOSED` | Plain reply to a closed thread. Use `ttt reply ID --reopen`. |
+| `NOT_PARTICIPANT` | Title, close or reopen of a thread you never sent to or received from. |
+| `RENAMED` | The target is a previous name; the error names the current name and ID. |
+| `IDENTITY_CONFLICT` | Rename to a current or previous name of another teammate in the session. |
 
 ## How it works
 
@@ -385,6 +396,7 @@ vocabulary (agent, seat, scratch name) is stated in
   "notifySeconds": 20,
   "notifyOverrides": {},                  // per-window batching windows, e.g. { "WATCHER": 10 }
   "readMax": 10,
+  "staleMinutes": 15,     // ttt threads marks a thread stale after this quiet time; 0 disables
   "capture": { "lines": 40, "maxLines": 500 },
   "wait": {
     "seconds": 120,         // default --timeout for --wait
@@ -412,7 +424,8 @@ vocabulary (agent, seat, scratch name) is stated in
 |---|---|---|---|
 | `notifySeconds` | integer | `20` | Batching window for normal messages. |
 | `notifyOverrides` | object | `{}` | Per-window batching windows (`{ NAME: seconds }`), else `notifySeconds`. |
-| `readMax` | integer 1–1,000 | `10` | Default `--max` for `ttt read`. |
+| `readMax` | integer 1–1,000 | `10` | Default `--max` for `ttt read` and `ttt threads`. |
+| `staleMinutes` | integer >= 0 | `15` | `ttt threads` marks a thread stale after this many minutes without a message; `0` disables. Delivery never reads it. |
 | `capture.lines` | integer >= 1 | `40` | Default `--lines` for `ttt tmux capture`. |
 | `capture.maxLines` | integer >= 1 | `500` | Upper bound for `--lines`. |
 | `wait.seconds` | integer >= 1 | `120` | Default `--timeout` for `--wait`. |

@@ -50,7 +50,7 @@ common tasks:
 usage:
   ttt send TARGET [options] -- 'MESSAGE'        ttt TARGET -- 'MESSAGE' (shorthand)
   ttt send TARGET [options] --file PATH         (or pipe the body on stdin)
-  ttt reply MESSAGE_ID [--to sender|receiver|both|thread] [options] -- 'MESSAGE'
+  ttt reply MESSAGE_ID [--to sender|receiver|both|thread] [--reopen] [options] -- 'MESSAGE'
   ttt broadcast TARGET... [options] -- 'MESSAGE'  ttt broadcast --all [options] -- 'MESSAGE'
   ttt ack MESSAGE_ID ['NOTE']                   ttt ack --all [-- 'NOTE']
   ttt cancel MESSAGE_ID... | ttt cancel --replace KEY
@@ -61,6 +61,8 @@ usage:
   ttt inbox [--count]                           ttt inbox --detail [--max COUNT] [--from NAME]
   ttt status MESSAGE_ID
   ttt thread MESSAGE_ID [--headers-only]
+  ttt thread MESSAGE_ID --title TEXT | --close | --reopen
+  ttt threads [--state open|closed|stale] [--with NAME] [--op NAME] [--max N] [--json]
   ttt whoami
   ttt rename NEWNAME                            rename yourself (alias: ttt whoami --rename NEWNAME)
   ttt migrate [--dry-run] [--force] [--cleanup] [--backup]
@@ -89,7 +91,7 @@ Normal messages are queued. A target gets one notification per burst and reads t
 A pane stamped with "ttt read --gui" seats a GUI app that has no reader on its console; notification
 pastes are suppressed there and mail waits unread until a background "ttt read" picks it up. ACK is board state only; it sends nothing, and an ACK note on a message that expected a reply warns you to use "ttt reply" instead. Cancel retracts a message you sent from recipients who had not read it; the same --replace KEY you sent with retracts every pending one. Settings: ~/.ttt/config.jsonc
 Shorthand "ttt TARGET -- MESSAGE" sends; a window named like a command (send, read, inbox,
-status, thread, cancel, broadcast, reply, whoami, rename, migrate, tmux, config) needs the explicit "ttt send" form.
+status, thread, threads, cancel, broadcast, reply, whoami, rename, migrate, tmux, config) needs the explicit "ttt send" form.
 Identity is automatic inside tmux (PID ancestry, then TMUX_PANE) and never uses the active window.
 Outside tmux, or to act as a known teammate deliberately, pass --as SESSION:TEAMMATE. It selects
 an existing teammate and never registers one.

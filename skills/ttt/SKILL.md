@@ -62,6 +62,10 @@ When you have nothing else to do, wait instead of ending your turn:
 | Retract a stale message you sent | `ttt cancel MESSAGE_ID` (only while unread; `ttt cancel --replace KEY` retracts every pending one). The recipient's next `ttt read` says `(N cancelled)` instead of showing it |
 | Check delivery | `ttt status MESSAGE_ID` (`q/n/r/a` = queued/notified/read/acked; `cancelled` when retracted; `by WINDOW` when someone else read, acked, or cancelled) |
 | Full thread | `ttt thread MESSAGE_ID` (header shows `topic:` + `members:`; `--headers-only` to triage) |
+| List threads | `ttt threads` (newest first; `--state open\|closed\|stale`, `--with NAME`, `--op NAME`) |
+| Title, close or reopen a thread you took part in | `ttt thread ID --title 'text'`, `ttt thread ID --close`, `ttt thread ID --reopen` |
+| Answer in a closed thread | `ttt reply ID --reopen -- 'answer'` (a plain reply fails `THREAD_CLOSED`) |
+| Rename yourself | `ttt rename NEWNAME` (your window follows; the old name answers `RENAMED` with your new name) |
 | Peek at another agent's screen | `ttt tmux capture NAME --lines 40` (their seat, never the focused one; `--grep PATTERN`, or `--around PATTERN --context N`; TUI chrome is cleaned unless `--raw`) |
 | Who/where am I (session, name, window, pane) | `ttt whoami` (wrong window = broken runner env) |
 | Who sits where in a window | `ttt tmux panes` (your window) or `ttt tmux panes --window NAME` |
@@ -81,7 +85,8 @@ When you have nothing else to do, wait instead of ending your turn:
 | Drive a program in a teammate's pane | `ttt tmux type` / `ttt tmux press` (never for messages — those go through `ttt send`) |
 | Show something to the human | `ttt tmux popup` / `ttt tmux flash` |
 | Remove a window | `ttt tmux close` |
-| Rename a window | `ttt tmux rename OLD NEW` (the window only; agents keep their names) |
+| Rename a window with no agent | `tmux rename-window -t OLD NEW` (rename yourself with `ttt rename`) |
+| A plain window or pane that is not a teammate | `ttt tmux create --window NAME --standalone -- COMMAND` |
 
 ## Cheapest forms
 
