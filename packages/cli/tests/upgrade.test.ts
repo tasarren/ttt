@@ -45,6 +45,11 @@ test("a packed v0.2.0 home upgrades offline, keeps receipts and survives backup 
     await exec("pnpm", ["--filter", "@tasarren/ttt", "pack", "--pack-destination", pack], { cwd: root })
     const [tarball] = (await readdir(pack)).filter((name) => name.endsWith(".tgz"))
     assert.ok(tarball !== undefined)
+    const entries = (await exec("tar", ["-tzf", join(pack, tarball)])).stdout.split("\n")
+    for (const asset of ["package/dist/ttt.mjs", "package/dist/database.mjs", "package/dist/daemon-worker.mjs", "package/skills/ttt/SKILL.md"]) {
+      assert.ok(entries.includes(asset), asset)
+    }
+    assert.ok(entries.some((entry) => /^package\/migrations\/[^/]+\/migration\.sql$/.test(entry)), "generated migration asset")
     await exec("tar", ["-xzf", join(pack, tarball), "-C", candidate])
     const oldBin = join(old, "package", "dist", "ttt.mjs")
     const newBin = join(candidate, "package", "dist", "ttt.mjs")
