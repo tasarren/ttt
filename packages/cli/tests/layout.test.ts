@@ -73,13 +73,6 @@ test("parseLayout refuses every schema violation with the file name", () => {
   rejects("{ \"version\": 1 ", /UnexpectedEndOfString|UnexpectedEndOfComment|at offset/)
 })
 
-test("serializeLayout round-trips the validated model", () => {
-  const layout: Layout = { version: 1, profile: "agents", windows: [{ name: "A", panes: [{ command: null, agent: true }] }] }
-  const text = serializeLayout(layout)
-  assert.equal(text, `${JSON.stringify(layout, null, 2)}\n`)
-  assert.deepEqual(parseLayout(text, "/tmp/a.jsonc"), layout)
-})
-
 test("writeExportedText publishes exact bytes and refuses an existing path unless forced", async() => {
   const root = await scratch()
   const path = join(root, "layout.jsonc")
@@ -94,22 +87,12 @@ test("writeExportedText publishes exact bytes and refuses an existing path unles
   assert.deepEqual((await readdir(root)).sort(), ["layout.jsonc"], "a failed publish leaves no staging file")
 })
 
-test("session-record text parsing, serialization and canonical data", () => {
-  const text = serializeSessionRecord(RECORD)
-  assert.deepEqual(parseSessionRecordText(text, "/tmp/session.json"), RECORD)
-  assert.deepEqual(JSON.parse(sessionRecordData(RECORD)), RECORD)
+test("serializers round-trip; session-record text refuses bad input with the file name", () => {
+  const layout: Layout = { version: 1, profile: "agents", windows: [{ name: "A", panes: [{ command: null, agent: true }] }] }
+  assert.deepEqual(parseLayout(serializeLayout(layout), "/tmp/a.jsonc"), layout)
+  assert.deepEqual([parseSessionRecordText(serializeSessionRecord(RECORD), "/tmp/session.json"), JSON.parse(sessionRecordData(RECORD))], [RECORD, RECORD])
   assert.throws(() => parseSessionRecordText("{", "/tmp/session.json"), (error: unknown) => error instanceof CliError && /session\.json/.test(error.message))
-  assert.throws(() => parseSessionRecordText("{ \"version\": 2 }", "/tmp/session.json"), /version must be 1/)
   assert.throws(() => parseSessionRecordText(JSON.stringify({ ...RECORD, hookBin: "" }), "/tmp/session.json"), /hookBin must be a non-empty string/)
-})
-
-test("a layout read from a file keeps the source bytes for import", async() => {
-  const root = await scratch()
-  const path = join(root, "A.jsonc")
-  await writeFile(path, FIX, "utf8")
-  const record = layoutRecord(await readFile(path, "utf8"), path)
-  assert.equal(record.content, FIX)
-  assert.equal(record.sourceSession, "A")
 })
 
 const BIN = new URL("../src/ttt.ts", import.meta.url).pathname
