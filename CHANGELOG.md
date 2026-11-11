@@ -12,21 +12,23 @@ the `0.2.0` date records local release preparation, pending publication.
   replaced store, preserves `run/owner.db` and pending envelopes, and blocks daemon intake until an
   interrupted restore is resumed.
 - Durable local request envelopes and `recover list`, `recover show` and exact `recover retry` commands.
-  List/show do not start the daemon or consume mail. Failed output preserves recovery evidence. Ordinary
-  message commands remain on JSON until their separate cutover.
-- Internal migration guards for in-place force rebuilds, supported legacy config copying and optional
-  verified ZIP backup/source cleanup. Newer protected writes block rebuilds. The public migration command
-  retains its existing behavior until its separate cutover.
-- Versioned internal daemon transport with bounded queues, fair admission, exact replay and validated body
-  streams. Existing message commands still use JSON until their separate cutover.
-- Atomic offline JSON import through the internal migrations library, with source preservation and an
-  eleven-table schema including provenance. The public migration command is not switched yet.
+  List/show do not start the daemon or consume mail. Failed output preserves recovery evidence.
+- `ttt migrate [--dry-run] [--force] [--cleanup] [--backup]`: atomic offline import of the v0.2.0
+  `boards/` tree into the SQLite store, with unchanged sources and provenance. `--force` rebuilds only
+  when no newer protected write exists. Supported legacy settings copy only to an absent new config.
+  `--cleanup` deletes sources only with consent; `--backup` writes a verified ZIP first.
+- Versioned daemon transport with bounded queues, fair admission, exact replay and validated body streams.
+- Waits keep their original deadline and expectation across reconnect; one live claimant per wait,
+  idle ramp and cap, and `MUTUAL_WAIT` refusal for two crossing reply waits.
+- Daemon-owned notice delivery: receipt-neutral notice lookup and tmux pastes that keep the original
+  batch time and retry without marking mail read.
+- `ttt tmux layout import/export` and `ttt tmux record import/export` move layouts and saved session
+  records into the application store with revision checks.
 - Local read-only `config show` and `config validate` commands. They validate the selected config without
   starting a daemon, using tmux, creating a missing home or rewriting files. Their help works with invalid config.
 - Shared SQLite-owner lifecycle commands: `daemon start`, `status`, `stop`, `restart`, and foreground
   `--daemon`. Startup uses canonical-home ownership and a temporary guardian; instance-targeted control
-  remains available when the application store cannot be opened. Existing message commands remain on
-  their JSON implementation until the separate command cutover.
+  remains available when the application store cannot be opened.
 
 ### Changed
 

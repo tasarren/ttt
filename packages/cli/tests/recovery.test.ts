@@ -141,10 +141,10 @@ test("ACC-24 waits: one live claimant, watch wake, disconnect release, restart k
     assert.deepEqual(await pending(), [], "the timed-out chain left nothing")
     // Lost output after the linked read committed: resume shows the arrival, never reads again, and removes the whole chain.
     const lost = new RecoveryOutput(new Writable({ write(chunk: Buffer, _e, done) { done(/"items":\[\{/.test(chunk.toString()) ? new Error("closed") : null) } }))
-    const arrival = waitDurably({ store: recovery, connection: await DaemonConnection.open(home), output: lost, request: opening(null), read: { max: 10, latest: false } })
+    const arrival = assert.rejects(waitDurably({ store: recovery, connection: await DaemonConnection.open(home), output: lost, request: opening(null), read: { max: 10, latest: false } }), /not delivered; recovery record retained/)
     await sleep(300)
     await executeDurably({ store: recovery, connection: await DaemonConnection.open(home), output: sink, request: send(store, "kept") })
-    await assert.rejects(arrival, /not delivered; recovery record retained/)
+    await arrival
     const saved = (await recovery.list()).items.find((i) => i.op === "wait")!
     lines.length = 0
     await continueWait({ store: recovery, connection: await DaemonConnection.open(home), output: sink, saved: await recovery.load(saved.requestId!, incarnation), read: { max: 10, latest: false } })

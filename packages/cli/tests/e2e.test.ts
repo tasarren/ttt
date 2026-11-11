@@ -183,10 +183,10 @@ async function pendingEnvelope(op: string, linked: boolean | null = null): Promi
 test("a killed waiter leaves a recoverable envelope; show reads the retained result and retry does not resend", async() => {
   const child = spawn(process.execPath, [BIN, "send", "B", "--wait", "--timeout", "20", "--", "killed wait"], { env: childEnv() })
   const id = await until(async() => pendingEnvelope("send"), Boolean)
+  await until(async() => ttt("A", "recover", "show", id!), (shown) => /"kind":"retained"|"outcome":"observed"/.test(shown)) // daemon has it before the kill
   child.kill("SIGKILL")
   await once(child, "exit")
-  const shown = await ttt("A", "recover", "show", id!)
-  assert.match(shown, /"kind":"retained"|"outcome":"observed"/)
+  assert.match(await ttt("A", "recover", "show", id!), /"kind":"retained"|"outcome":"observed"/)
   await ttt("A", "recover", "retry", id!)
   const batch = await ttt("B", "read")
   assert.equal((batch.match(/killed wait/g) ?? []).length, 1)
