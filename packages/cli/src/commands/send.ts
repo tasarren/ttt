@@ -54,7 +54,6 @@ export const reply: Handler = async(argv, ctx) => {
   if (!AUDIENCES.includes(values.to)) throw usageError("--to must be sender, receiver, both, or thread")
   if (values.subject !== undefined) throw usageError("--subject is set on the thread root only")
   const audience = await replyAudience(ctx, originalId, values.to)
-  audience.delete(ctx.senderName.toLowerCase())
   if (audience.size === 0) throw new CliError(`message ${originalId} has no reply audience other than yourself`)
   await deliver(ctx, { targets: [...audience], kind: MessageKind.Reply, op: "reply", inReplyTo: originalId }, values, body)
 }
@@ -62,16 +61,20 @@ export const reply: Handler = async(argv, ctx) => {
 async function replyAudience(ctx: Context, messageId: string, to: string): Promise<Set<string>> {
   const status = await queryStatus(ctx, messageId)
   const audience = new Set<string>()
+  const add = (view: { session: string; teammate: string }): void => {
+    const qualified = view.session.toLowerCase() === ctx.session.toLowerCase() ? view.teammate : `${view.session}:${view.teammate}`
+    if (qualified.toLowerCase() !== ctx.senderName.toLowerCase()) audience.add(qualified)
+  }
   if (to === "thread") {
     const thread = await queryThread(ctx, messageId)
     for (const item of thread.messages) {
-      audience.add(item.sender.teammate)
-      for (const recipient of item.recipients) audience.add(recipient.teammate)
+      add(item.sender)
+      for (const recipient of item.recipients) add(recipient)
     }
     return audience
   }
-  if (to !== "receiver") audience.add(status.message.sender.teammate)
-  if (to !== "sender") for (const recipient of status.message.recipients) audience.add(recipient.teammate)
+  if (to !== "receiver") add(status.message.sender)
+  if (to !== "sender") for (const recipient of status.message.recipients) add(recipient)
   return audience
 }
 
