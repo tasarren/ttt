@@ -12,7 +12,7 @@ import { continueWait, executeDurably, waitDurably } from "../src/client/invoke.
 import { RecoveryOutput } from "../src/client/output.ts"
 import { RecoveryStore } from "../src/client/recovery.ts"
 import { DaemonConnection } from "../src/client/connection.ts"
-import { BOB, connect, dispose, seededHome, send, status, ttt } from "./fixtures/daemon.ts"
+import { ALICE, BOB, connect, dispose, pids, released, seededHome, send, status, ttt } from "./fixtures/daemon.ts"
 import type { Frame } from "./fixtures/daemon.ts"
 
 type Show = { local: { kind: string; reason?: string }; server: { kind: string; current?: string } }
@@ -94,6 +94,15 @@ test("ACC-24 waits: one live claimant, watch wake, disconnect release, restart k
     await sleep(100)
     const taken = await raw(rivals[0]!, "wait-claim", { actor: BOB, waitId: held.input.waitId }) as { result: { data: { generation: number } } }
     assert.equal(taken.result.data.generation, 1, "disconnect during a parked watch releases the claim")
+    // Crossing send-with-wait on two sockets: one admitted, the other refused with no message; any-mail waits never refuse.
+    const asking = (actor: typeof BOB, target: typeof BOB) => ({ ...send(store, "").input, actor, targets: [target], body: "x", wait: { waitId: randomUUID(), seconds: 60 } })
+    const messages = () => { const db = new DatabaseSync(join(home, "ttt.sqlite"), { readOnly: true }); try { return (db.prepare("select count(*) as n from messages").get() as { n: number }).n } finally { db.close() } }
+    assert.equal((await raw(rivals[1]!, "send", asking(ALICE, BOB)))["outcome"], "committed")
+    const before = messages()
+    assert.equal((await raw(rivals[2]!, "send", asking(BOB, ALICE)))["code"], "MUTUAL_WAIT")
+    assert.equal(messages(), before, "the refused send commits nothing")
+    assert.equal((await raw(rivals[2]!, "send", asking(ALICE, BOB)))["outcome"], "committed", "Bob's any-mail wait does not refuse")
+    assert.equal((await raw(rivals[2]!, "read", { actor: BOB, max: 10, latest: false, only: null, audit: null }) as { result: { data: { items: unknown[] } } }).result.data.items.length, 2)
     for (const r of rivals) r.end()
     const twice = await DaemonConnection.open(home)
     const parked = twice.call({ type: "watch", timeoutMs: 200 })
@@ -123,6 +132,39 @@ test("ACC-24 waits: one live claimant, watch wake, disconnect release, restart k
     assert.ok(Date.now() - started < 3000, "the restarted wait keeps its original deadline")
     assert.equal(lines[0]?.["outcome"], "replay", "the opening replays; nothing renews")
     assert.equal((lines.at(-1) as { result: { data: { state: string } } }).result.data.state, "timed-out")
+    const pending = async() => (await recovery.list()).items.filter((i) => i.condition === "pending").map((i) => i.op).sort()
+
+    assert.deepEqual(await pending(), [], "the timed-out chain left nothing")
+    // Lost output after the linked read committed: resume shows the arrival, never reads again, and removes the whole chain.
+    const lost = new RecoveryOutput(new Writable({ write(chunk: Buffer, _e, done) { done(/"items":\[\{/.test(chunk.toString()) ? new Error("closed") : null) } }))
+    const arrival = waitDurably({ store: recovery, connection: await DaemonConnection.open(home), output: lost, request: opening(null), read: { max: 10, latest: false } })
+    await sleep(300)
+    await executeDurably({ store: recovery, connection: await DaemonConnection.open(home), output: sink, request: send(store, "kept") })
+    await assert.rejects(arrival, /not delivered; recovery record retained/)
+    const saved = (await recovery.list()).items.find((i) => i.op === "wait")!
+    lines.length = 0
+    await continueWait({ store: recovery, connection: await DaemonConnection.open(home), output: sink, saved: await recovery.load(saved.requestId!, incarnation), read: { max: 10, latest: false } })
+    const shown = lines.flatMap((l) => (l as { result?: { data?: { items?: { message: { body: { text: string } } }[] } } }).result?.data?.items ?? [])
+    assert.deepEqual(shown.map((i) => i.message.body.text), ["kept"], "the committed arrival is shown from its retained result")
+    assert.deepEqual(await pending(), [], "terminal output removes the opening and its linked read")
+
+    // The owner dies mid-wait: the client never starts a daemon and gives up unresolved after deadline + 250 ms.
+    const dying = waitDurably({ store: recovery, connection: await DaemonConnection.open(home), output: sink, request: opening(2), read: { max: 10, latest: false } })
+    await sleep(300)
+    for (const pid of await pids(`ttt-candidate ${home}`)) process.kill(pid, "SIGKILL")
+    await assert.rejects(dying, /outcome unresolved at its deadline/)
+    await released(home)
+    assert.deepEqual(await pids(home), [], "reconnect attempts start no daemon")
+    assert.deepEqual(await pending(), ["read", "wait"], "parent and child records stay")
+    assert.equal(status(await ttt(home, "daemon", "start")).application.incarnation, incarnation)
+    const dead = (await recovery.list()).items.find((i) => i.op === "wait")!
+    lines.length = 0
+    await continueWait({ store: recovery, connection: await DaemonConnection.open(home), output: sink, saved: await recovery.load(dead.requestId!, incarnation), read: { max: 10, latest: false } })
+    assert.equal((lines.at(-1) as { result: { data: { state: string } } }).result.data.state, "timed-out")
+    assert.deepEqual(await pending(), [])
+    const db = new DatabaseSync(join(home, "ttt.sqlite"), { readOnly: true })
+    assert.deepEqual({ ...db.prepare("select count from idle_streaks where teammate_id = ?").get(BOB.teammateId) }, { count: 1 }, "the arrival reset the streak; the recovered timeout counted once")
+    db.close()
     sink.close()
   } finally { await dispose(home) }
 })

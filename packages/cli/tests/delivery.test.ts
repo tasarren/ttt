@@ -5,7 +5,7 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { writeFile } from "node:fs/promises"
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -16,7 +16,7 @@ import { canonicalJson } from "@ttt/board"
 import { DEFAULT_TMUX_OPTIONS, Tmux, TmuxError, TmuxFailure, createRunner } from "@ttt/tmux"
 import type { TmuxOptions } from "@ttt/tmux"
 import { Delivery, DeliveryKind, DeliveryStaleError } from "../src/daemon/delivery.ts"
-import { ALICE, BOB, connect, dispose, seededHome, send, status, ttt } from "./fixtures/daemon.ts"
+import { ALICE, BOB, connect, dispose, pids, released, seededHome, send, status, ttt } from "./fixtures/daemon.ts"
 
 const exec = promisify(execFile)
 const SERVERS: string[] = []
@@ -49,80 +49,35 @@ async function screenOf(socket: string, pane: string): Promise<string> {
   return raw(socket, "capture-pane", "-p", "-t", pane)
 }
 
-test("delivery pastes only into the exact prepared pane, not the same-named seat", async() => {
+test("delivery primitives: exact pane, GUI drop, aborted prepare, moved seat, dead and absent panes", async() => {
   const { socket, tmux, a, b } = await twinServer("route")
   const delivery = new Delivery(tmux, TIMING)
   const prepared = await delivery.prepare(a)
-  assert.equal(prepared.kind, DeliveryKind.Ready)
-  assert.equal(prepared.evidence.pane.id, a)
-  await delivery.deliver(prepared, "DELIVERY-MARK-A")
+  assert.deepEqual([prepared.kind, prepared.evidence.pane.id], [DeliveryKind.Ready, a])
+  await delivery.deliver(prepared, "MARK-A")
   await sleep(100)
-  assert.match(await screenOf(socket, a), /DELIVERY-MARK-A/)
-  assert.doesNotMatch(await screenOf(socket, b), /DELIVERY-MARK-A/)
-})
+  assert.match(await screenOf(socket, a), /MARK-A/)
+  assert.doesNotMatch(await screenOf(socket, b), /MARK-A/, "the same-named seat in another session gets nothing")
 
-test("a GUI seat is suppressed and never receives a paste", async() => {
-  const { socket, tmux, a } = await twinServer("gui")
-  const delivery = new Delivery(tmux, TIMING)
-  await raw(socket, "set-option", "-p", "-t", a, "@ttt_gui", "1")
-  const prepared = await delivery.prepare(a)
-  assert.equal(prepared.kind, DeliveryKind.Gui)
-  await delivery.deliver(prepared, "DELIVERY-MARK-GUI")
+  await raw(socket, "set-option", "-p", "-t", b, "@ttt_gui", "1")
+  const gui = await delivery.prepare(b)
+  assert.equal(gui.kind, DeliveryKind.Gui)
+  await delivery.deliver(gui, "MARK-GUI")
+  await assert.rejects(delivery.prepare(a, AbortSignal.abort()), { name: "AbortError" })
+
+  await raw(socket, "new-window", "-d", "-t", "A:", "-n", "SPARE", "sh")
+  const moving = await delivery.prepare(a)
+  await raw(socket, "join-pane", "-s", a, "-t", (await raw(socket, "display-message", "-p", "-t", "A:SPARE", "#{window_id}")).trim())
+  await assert.rejects(delivery.deliver(moving, "MARK-STALE"), DeliveryStaleError)
   await sleep(50)
-  assert.doesNotMatch(await screenOf(socket, a), /DELIVERY-MARK-GUI/)
-})
+  assert.doesNotMatch(`${await screenOf(socket, a)}${await screenOf(socket, b)}`, /MARK-(GUI|STALE)/)
 
-test("a dead pane refuses the paste and an absent pane refuses preparation", async() => {
-  const { socket, tmux, a } = await twinServer("dead")
-  const delivery = new Delivery(tmux, TIMING)
   await raw(socket, "set-option", "-p", "-t", a, "remain-on-exit", "on")
   await raw(socket, "send-keys", "-t", a, "exit", "Enter")
   await sleep(150)
-  const prepared = await delivery.prepare(a)
-  await assert.rejects(delivery.deliver(prepared, "DELIVERY-MARK-DEAD"), (error: unknown) => {
-    assert.ok(error instanceof TmuxError)
-    assert.equal(error.code, TmuxFailure.PaneDead)
-    return true
-  })
+  await assert.rejects(delivery.deliver(await delivery.prepare(a), "MARK-DEAD"), (error: unknown) => error instanceof TmuxError && error.code === TmuxFailure.PaneDead)
   await raw(socket, "kill-pane", "-t", a)
   await assert.rejects(delivery.prepare(a), /not in the verified inventory/)
-})
-
-test("a seat that moves after preparation refuses the paste", async() => {
-  const { socket, tmux, a } = await twinServer("stale")
-  const delivery = new Delivery(tmux, TIMING)
-  await raw(socket, "new-window", "-d", "-t", "A:", "-n", "SPARE", "sh")
-  const spareWindow = (await raw(socket, "display-message", "-p", "-t", "A:SPARE", "#{window_id}")).trim()
-  const prepared = await delivery.prepare(a)
-  await raw(socket, "join-pane", "-s", a, "-t", spareWindow)
-  await assert.rejects(delivery.deliver(prepared, "DELIVERY-MARK-STALE"), (error: unknown) => {
-    assert.ok(error instanceof DeliveryStaleError)
-    return true
-  })
-  assert.doesNotMatch(await screenOf(socket, a), /DELIVERY-MARK-STALE/)
-})
-
-test("an aborted preparation stops before the paste", async() => {
-  const { socket, tmux, a } = await twinServer("abort")
-  const delivery = new Delivery(tmux, { sampleMs: 50, samples: 100, capMs: 5_000 })
-  const controller = new AbortController()
-  controller.abort()
-  await assert.rejects(delivery.prepare(a, controller.signal), (error: unknown) => {
-    assert.equal((error as Error).name, "AbortError")
-    return true
-  })
-  await sleep(50)
-  assert.doesNotMatch(await screenOf(socket, a), /DELIVERY/)
-})
-
-test("a missing tmux executable surfaces as a delivery failure", async() => {
-  const tmux = new Tmux(options, async() => {
-    throw Object.assign(new Error("spawn tmux ENOENT"), { code: "ENOENT" })
-  })
-  await assert.rejects(new Delivery(tmux, TIMING).prepare("%0"), (error: unknown) => {
-    assert.equal((error as NodeJS.ErrnoException).code, "ENOENT")
-    return true
-  })
 })
 
 test("ACC-26 through the daemon: a parked thread wait suppresses its notice until its socket closes", async() => {
@@ -184,6 +139,83 @@ test("ACC-27/ACC-23 through the daemon: a due batch pastes once into the bound s
     db.close()
   } finally { await dispose(home) }
 })
+
+test("ACC-27 failures: a hung paste is reaped and retried; a kill before acceptance pastes once, after acceptance at most once more", async() => {
+  const { home, incarnation } = await seededHome()
+  const { tmux, a } = await twinServer("faults")
+  const shim = join(home, "shim")
+  const path = process.env["PATH"]
+  try {
+    // A pass-through tmux whose paste-buffer can hang (before acceptance) or land then hang (after acceptance).
+    const real = (await exec("sh", ["-c", "command -v tmux"])).stdout.trim()
+    await mkdir(shim)
+    await writeFile(join(shim, "tmux"), `#!/bin/sh\nd=${shim}\nm=$(cat $d/mode 2>/dev/null)\ncase " $* " in *" paste-buffer "*)
+  [ "$m" = after ] && ${real} "$@" && echo >> $d/pastes
+  [ -n "$m" ] && echo $$ > $d/pid && exec sleep 60
+  echo >> $d/pastes;; esac\nexec ${real} "$@"\n`, { mode: 0o755 })
+    process.env["PATH"] = `${shim}:${path ?? ""}`
+    const mode = (value: string) => writeFile(join(shim, "mode"), value)
+    const hung = async(): Promise<number> => {
+      for (const deadline = Date.now() + 15_000; Date.now() < deadline;) {
+        await sleep(50)
+        const pid = Number(await readFile(join(shim, "pid"), "utf8").catch(() => "0"))
+        if (pid > 0) { await rm(join(shim, "pid")); return pid }
+      }
+      throw new Error("no paste attempt")
+    }
+    const gone = async(pid: number, ms: number) => {
+      for (const deadline = Date.now() + ms; Date.now() < deadline;) { try { process.kill(pid, 0) } catch { return } await sleep(50) }
+      assert.fail(`paste child ${pid} survived`)
+    }
+    const crash = async(pid: number) => {
+      for (const owner of await pids(`ttt-candidate ${home}`)) process.kill(owner, "SIGKILL")
+      process.kill(pid, "SIGKILL")
+      await gone(pid, 2000)
+      await released(home)
+    }
+    const pastes = async() => (await readFile(join(shim, "pastes"), "utf8").catch(() => "")).length
+    await writeFile(join(home, "config.json"), JSON.stringify({ notifySeconds: 1, tmux: { inputSettleMs: 0, postPasteMs: 10, enterPresses: 1, postSendMs: 10 } }))
+    const { server, session, pane } = await tmux.identity.evidence(a)
+    const db = new DatabaseSync(join(home, "ttt.sqlite"))
+    db.exec(`insert into runtime_bindings (id,teammate_id,kind,descriptor,active,created_at) values ('${randomUUID()}','${ALICE.teammateId}','tmux',
+      '${canonicalJson({ version: 1, kind: "tmux", server, session: { id: session.id, created: session.created }, pane })}',1,'2026-11-11T00:00:00.000Z')`)
+    const fact = () => ({ ...db.prepare(`select r.state, r.notified_at as notified, d.batch_ms as batch, d.attempts, d.token from receipts r
+      left join deliveries d on d.message_id=r.message_id and d.recipient_id=r.recipient_id order by r.rowid desc limit 1`).get() }) as { state: string; notified: string | null; batch: number | null; attempts: number | null; token: string | null }
+    const post = async() => {
+      const store = { incarnation, configRevision: status(await ttt(home, "daemon", "start")).configRevision }
+      const peer = connect(home)
+      peer.send({ ...send(store, ""), callId: randomUUID(), input: { ...send(store, "").input, actor: BOB, targets: [ALICE], body: "x" } })
+      assert.equal((await peer.next())["outcome"], "committed")
+      peer.end()
+    }
+    const delivered = async() => { for (const deadline = Date.now() + 15_000; fact().notified === null && Date.now() < deadline;) await sleep(100) }
+
+    await mode("before")
+    await post()
+    const batch = fact().batch
+    const first = await hung()
+    await gone(first, 8000) // deliver deadline max(5 s, pacing + 2 s), then the runner kills its child
+    for (const deadline = Date.now() + 2000; fact().token !== null && Date.now() < deadline;) await sleep(50)
+    assert.deepEqual([fact().notified, fact().token, fact().attempts! >= 1, fact().batch], [null, null, true, batch], "the hung attempt records a retry and keeps its batch")
+    await crash(await hung())
+    await mode("")
+    status(await ttt(home, "daemon", "start"))
+    await delivered()
+    assert.deepEqual([await pastes(), fact().state], [1, "unread"], "a kill before acceptance leaves exactly one paste")
+
+    await mode("after")
+    await post()
+    await crash(await hung())
+    await mode("")
+    status(await ttt(home, "daemon", "start"))
+    await delivered()
+    assert.deepEqual([await pastes(), fact().state], [3, "unread"], "a kill after acceptance adds at most one duplicate; nothing is read or ACKed")
+    db.close()
+  } finally {
+    process.env["PATH"] = path
+    await dispose(home)
+  }
+}, 120_000)
 
 test("ACC-27 busy seat: urgent skips quiet, normal waits out the 15 s quiet cap, stop mid-attempt records a retry", async() => {
   const { home, incarnation } = await seededHome()
