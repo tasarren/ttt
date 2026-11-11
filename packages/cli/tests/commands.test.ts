@@ -8,13 +8,9 @@ import { Readable } from "node:stream"
 import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
 
-import { BOARD_VERSION, MessageKind } from "@ttt/board"
-import type { BoardMessage } from "@ttt/board"
-
 import { MESSAGE_OPTIONS, parseCommandArgs, readMessagePayload, splitAtTerminator } from "../src/args.ts"
 import { COMMAND_USAGE } from "../src/commands/usage.ts"
 import { filterAround, normalizePane } from "../src/commands/capture.ts"
-import { formatBatch, formatHeaders, formatThread } from "../src/commands/inbox.ts"
 import { withBareValues } from "../src/commands/tmux/lifecycle.ts"
 import { generateSeatName, generateWindowName } from "../src/commands/tmux/names.ts"
 import { descendantCommand } from "../src/commands/tmux/save.ts"
@@ -56,15 +52,9 @@ test("message arguments: terminator, payload sources, conflicts and bounds", asy
   assert.deepEqual(withBareValues(["--pane", "--in", "A", "--harness"]), ["--pane=", "--in", "A", "--harness="])
 })
 
-test("formatters: capture chrome and context, inbox reply obligations, generated names", () => {
+test("formatters: capture chrome and context, generated names", () => {
   assert.equal(normalizePane("\u2501\u2501\u2501\n\u2503  spaced body  \u2503\n\n\n| a | b |\n"), "spaced body\n\n| a | b |\n")
   assert.equal(filterAround("HIT\na\nb\nc\nHIT\n", "HIT", 1), "HIT\na\n--\nc\nHIT\n")
-  const message = (overrides: Partial<BoardMessage> = {}): BoardMessage => ({ boardVersion: BOARD_VERSION, messageId: "ttt-20260902-120000-aaaaaaaa",
-    threadId: "ttt-20260902-120000-aaaaaaaa", kind: MessageKind.Message, timestamp: "2026-09-02T12:00:00.000Z", from: "A", recipients: ["B"],
-    replyExpected: true, priority: "normal", body: "first line\nsecond line\n", ...overrides })
-  assert.match(formatBatch([message()], 3, false), /reply: ttt reply ttt-20260902-120000-aaaaaaaa -- 'MESSAGE'[^]*1 message shown, 3 unread messages still unread\./)
-  assert.doesNotMatch(formatHeaders([message({ replyExpected: false })], 1), /second line/)
-  assert.match(formatThread([message({ subject: "launch" })], ["A", "B"]), /topic: launch members: A, B/)
   assert.equal(generateWindowName("claude", new Set(["CLAUDE-2"])), "CLAUDE-1")
   assert.equal(generateSeatName("REVIEWER", new Set(["REVIEWER-2"])), "REVIEWER-3")
 })

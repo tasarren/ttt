@@ -23,7 +23,7 @@ const run = async(bin: string, args: string[], env: NodeJS.ProcessEnv, cwd: stri
     return { stdout: (await exec(process.execPath, [bin, ...args], { cwd, env, maxBuffer: 8 * 1024 * 1024 })).stdout }
   } catch(error) {
     const stderr = (error as { stderr?: string }).stderr
-    throw new Error(`${args.join(" ")}: ${stderr ?? String(error)}`)
+    throw new Error(`${args.join(" ")}: ${stderr ?? String(error)}`, { cause: error })
   }
 }
 
@@ -85,7 +85,7 @@ test("a packed v0.2.0 home upgrades offline, keeps receipts and survives backup 
     assert.match(migrated.stdout, /ttt tmux layout import .*team\.jsonc/)
     assert.equal(await treeHash(join(home, "boards")), before, "sources stay until explicit cleanup")
 
-    const candidateEnv = { ...process.env, TTT_HOME: home }
+    const candidateEnv: NodeJS.ProcessEnv = { ...process.env, TTT_HOME: home }
     delete candidateEnv["TMUX"]
     delete candidateEnv["TMUX_PANE"]
     assert.match((await run(newBin, ["--as", "Work:A", "read"], candidateEnv, work)).stdout, /reply to A/)

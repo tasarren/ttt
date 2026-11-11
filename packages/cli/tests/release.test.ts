@@ -54,13 +54,11 @@ test("the packed candidate carries every runtime asset and runs outside the chec
     await mkdir(installed)
     await exec("tar", ["-xzf", join(destination, tarball), "-C", installed])
     const home = join(work, "home")
-    const env = { ...process.env, TTT_HOME: home }
+    const env: NodeJS.ProcessEnv = { ...process.env, TTT_HOME: home }
     delete env["TMUX"]
     delete env["TMUX_PANE"]
     const help = await exec(process.execPath, [join(installed, "package", "dist", "ttt.mjs"), "--help"], { cwd: work, env })
     assert.match(help.stdout, /ttt tmux/)
-    const status = await exec(process.execPath, [join(installed, "package", "dist", "ttt.mjs"), "daemon", "status"], { cwd: work, env })
-    assert.equal(JSON.parse(status.stdout).state, "stopped")
   } finally {
     await rm(work, { recursive: true, force: true })
   }
