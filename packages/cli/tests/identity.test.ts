@@ -126,6 +126,36 @@ test("a first send registers the caller and a discovered target in one commit", 
   assert.equal(counts(db).teammates, 2)
 })
 
+test("a first reply and a first broadcast register their caller in the same commit", async() => {
+  const { socket, tmux } = await server("first-route")
+  const { db, ops } = await database()
+  const a = await paneOf(socket, "A:A")
+  const b = (await raw(socket, "split-window", "-d", "-t", "A:A", "-P", "-F", "#{pane_id}", "sh")).trim()
+  const c = (await raw(socket, "split-window", "-d", "-t", "A:A", "-P", "-F", "#{pane_id}", "sh")).trim()
+  const root = ops.execute(send({ incarnation: db.incarnation, targets: 1,
+    registration: { actor: await claim(tmux, a, "A", "A"), targets: [{ position: 0, claim: await claim(tmux, b, "A", "B") }] } }))
+  assert.ok(root.resolved)
+  const aRef = root.resolved.actor
+  const bRef = root.resolved.targets[0]!
+  const rootView = (root.result as { data: { message: { messageId: string; threadId: string } } }).data.message
+  const common = () => ({ v: 1, inputVersion: 1, resultVersion: 1, requestId: randomUUID(), incarnation: db.incarnation, configRevision: CONFIG, caller: { mode: "explicit" } }) as const
+  const message = { body: "route", priority: MessagePriority.Normal, replyExpected: false, replaceKey: null, ttlSeconds: null, audit: null }
+
+  const reply = ops.execute({ ...common(), op: "reply", input: { ...message, actor: placeholders().actor, targets: [aRef], inReplyTo: rootView.messageId, audience: "sender" },
+    registration: { actor: await claim(tmux, b, "A", "B"), targets: [] } })
+  assert.equal(reply.resolved?.actor.teammateId, bRef.teammateId)
+  const replyView = (reply.result as { data: { message: { kind: string; threadId: string } } }).data.message
+  assert.deepEqual([replyView.kind, replyView.threadId], ["reply", rootView.threadId])
+  assert.equal(counts(db).teammates, 2)
+
+  const broadcast = ops.execute({ ...common(), op: "broadcast", input: { ...message, actor: placeholders().actor, targets: [aRef, bRef], subject: null, audience: "explicit" },
+    registration: { actor: await claim(tmux, c, "A", "C"), targets: [] } })
+  const cId = db.read((tx) => tx.get<{ id: string }>(sql`select id from teammates where name = 'C'`))?.id
+  assert.equal(broadcast.resolved?.actor.teammateId, cId)
+  assert.equal((broadcast.result as { data: { message: { kind: string } } }).data.message.kind, "broadcast")
+  assert.equal(counts(db).teammates, 3)
+})
+
 test("a rejected send leaves no session, teammate, binding or message", async() => {
   const { socket, tmux } = await server("reject")
   const { db, ops } = await database()

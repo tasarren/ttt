@@ -141,6 +141,20 @@ test("every root command answers --help locally without a runtime", async() => {
   assert.equal((await readMessagePayload(parseCommandArgs([], MESSAGE_OPTIONS).values, ["--help"])).body, "--help")
 })
 
+test("every nested tmux verb answers --help locally without a runtime", async() => {
+  const home = await scratch()
+  await writeFile(join(home, "config.jsonc"), "{ oops", "utf8")
+  const before = (await readdir(home)).sort()
+  const verbs = ["create", "capture", "windows", "panes", "setup", "save", "restore", "layouts", "layout", "record",
+    "doctor", "tree", "close", "rename", "respawn", "type", "press", "interrupt", "wait", "popup", "flash"]
+  for (const verb of verbs) {
+    const out = await cli(home, { PATH: "", TMUX: "", TMUX_PANE: "" }, "tmux", verb, "--help")
+    assert.match(out.stdout, new RegExp(`^usage: ttt tmux ${verb}(?: |\\n)`), verb)
+    assert.equal(out.stderr, "", verb)
+  }
+  assert.deepEqual((await readdir(home)).sort(), before, "nested help writes nothing")
+})
+
 test("qualified targets and reply keep the original cross-session audience", { timeout: 120_000 }, async() => {
   const socket = `ttt-cli-cross-${process.pid}`
   const home = await scratch()
