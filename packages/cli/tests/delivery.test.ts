@@ -49,6 +49,16 @@ async function screenOf(socket: string, pane: string): Promise<string> {
   return raw(socket, "capture-pane", "-p", "-t", pane)
 }
 
+/** Fast pacing config plus Alice bound to `pane`; returns a DB handle the caller closes. */
+async function bindAlice(home: string, tmux: Tmux, paneId: string): Promise<DatabaseSync> {
+  await writeFile(join(home, "config.json"), JSON.stringify({ notifySeconds: 1, tmux: { inputSettleMs: 0, postPasteMs: 10, enterPresses: 1, postSendMs: 10 } }))
+  const { server, session, pane } = await tmux.identity.evidence(paneId)
+  const db = new DatabaseSync(join(home, "ttt.sqlite"))
+  db.exec(`insert into runtime_bindings (id,teammate_id,kind,descriptor,active,created_at) values ('${randomUUID()}','${ALICE.teammateId}','tmux',
+    '${canonicalJson({ version: 1, kind: "tmux", server, session: { id: session.id, created: session.created }, pane })}',1,'2026-11-11T00:00:00.000Z')`)
+  return db
+}
+
 test("delivery primitives: exact pane, GUI drop, aborted prepare, moved seat, dead and absent panes", async() => {
   const { socket, tmux, a, b } = await twinServer("route")
   const delivery = new Delivery(tmux, TIMING)
@@ -174,11 +184,7 @@ test("ACC-27 failures: a hung paste is reaped and retried; a kill before accepta
       await released(home)
     }
     const pastes = async() => (await readFile(join(shim, "pastes"), "utf8").catch(() => "")).length
-    await writeFile(join(home, "config.json"), JSON.stringify({ notifySeconds: 1, tmux: { inputSettleMs: 0, postPasteMs: 10, enterPresses: 1, postSendMs: 10 } }))
-    const { server, session, pane } = await tmux.identity.evidence(a)
-    const db = new DatabaseSync(join(home, "ttt.sqlite"))
-    db.exec(`insert into runtime_bindings (id,teammate_id,kind,descriptor,active,created_at) values ('${randomUUID()}','${ALICE.teammateId}','tmux',
-      '${canonicalJson({ version: 1, kind: "tmux", server, session: { id: session.id, created: session.created }, pane })}',1,'2026-11-11T00:00:00.000Z')`)
+    const db = await bindAlice(home, tmux, a)
     const fact = () => ({ ...db.prepare(`select r.state, r.notified_at as notified, d.batch_ms as batch, d.attempts, d.token from receipts r
       left join deliveries d on d.message_id=r.message_id and d.recipient_id=r.recipient_id order by r.rowid desc limit 1`).get() }) as { state: string; notified: string | null; batch: number | null; attempts: number | null; token: string | null }
     const post = async() => {
@@ -222,11 +228,7 @@ test("ACC-27 busy seat: urgent skips quiet, normal waits out the 15 s quiet cap,
   const { socket, tmux, a } = await twinServer("busy")
   try {
     await raw(socket, "respawn-pane", "-k", "-t", a, "sh -c 'while :; do date +%N; sleep 0.1; done'")
-    await writeFile(join(home, "config.json"), JSON.stringify({ notifySeconds: 1, tmux: { inputSettleMs: 0, postPasteMs: 10, enterPresses: 1, postSendMs: 10 } }))
-    const { server, session, pane } = await tmux.identity.evidence(a)
-    const db = new DatabaseSync(join(home, "ttt.sqlite"))
-    db.exec(`insert into runtime_bindings (id,teammate_id,kind,descriptor,active,created_at) values ('${randomUUID()}','${ALICE.teammateId}','tmux',
-      '${canonicalJson({ version: 1, kind: "tmux", server, session: { id: session.id, created: session.created }, pane })}',1,'2026-11-11T00:00:00.000Z')`)
+    const db = await bindAlice(home, tmux, a)
     const store = { incarnation, configRevision: status(await ttt(home, "daemon", "start")).configRevision }
     const peer = connect(home)
     const post = async(priority: string): Promise<string> => {
