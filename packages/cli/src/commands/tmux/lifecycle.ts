@@ -240,20 +240,6 @@ export const close: TmuxVerb = async(argv, ctx) => {
   process.stdout.write(`closed ${name} ${window.id}\n`)
 }
 
-/** `ttt tmux rename OLD NEW`: renames a window only; the agents seated in it keep their names. */
-export const rename: TmuxVerb = async(argv, ctx) => {
-  const { positionals } = parseCommandArgs(argv, {} as const)
-  const [from, to, ...extra] = positionals
-  if (from === undefined || to === undefined || extra.length > 0) throw usageError("usage: ttt tmux rename OLD NEW")
-  checkWindowName(to)
-  const session = requireSession(ctx)
-  const window = await ctx.tmux.windows.find(session, from)
-  if (!window) throw new CliError(`tmux window does not exist: ${session}:${from}`)
-  if (await ctx.tmux.windows.find(session, to)) throw new CliError(`tmux window already exists: ${session}:${to}`)
-  await ctx.tmux.windows.rename(window.id, to)
-  process.stdout.write(`renamed ${from} to ${to} ${window.id}\n`)
-}
-
 /** `ttt tmux respawn NAME [-- COMMAND]`: restarts NAME's seat (default: its recorded `@ttt_command`) and re-stamps it. */
 export const respawn: TmuxVerb = async(argv, ctx) => {
   const { head, body } = splitAtTerminator(argv)

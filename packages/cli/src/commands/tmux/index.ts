@@ -6,7 +6,7 @@ import { capture } from "../capture.ts"
 import { panes } from "../panes.ts"
 import { windows } from "../windows.ts"
 import { doctor } from "./doctor.ts"
-import { close, create, rename, respawn } from "./lifecycle.ts"
+import { close, create, respawn } from "./lifecycle.ts"
 import { normalizeWindow } from "./normalize-window.ts"
 import { layout } from "./layout.ts"
 import { record } from "./record.ts"
@@ -40,7 +40,6 @@ const VERBS: Record<string, TmuxVerb> = {
   doctor,
   tree,
   close,
-  rename,
   respawn,
   type,
   press,
@@ -63,7 +62,6 @@ export const TMUX_USAGE = `  ttt tmux create [--window NAME] [--shell|--harness 
   ttt tmux doctor [--json] [--strict]
   ttt tmux close NAME                           ttt tmux respawn NAME [-- COMMAND]
   ttt tmux close --pane TARGET
-  ttt tmux rename OLD NEW                       (the window only; agents keep their names)
   ttt tmux type TARGET -- TEXT                  ttt tmux press TARGET KEY
   ttt tmux interrupt TARGET                     ttt tmux wait TARGET --for PATTERN [--timeout SECONDS]
 TARGET is NAME (a registered agent's pane), WINDOW.N (pane index N) or %id.
@@ -86,7 +84,6 @@ const VERB_HELP: Record<string, string> = {
   doctor: "usage: ttt tmux doctor [--json] [--strict]",
   tree: "usage: ttt tmux tree [--json]",
   close: "usage: ttt tmux close NAME\n       ttt tmux close --pane TARGET",
-  rename: "usage: ttt tmux rename OLD NEW",
   respawn: "usage: ttt tmux respawn NAME [-- COMMAND]",
   type: "usage: ttt tmux type TARGET -- TEXT",
   press: "usage: ttt tmux press TARGET KEY",
@@ -113,6 +110,7 @@ export async function runTmuxVerb(argv: string[], sessionOverride: string | unde
     return
   }
   if (verb === "open" || verb === "split") throw usageError("use ttt tmux create --help to create windows and panes")
+  if (verb === "rename") throw usageError("ttt tmux rename was removed; rename yourself with ttt rename NEWNAME, and an agent-less window with tmux rename-window")
   const handler = verb === undefined ? undefined : VERBS[verb]
   if (!handler) throw usageError(`ttt tmux needs one of: ${Object.keys(VERBS).filter((name) => !name.startsWith("_")).join(", ")}`)
   const ctx = await createTmuxContext(sessionOverride, binPath)

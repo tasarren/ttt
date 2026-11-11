@@ -41,6 +41,8 @@ export interface Context {
   claimed: boolean
 }
 
+const NAMES_HINT = "names may have changed: run ttt tmux tree"
+
 export type Handler = (argv: string[], ctx: Context) => Promise<void>
 
 export interface GlobalOverrides {
@@ -130,7 +132,9 @@ export async function resolveExplicit(ctx: Context): Promise<ActorRef> {
   const found = await directory(ctx)
   const session = found.sessions.find((item) => item.key === ctx.session.toLowerCase())
   const teammate = session === undefined ? undefined : found.teammates.find((item) => item.sessionId === session.id && item.key === ctx.senderName.toLowerCase())
-  if (teammate === undefined) throw new CliError(`unknown teammate: ${ctx.session}:${ctx.senderName}`, 1)
+  const renamed = session === undefined ? undefined : found.teammates.find((item) => item.sessionId === session.id && item.previousName?.toLowerCase() === ctx.senderName.toLowerCase())
+  if (teammate === undefined && renamed !== undefined) throw new CliError(`RENAMED: ${ctx.senderName} is now ${renamed.name} (${renamed.id})`, 1)
+  if (teammate === undefined) throw new CliError(`unknown teammate: ${ctx.session}:${ctx.senderName}; ${NAMES_HINT}`, 1)
   ctx.actor = { sessionId: teammate.sessionId, teammateId: teammate.id }
   return ctx.actor
 }
@@ -202,9 +206,11 @@ export async function resolveTargets(ctx: Context, names: string[]): Promise<Res
       refs.push({ sessionId: existing.sessionId, teammateId: existing.id })
       continue
     }
-    if (qualified !== null || ctx.claim === null) throw new CliError(`unknown target: ${name}`, 1)
+    const renamed = session === undefined ? undefined : found.teammates.find((item) => item.sessionId === session.id && item.previousName?.toLowerCase() === teammate.toLowerCase())
+    if (renamed !== undefined) throw new CliError(`RENAMED: ${teammate} is now ${renamed.name} (${renamed.id}); nothing was sent`, 1)
+    if (qualified !== null || ctx.claim === null) throw new CliError(`unknown target: ${name}; ${NAMES_HINT}`, 1)
     const seat = await tmuxSeat(ctx, teammate)
-    if (seat === undefined) throw new CliError(`unknown target: ${name}`, 1)
+    if (seat === undefined) throw new CliError(`unknown target: ${name}; ${NAMES_HINT}`, 1)
     const evidence = await ctx.tmux.identity.evidence(seat.paneId)
     refs.push(placeholder())
     claims.push({ position: refs.length - 1, claim: { session: ctx.session, teammate: seat.agent,

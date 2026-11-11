@@ -7,6 +7,7 @@ import { migrate } from "./commands/migrate.ts"
 import { panes } from "./commands/panes.ts"
 import { broadcast, reply, send } from "./commands/send.ts"
 import { TMUX_USAGE, runTmuxVerb } from "./commands/tmux/index.ts"
+import { rename } from "./commands/rename.ts"
 import { windows } from "./commands/windows.ts"
 import { whoami } from "./commands/whoami.ts"
 import { createContext, closeContext } from "./context.ts"
@@ -30,6 +31,7 @@ const COMMANDS: Record<string, Handler> = {
   windows,
   panes,
   whoami,
+  rename,
 }
 
 export const USAGE = `ttt — durable, batched messaging between windows of the current tmux session
@@ -58,6 +60,7 @@ usage:
   ttt status MESSAGE_ID
   ttt thread MESSAGE_ID [--headers-only]
   ttt whoami
+  ttt rename NEWNAME                            rename yourself (alias: ttt whoami --rename NEWNAME)
   ttt migrate [--dry-run] [--force] [--cleanup] [--backup]
   ttt daemon start|status|stop|restart           shared SQLite owner lifecycle
   ttt --daemon                                  run the owner in the foreground
@@ -84,7 +87,7 @@ Normal messages are queued. A target gets one notification per burst and reads t
 A pane stamped with "ttt read --gui" seats a GUI app that has no reader on its console; notification
 pastes are suppressed there and mail waits unread until a background "ttt read" picks it up. ACK is board state only; it sends nothing, and an ACK note on a message that expected a reply warns you to use "ttt reply" instead. Cancel retracts a message you sent from recipients who had not read it; the same --replace KEY you sent with retracts every pending one. Settings: ~/.ttt/config.jsonc
 Shorthand "ttt TARGET -- MESSAGE" sends; a window named like a command (send, read, inbox,
-status, thread, cancel, broadcast, reply, whoami, migrate, tmux, config) needs the explicit "ttt send" form.
+status, thread, cancel, broadcast, reply, whoami, rename, migrate, tmux, config) needs the explicit "ttt send" form.
 Identity is automatic inside tmux (PID ancestry, then TMUX_PANE) and never uses the active window.
 Outside tmux, or to act as a known teammate deliberately, pass --as SESSION:TEAMMATE. It selects
 an existing teammate and never registers one.

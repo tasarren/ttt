@@ -10,6 +10,15 @@ the `0.2.1` date records local release preparation, pending publication.
 - The daemon upgrades a v0.2.1 store in place on start: threads gain an open/closed state and their root
   sender, teammates gain a previous-name slot. Every row is kept, and v0.2.1 backups still restore.
 - `ttt whoami` and `ttt inbox` register an unbound pane without writing a message, cancel or receipt row.
+- `ttt rename NEWNAME` (alias `ttt whoami --rename NEWNAME`) renames yourself and your window. ID, mail and
+  threads stay. The previous name stays reserved: sending to it fails `RENAMED` with the current name and
+  ID. Taking a current or previous name of another teammate fails `IDENTITY_CONFLICT`. Unknown-teammate
+  errors add `names may have changed: run ttt tmux tree`.
+
+### Removed
+
+- `ttt tmux rename` exits 2 with guidance: use `ttt rename` for yourself and `tmux rename-window` for
+  agent-less windows.
 
 ## [0.2.1] - 2026-11-11
 

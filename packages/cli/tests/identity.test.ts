@@ -428,6 +428,55 @@ test("ACC-41 whoami twice binds an unbound pane once and writes no message, canc
   } finally { await dispose(home) }
 })
 
+test("ACC-45 renames keep mail, threads and replies on the ID and reserve one previous name", async() => {
+  const { home } = await seededHome()
+  const { socket } = await server("acc45", [], ["mike", "ann"])
+  const path = (await raw(socket, "display-message", "-p", "#{socket_path}")).trim()
+  const seats = { mike: await paneOf(socket, "A:mike"), ann: await paneOf(socket, "A:ann") }
+  const as = (seat: keyof typeof seats, ...args: string[]) => tttEnv(home, { TMUX: `${path},0,0`, TMUX_PANE: seats[seat] }, ...args)
+  const rows = (query: string): Record<string, unknown>[] => {
+    const db = openReader(join(home, "ttt.sqlite"))
+    try { return db.read((tx) => tx.all(sql.raw(query))) } finally { db.close() }
+  }
+  const names = (): string[] => rows("select name, previous_name from teammates where origin = 'tmux' and name not in ('Alice', 'Bob') order by created_at")
+    .map((row) => `${String(row["name"])}/${String(row["previous_name"])}`)
+  const windows = async(): Promise<string> => (await raw(socket, "list-windows", "-t", "A", "-F", "#{window_name}")).trim().replaceAll("\n", ",")
+  const ok = async(run: Promise<Awaited<ReturnType<typeof tttEnv>>>): Promise<string> => {
+    const done = await run
+    assert.equal(done.code, 0, done.stderr)
+    return done.stdout
+  }
+  try {
+    await ok(as("mike", "whoami"))
+    await ok(as("ann", "send", "mike", "--subject", "plan", "--", "queued"))
+    const [mike] = rows("select id from teammates where name = 'mike'")
+    const before = rows("select recipient_id, state from receipts")
+    assert.match(await ok(as("mike", "rename", "alex")), /renamed mike to alex/)
+    assert.deepEqual([names(), await windows()], [["alex/mike", "ann/null"], "A,alex,ann"])
+    assert.deepEqual(rows("select recipient_id, state from receipts"), before)
+    assert.equal(rows("select id from teammates where name = 'alex'")[0]?.["id"], mike?.["id"])
+
+    const refused = await as("ann", "send", "mike", "--", "lost")
+    assert.deepEqual([refused.code, rows("select id from messages").length], [1, 1])
+    assert.match(refused.stderr, new RegExp(`RENAMED: mike is now alex \\(${String(mike?.["id"])}\\)`))
+    assert.match(await ok(as("mike", "read")), /queued/)
+    const [root] = rows("select id from messages")
+    await ok(as("mike", "reply", String(root?.["id"]), "--no-reply", "--", "on it"))
+    assert.deepEqual(rows("select sender_id, thread_id from messages order by store_seq").map((row) => row["sender_id"] === mike?.["id"] ? "alex" : "ann"), ["ann", "alex"])
+
+    const conflict = await as("ann", "rename", "mike")
+    assert.deepEqual([conflict.code, /IDENTITY_CONFLICT/.test(conflict.stderr), names()], [1, true, ["alex/mike", "ann/null"]])
+    await ok(as("mike", "whoami", "--rename", "mike"))
+    assert.deepEqual([names(), await windows()], [["mike/alex", "ann/null"], "A,mike,ann"])
+    await ok(as("mike", "rename", "bob"))
+    await ok(as("ann", "rename", "alex"))
+    assert.deepEqual([names(), await windows()], [["bob/mike", "alex/ann"], "A,bob,alex"])
+    assert.equal((await raw(socket, "show-options", "-pqv", "-t", seats.mike, "@ttt_agent")).trim(), "bob")
+    const gone = await as("ann", "tmux", "rename", "x", "y")
+    assert.deepEqual([gone.code, /ttt rename NEWNAME/.test(gone.stderr)], [2, true])
+  } finally { await dispose(home) }
+})
+
 test("a known offline teammate reconnects with its existing IDs and queued mail", async() => {
   const { socket, tmux } = await server("offline")
   const { db, ops } = await database()
