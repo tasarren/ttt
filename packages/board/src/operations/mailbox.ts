@@ -13,7 +13,7 @@ import { decodeResult } from "./results.ts"
 import { admitRead, admitSendWait, arrived, claimWait, finishWait, openWait, required, sendWait } from "./waits.ts"
 import type { WaitContext } from "./waits.ts"
 import { bodyReferences, bodySlice, fitResult, fitsResult, identity, messageView, receiptView, verifyBody } from "./views.ts"
-import { delivery, deliveryBatch, eligibleReceipt } from "./notices.ts"
+import { delivery, deliveryBatch, eligibleReceipt, settleExpired } from "./notices.ts"
 import type { DeliveryJob, DeliveryResult } from "./notices.ts"
 import { parseQuery, querySnapshot } from "./queries.ts"
 import type { ObservedResultV1 } from "./queries.ts"
@@ -162,14 +162,7 @@ export class MailboxOperations {
   /** Scheduler-owned settlement, separate from observation/consumption and bounded to 100 receipts. */
   settleExpired(now: string = new Date().toISOString()): number {
     const time = stamp(now)
-    return this.db.write((tx) => {
-      const due = tx.all<{ message_id: string; recipient_id: string }>(sql`select r.message_id,r.recipient_id
-        from receipts r join messages m on m.id=r.message_id where r.state='unread' and m.expires_at <= ${time}
-        order by m.expires_at,m.store_seq,r.recipient_id limit ${BULK_LIMIT}`)
-      for (const row of due) tx.update(receipts).set({ state: "superseded", supersededAt: time })
-        .where(and(eq(receipts.messageId, row.message_id), eq(receipts.recipientId, row.recipient_id))).run()
-      return { value: due.length, changed: due.length > 0 }
-    })
+    return this.db.write((tx) => { const settled = settleExpired(tx, time); return { value: settled, changed: settled > 0 } })
   }
 
   private retained(tx: BoardTransaction, id: string, incarnation: string): (NonNullable<ResultLookup> & { request: RequestV1 }) | null {

@@ -3,7 +3,7 @@ import { sql } from "drizzle-orm"
 import type { SQL } from "drizzle-orm"
 import type { BoardTransaction } from "../database.ts"
 import { waits } from "../schema.ts"
-import { OperationCode, array, choice, fail, messageId, parseObject, sequence, unique, uuid } from "./boundary.ts"
+import { BULK_LIMIT, OperationCode, array, choice, fail, messageId, parseObject, sequence, unique, uuid } from "./boundary.ts"
 import type { IdentityViewV1 } from "./boundary.ts"
 import { identityView } from "./results.ts"
 import { covers } from "./waits.ts"
@@ -146,8 +146,20 @@ export function delivery(tx: BoardTransaction, job: DeliveryJob, context: WaitCo
   }
 }
 
+/** Writer settlement: at most BULK_LIMIT overdue unread receipts become `superseded` per call. */
+export function settleExpired(tx: BoardTransaction, now: string): number {
+  return tx.all(sql`update receipts set state='superseded', superseded_at=${now} where rowid in (select r.rowid
+    from receipts r join messages m on m.id=r.message_id where r.state='unread' and m.expires_at <= ${now}
+    order by m.expires_at, m.store_seq, r.recipient_id limit ${BULK_LIMIT}) returning 1`).length
+}
+
 function claim(tx: BoardTransaction, job: Extract<DeliveryJob, { op: "claim" }>, context: WaitContext, now: string, nowMs: number): { result: DeliveryResult; changed: boolean } {
-  // Work for receipts that left `unread` is obsolete. Overdue stored-unread work stays dormant until settled.
+  // Each claim settles one bounded expiry batch first; a full batch asks for an immediate next claim.
+  const settled = settleExpired(tx, now)
+  const later = tx.get<{ at: string | null }>(sql`select min(m.expires_at) as at from receipts r
+    join messages m on m.id=r.message_id where r.state='unread' and m.expires_at > ${now}`)?.at ?? null
+  const expiry = settled === BULK_LIMIT ? nowMs : later === null ? null : Date.parse(later)
+  // Work for receipts that left `unread` is obsolete.
   const removed = tx.all(sql`delete from deliveries where token is null and not exists (select 1 from receipts r
     where r.message_id=deliveries.message_id and r.recipient_id=deliveries.recipient_id and r.state='unread') returning 1`).length
   const busy = tx.get<{ n: number }>(sql`select count(distinct recipient_id) as n from deliveries where token is not null`)?.n ?? 0
@@ -157,7 +169,7 @@ function claim(tx: BoardTransaction, job: Extract<DeliveryJob, { op: "claim" }>,
     join runtime_bindings b on b.teammate_id=d.recipient_id and b.active=1 and b.kind='tmux'
     where d.recipient_id not in (select recipient_id from deliveries where token is not null)`)
   const attempts: DeliveryAttempt[] = []
-  let nextMs: number | null = null
+  let nextMs: number | null = expiry
   for (const c of candidates) {
     const windowMs = (job.windows.overrides[c.name] ?? job.windows.seconds) * 1000
     // Due = original batch (+ window for normal work); a pending retry time also has to pass.
@@ -187,7 +199,7 @@ function claim(tx: BoardTransaction, job: Extract<DeliveryJob, { op: "claim" }>,
     attempts.push({ token, bindingId: c.binding_id, descriptor: c.descriptor, recipient: c.name, urgent: due.some((row) => row.urgent === 1),
       refs: due.map((row) => row.id), senders: [...senders].map(([name, count]) => ({ name, count })), unreadTotal })
   }
-  return { result: { op: "claim", attempts, nextMs }, changed: removed > 0 || attempts.length > 0 }
+  return { result: { op: "claim", attempts, nextMs }, changed: settled > 0 || removed > 0 || attempts.length > 0 }
 }
 
 function finish(tx: BoardTransaction, job: Extract<DeliveryJob, { op: "finish" }>, now: string, nowMs: number): { result: DeliveryResult; changed: boolean } {
