@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -222,4 +222,37 @@ test("migrate reports untransferred layouts and session records with their impor
     assert.ok(out.stdout.includes(`ttt tmux record import ${JSON.stringify(recordPath)}`), out.stdout)
     assert.deepEqual((await readdir(home)).sort(), ["boards", "layouts", "sessions"], "dry-run writes nothing")
   } finally { await rm(home, { recursive: true, force: true }) }
+})
+
+test("a mid-build tmux fault reports created windows and the real cleanup", { timeout: 120_000 }, async() => {
+  const root = await scratch()
+  const home = await mkdtemp(join(tmpdir(), "ttt-layout-fault-"))
+  const socket = `ttt-layout-fault-${process.pid}`
+  const tmux = async(...args: string[]): Promise<string> => (await execFileAsync("tmux", ["-L", socket, ...args])).stdout.trim()
+  const socketPath = await tmux("-f", "/dev/null", "new-session", "-d", "-s", "keep", "sh").then(() => tmux("display-message", "-p", "#{socket_path}"))
+  const env: NodeJS.ProcessEnv = { ...process.env, TTT_HOME: home, TMUX: `${socketPath},0,0` }
+  delete env["TMUX_PANE"]
+  const run = async(...args: string[]): Promise<string> => (await execFileAsync(process.execPath, [BIN, ...args], { env, cwd: root })).stdout
+  try {
+    const source = join(root, "D.jsonc")
+    await writeFile(source, JSON.stringify({ version: 1, session: "D", windows: [
+      { name: "A", panes: [{ command: "sh" }] },
+      { name: "B", layout: TWO_CELL, panes: [{ command: "sh" }, { command: "sh" }] },
+    ] }), "utf8")
+    await run("tmux", "layout", "import", source)
+    // A real tmux fault after both windows exist: the wrapper fails only select-layout.
+    const real = (await execFileAsync("which", ["tmux"])).stdout.trim()
+    const bin = join(root, "bin")
+    await mkdir(bin, { recursive: true })
+    const wrapper = join(bin, "tmux")
+    await writeFile(wrapper, `#!/bin/sh\nfor arg do\n  if [ "$arg" = "select-layout" ]; then echo "injected select-layout failure" >&2; exit 1; fi\ndone\nexec ${JSON.stringify(real)} "$@"\n`, "utf8")
+    await chmod(wrapper, 0o755)
+    await assert.rejects(execFileAsync(process.execPath, [BIN, "tmux", "restore", "D", "--as", "doomed"], { env: { ...env, PATH: `${bin}:${process.env["PATH"] ?? ""}` }, cwd: root }),
+      (error: { stderr?: string }) => /created before the fault: A, B[^]*session removed[^]*injected select-layout failure/.test(error.stderr ?? ""))
+    await assert.rejects(tmux("has-session", "-t", "doomed"))
+    assert.equal(await tmux("has-session", "-t", "keep").then(() => "alive"), "alive", "an unrelated session is never touched")
+  } finally {
+    await tmux("kill-server").catch(() => undefined)
+    await rm(home, { recursive: true, force: true })
+  }
 })
