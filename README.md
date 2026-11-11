@@ -23,8 +23,8 @@ ttt send CODER -- Review task AE2-001 and reply when done.
 
 ## Install
 
-Prerequisites for this checkout: Node.js 26.12.1 or newer, tmux. The 0.2.0 package retains its
-Node.js 24.11 minimum; the next release raises it for the bundled SQLite runtime.
+Prerequisites for this checkout: Node.js 26.12.1 or newer, tmux. The 0.2.1 package raises the
+Node.js minimum from 24.11 for the bundled SQLite runtime.
 
 From the registry (no checkout needed):
 
