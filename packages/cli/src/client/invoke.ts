@@ -209,6 +209,11 @@ export async function continueWait(options: Options & { saved: SavedRequest; rea
     return "done"
   }
   const terminal = async(view: WaitViewV1, request: RequestV1, outcome: Result): Promise<void> => {
+    // A terminal wait admits no further read, so a linked child with a retained result is settled; a missing one stays.
+    for (const child of await linked(store, wait, waitId)) {
+      const settled = await api({ type: "lookup", incarnation: wait.incarnation, requestId: child.request.requestId, request: null })
+      if (settled.kind === "result") resolved.push(recordRef(child))
+    }
     if (view.state !== "arrived" || view.arrivalRequestId === null) { await finish(outcome, request); return }
     // The arrival read committed but its local record is gone: show its retained result, never read again.
     await finish(await api({ type: "lookup", incarnation: wait.incarnation, requestId: view.arrivalRequestId, request: null }), request)
