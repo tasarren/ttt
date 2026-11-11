@@ -202,3 +202,24 @@ test("restore with a missing layout refuses before any tmux work", { timeout: 12
     await rm(tmuxDir, { recursive: true, force: true })
   }
 })
+
+test("migrate reports untransferred layouts and session records with their import commands", { timeout: 120_000 }, async() => {
+  const home = await mkdtemp(join(tmpdir(), "ttt-migrate-report-"))
+  const env: NodeJS.ProcessEnv = { ...process.env, TTT_HOME: home }
+  delete env["TMUX"]
+  delete env["TMUX_PANE"]
+  try {
+    await mkdir(join(home, "boards"), { recursive: true })
+    const layoutPath = join(home, "layouts", "A.jsonc")
+    await mkdir(join(home, "layouts"), { recursive: true })
+    await writeFile(layoutPath, FIX, "utf8")
+    const recordPath = join(home, "sessions", "A", "session.json")
+    await mkdir(join(home, "sessions", "A"), { recursive: true })
+    await writeFile(recordPath, serializeSessionRecord(RECORD), "utf8")
+    const out = await execFileAsync(process.execPath, [BIN, "migrate", "--dry-run"], { env })
+    assert.match(out.stdout, /untransferred layouts and session records/)
+    assert.ok(out.stdout.includes(`ttt tmux layout import ${JSON.stringify(layoutPath)}`), out.stdout)
+    assert.ok(out.stdout.includes(`ttt tmux record import ${JSON.stringify(recordPath)}`), out.stdout)
+    assert.deepEqual((await readdir(home)).sort(), ["boards", "layouts", "sessions"], "dry-run writes nothing")
+  } finally { await rm(home, { recursive: true, force: true }) }
+})
