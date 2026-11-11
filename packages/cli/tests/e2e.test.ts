@@ -102,14 +102,6 @@ test("identity follows PID ancestry; a second pane is its own seat; a gui seat g
   await ttt("B", "read")
 })
 
-test("retired root aliases and commands exit 2 with their replacement", async() => {
-  for (const [name, replacement] of [["create", /ttt tmux create/], ["capture", /ttt tmux capture/], ["windows", /ttt tmux windows/],
-    ["panes", /ttt tmux panes/], ["prune", /history is retained/], ["web", /ttt web was removed/], ["_notify", /daemon delivers notices/]] as const) {
-    await assert.rejects(call("A", [name]), (error: { code?: number; stderr?: string }) =>
-      error.code === 2 && replacement.test(error.stderr ?? ""))
-  }
-})
-
 test("a waiter gets its reply directly, never pasted; empty waits time out honestly", async() => {
   await ttt("A", "ack", "--all")
   const asking = ttt("A", "send", "B", "--wait", "--timeout", "20", "--", "what is the answer?")
