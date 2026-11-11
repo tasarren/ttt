@@ -43,7 +43,8 @@ function sessions(path: string): string[] {
   try { return db.prepare("select name from sessions order by name").all().map((row) => String(row["name"])) } finally { db.close() }
 }
 
-for (const step of [null, RestoreStep.OriginalMoved, RestoreStep.ReplacementInstalled]) {
+const ROLLED_BACK: (RestoreStep | null)[] = [RestoreStep.Prepared, RestoreStep.OriginalMoved, RestoreStep.OldMovedRecorded]
+for (const step of [null, ...Object.values(RestoreStep)]) {
   test(`ACC-31 WAL backup verifies, a mismatched manifest refuses, restore ${step ?? "direct"} keeps pending files`, async() => {
     const home = await mkdtemp(join(scratch, "home-"))
     const store = join(home, "ttt.sqlite")
@@ -59,6 +60,16 @@ for (const step of [null, RestoreStep.OriginalMoved, RestoreStep.ReplacementInst
     backupStore({ databasePath: store, target: edited, now: NOW })
     await writeFile(join(edited, "manifest.json"), (await readFile(join(edited, "manifest.json"), "utf8")).replace(manifest.incarnation, id(8)))
     assert.throws(() => restoreStore({ home, backup: edited }), /incarnation differs/)
+    // The two backup-publication boundaries: a copy without its manifest, and a copy changed after it.
+    await rm(join(edited, "manifest.json"))
+    assert.throws(() => restoreStore({ home, backup: edited }), /backup is incomplete/)
+    const corrupt = `${home}-corrupt`
+    backupStore({ databasePath: store, target: corrupt, now: NOW })
+    const bytes = await readFile(join(corrupt, "ttt.sqlite"))
+    bytes.writeUInt8(bytes.readUInt8(bytes.length - 1) ^ 0xff, bytes.length - 1)
+    await writeFile(join(corrupt, "ttt.sqlite"), bytes)
+    assert.throws(() => restoreStore({ home, backup: corrupt }), /differs from its manifest size or SHA-256/)
+    assert.throws(() => restoreStore({ home, backup: `${home}-missing` }))
     const db = new DatabaseSync(store)
     db.prepare("insert into sessions values (?, 'Newer', 'newer', ?)").run(id(2), NOW)
     db.close()
@@ -71,7 +82,7 @@ for (const step of [null, RestoreStep.OriginalMoved, RestoreStep.ReplacementInst
     const result = step === null ? restoreStore({ home, backup }) : resumeRestore(home)
     assert.throws(() => resumeRestore(home), /no interrupted restore/)
     assert.deepEqual([hash(envelope), hash(owner)], kept)
-    if (step === RestoreStep.OriginalMoved) {
+    if (ROLLED_BACK.includes(step)) {
       assert.deepEqual(result, { outcome: "rolled-back", incarnation: before, original: null })
       assert.deepEqual(sessions(store), ["Newer", "Old"])
       return

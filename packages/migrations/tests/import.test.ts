@@ -8,7 +8,7 @@ import { join, relative } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { crc32, inflateRawSync } from "node:zlib"
 import { afterAll, test, vi } from "vitest"
-import { Board, ImportStoreError, MessageKind, MessagePriority, ReceiptState, openReader, openWriter } from "@ttt/board"
+import { Board, ForceRefusedError, ImportStoreError, MessageKind, MessagePriority, ReceiptState, openReader, openWriter } from "@ttt/board"
 import type { SendOptions } from "@ttt/board"
 
 import { cleanupLegacy } from "../src/legacy/cleanup.ts"
@@ -142,6 +142,16 @@ test("ACC-29 failed import leaves nothing; normal repeat refuses; force rebuilds
   const rebuilt = importBoards({ boardsRoot: boards, databasePath: path, now: "2026-10-25T00:00:00.000Z", force: true })
   assert.deepEqual([rebuilt.sourceDigest, rebuilt.counts], [first.sourceDigest, first.counts])
   assert.notDeepEqual(incarnation(), old)
+  // A runtime row the sources cannot recreate refuses force even with `write_count = 0`.
+  const raw = new DatabaseSync(path)
+  raw.prepare("insert into layouts values ('Main', 1, 1, '{}', '{}', null, ?, ?)").run(NOW, NOW)
+  raw.close()
+  const layout = await readFile(path)
+  assert.throws(() => importBoards({ boardsRoot: boards, databasePath: path, now: NOW, force: true }), (error: unknown) => error instanceof ForceRefusedError && /1 layouts row after the import/.test(error.message))
+  assert.deepEqual(await readFile(path), layout)
+  const cleared = new DatabaseSync(path)
+  cleared.exec("delete from layouts")
+  cleared.close()
   const writer = openWriter(path)
   writer.write((tx) => ({ value: tx.run("update receipts set state = 'acked'"), changed: true }))
   writer.close()

@@ -2,11 +2,11 @@ import { createHash, randomUUID } from "node:crypto"
 import { closeSync, existsSync, fstatSync, fsyncSync, lstatSync, openSync, unlinkSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { sql } from "drizzle-orm"
+import { count, getTableName, sql } from "drizzle-orm"
 import { readMigrationFiles } from "drizzle-orm/migrator"
 import { drizzle } from "drizzle-orm/node-sqlite"
 import type { NodeSQLiteDatabase } from "drizzle-orm/node-sqlite"
-import { deliveries, importLedger, mailboxSequences, messageRecipients, messages, operationResultBodies, operationResults, receipts, sessions, storeMeta, teammates, threads } from "./schema.ts"
+import { deliveries, idleStreaks, importLedger, layouts, mailboxSequences, messageRecipients, messages, operationResultBodies, operationResults, receipts, runtimeBindings, sessionRecords, sessions, storeMeta, teammates, threads, tmuxSessionBindings, waits } from "./schema.ts"
 import { array, canonicalJson, choice, digest, messageId, nullable, parseObject, sequence, stamp, text, unique, uuid } from "./operations/boundary.ts"
 import { NAME_RE } from "./model.ts"
 
@@ -568,7 +568,14 @@ export function rebuildImportedStore(path: string, seed: ImportSeed): void {
       let fresh: boolean
       try {
         fresh = classify(tx).fresh
-        if (!fresh) guard(inspection(tx))
+        if (!fresh) {
+          guard(inspection(tx))
+          // Runtime facts the sources cannot recreate. Under `write_count = 0` these stay empty; check anyway.
+          for (const table of [runtimeBindings, tmuxSessionBindings, waits, idleStreaks, deliveries, layouts, sessionRecords]) {
+            const rows = tx.select({ n: count() }).from(table).get()?.n ?? 0
+            if (rows > 0) throw new ForceRefusedError(`${String(rows)} ${getTableName(table)} row${rows === 1 ? "" : "s"} after the import`)
+          }
+        }
       } catch(error) {
         throw error instanceof ForceRefusedError ? error : new ForceRefusedError("existing store schema is unknown or newer", error)
       }
