@@ -48,9 +48,12 @@ export function send(store: { incarnation: string; configRevision: string }, bod
 }
 
 /** Runs the real source CLI against one home; a nonzero exit is returned, not thrown. */
-export async function ttt(home: string, ...args: string[]): Promise<Run> {
+export async function ttt(home: string, ...args: string[]): Promise<Run> { return tttEnv(home, {}, ...args) }
+
+/** Same, with extra child environment for a fault preload. */
+export async function tttEnv(home: string, env: NodeJS.ProcessEnv, ...args: string[]): Promise<Run> {
   try {
-    return { code: 0, ...await exec(process.execPath, [BIN, ...args], { env: { ...process.env, TTT_HOME: home }, timeout: 30_000, maxBuffer: 64 << 20 }) }
+    return { code: 0, ...await exec(process.execPath, [BIN, ...args], { env: { ...process.env, TTT_HOME: home, ...env }, timeout: 30_000, maxBuffer: 64 << 20 }) }
   } catch(error) {
     const failed = error as { code?: unknown; stdout?: string; stderr?: string }
     return { code: typeof failed.code === "number" ? failed.code : -1, stdout: failed.stdout ?? "", stderr: failed.stderr ?? "" }

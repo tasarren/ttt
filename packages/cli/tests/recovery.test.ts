@@ -1,10 +1,14 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
-import { lstat, readFile, stat, writeFile } from "node:fs/promises"
+import { promises as fsp } from "node:fs"
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { syncBuiltinESMExports } from "node:module"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { Writable } from "node:stream"
-import { test } from "vitest"
+import { test, vi } from "vitest"
+import type { ApiCall } from "../src/client/connection.ts"
 
 import { canonicalJson } from "@ttt/board"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -167,4 +171,61 @@ test("ACC-24 waits: one live claimant, watch wake, disconnect release, restart k
     db.close()
     sink.close()
   } finally { await dispose(home) }
+})
+
+test("a failed envelope publication dispatches nothing and keeps its staging evidence", async(t) => {
+  const home = await mkdtemp(join(tmpdir(), "ttt-recovery-fault-"))
+  const linkMock = vi.spyOn(fsp, "link").mockImplementation(async() => { throw Object.assign(new Error("injected link"), { code: "EIO" }) })
+  syncBuiltinESMExports()
+  t.onTestFinished(async() => { linkMock.mockRestore(); syncBuiltinESMExports(); await rm(home, { recursive: true, force: true }) })
+  const store = await RecoveryStore.open(home)
+  const calls: ApiCall[] = []
+  const connection = { call: async(frame: ApiCall) => { calls.push(frame); throw new Error("must not dispatch") } } as unknown as DaemonConnection
+  const output = new RecoveryOutput(new Writable({ write(_chunk, _encoding, done) { done() } }))
+  const incarnation = randomUUID()
+  const request = { v: 1, inputVersion: 1, resultVersion: 1, requestId: randomUUID(), incarnation, configRevision: "a".repeat(64),
+    caller: { mode: "explicit" }, op: "send", input: { actor: ALICE, targets: [BOB], body: "fault", subject: null,
+      priority: "normal", replyExpected: false, replaceKey: null, ttlSeconds: null, audit: null } }
+  await assert.rejects(executeDurably({ store, connection, output, request }), /injected link/)
+  assert.deepEqual(calls, [])
+  const folder = join(home, "recovery", incarnation)
+  const names = await readdir(folder)
+  assert.equal(names.filter((name) => name.endsWith(".json")).length, 0, "no published claim")
+  assert.ok(names.some((name) => name.includes(".tmp.")), "staging evidence remains")
+})
+
+test("list pages bounded output and never exceeds its 1 MiB encoded cap", async() => {
+  const home = await mkdtemp(join(tmpdir(), "ttt-recovery-list-"))
+  const incarnation = randomUUID()
+  await mkdir(join(home, "recovery"), { mode: 0o700 })
+  const folder = join(home, "recovery", incarnation)
+  await mkdir(folder, { mode: 0o700 })
+  const targets = Array.from({ length: 16 }, () => ({ sessionId: randomUUID(), teammateId: randomUUID() }))
+  const text = (index: number): string => canonicalJson({ v: 1, inputVersion: 1, resultVersion: 1, requestId: randomUUID(),
+    incarnation, configRevision: "a".repeat(64), caller: { mode: "explicit" }, op: "send", input: { actor: ALICE, targets,
+      body: `queued ${index}`, subject: null, priority: "normal", replyExpected: false, replaceKey: null, ttlSeconds: null, audit: null } })
+  for (let offset = 0; offset < 1200; offset += 200) {
+    await Promise.all(Array.from({ length: 200 }, (_, index) => {
+      const payload = text(offset + index)
+      const parsed = JSON.parse(payload) as { requestId: string }
+      return writeFile(join(folder, `${parsed.requestId}.json`), payload, { mode: 0o600 })
+    }))
+  }
+  try {
+    const store = await RecoveryStore.open(home)
+    const first = await store.list({ max: 1000 })
+    assert.ok(first.items.length > 0 && first.items.length <= 1000)
+    assert.ok(Buffer.byteLength(JSON.stringify(first)) <= 1024 * 1024, "one page stays within the encoded cap")
+    assert.ok(first.next !== null)
+    const seen = new Set(first.items.map((item) => item.requestId))
+    let page = first
+    for (let count = 0; page.next !== null; count++) {
+      assert.ok(count < 3)
+      page = await store.list({ max: 1000, after: page.next })
+      const repeated = page.items.filter((item) => item.requestId !== null && seen.has(item.requestId))
+      assert.deepEqual(repeated.map((item) => item.requestId), [], `page ${count} repeats ${String(page.next)}`)
+      for (const item of page.items) if (item.requestId !== null) seen.add(item.requestId)
+    }
+    assert.equal(seen.size, 1200)
+  } finally { await rm(home, { recursive: true, force: true }) }
 })

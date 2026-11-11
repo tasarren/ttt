@@ -59,6 +59,28 @@ function refuses(db: BoardDatabase, code: string, action: () => unknown): void {
 }
 const receipts = (db: BoardDatabase, id: string) => db.read((tx) => tx.all<{ r: string; state: string; w: string | null; n: string | null }>(sql`select recipient_id as r,state,read_by_window as w,ack_note as n from receipts where message_id=${id} order by recipient_id`))
 
+test("ACK-all 99/100/101 receipts chains into a successor only when work remains", async(t) => {
+  for (const count of [99, 100, 101]) {
+    const { db, mail } = await fixture(t)
+    for (let index = 0; index < count; index++) mail.execute(send(db, `bulk ${index}`))
+    let previousRequestId: string | null = null
+    let requests = 0
+    let acked = 0
+    for (;;) {
+      const request: RequestV1 = { ...common(db), op: "ack-all", input: { actor: BOB, note: null, audit: null, previousRequestId } }
+      const reply = mail.execute(request)
+      requests++
+      const data = (reply.result as { data: { receipts: { messageId: string }[]; cursor: unknown } }).data
+      acked += data.receipts.length
+      if (data.cursor === null) break
+      previousRequestId = request.requestId
+    }
+    assert.equal(acked, count, `every receipt is ACKed at ${count}`)
+    assert.equal(requests, count <= 100 ? 1 : 2, `batch boundary at ${count}`)
+    assert.equal(db.read((tx) => tx.get<{ n: number }>(sql`select count(*) as n from receipts where recipient_id = ${BOB.teammateId} and state = 'acked'`)?.n), count)
+  }
+})
+
 test("ACC-12/13/14 identity, send/reply/replace and receipt states change only selected receipts (DEC-121)", async(t) => {
   const { db, mail } = await fixture(t)
   refuses(db, "UNKNOWN_TARGET", () => mail.execute(send(db, "bad", [BOB, { ...CAROL, teammateId: randomUUID() }]), NOW))
