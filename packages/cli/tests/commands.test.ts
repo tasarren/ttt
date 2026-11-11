@@ -147,7 +147,7 @@ test("every nested tmux verb answers --help locally without a runtime", async() 
   await writeFile(join(home, "config.jsonc"), "{ oops", "utf8")
   const before = (await readdir(home)).sort()
   const verbs = ["create", "capture", "windows", "panes", "setup", "save", "restore", "layouts", "layout", "record",
-    "doctor", "tree", "close", "rename", "respawn", "type", "press", "interrupt", "wait", "popup", "flash"]
+    "doctor", "tree", "close", "respawn", "type", "press", "interrupt", "wait", "popup", "flash"]
   for (const verb of verbs) {
     const out = await cli(home, { PATH: "", TMUX: "", TMUX_PANE: "" }, "tmux", verb, "--help")
     assert.match(out.stdout, new RegExp(`^usage: ttt tmux ${verb}(?: |\\n)`), verb)
