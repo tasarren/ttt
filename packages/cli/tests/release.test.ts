@@ -36,6 +36,36 @@ test("release preflight rejects wrong tags, stale versions, and a tag on another
   }
 })
 
+test("the packed candidate carries every runtime asset and runs outside the checkout", async() => {
+  await mkdir(join(root, ".orchestrator/tmp"), { recursive: true })
+  const work = await mkdtemp(join(root, ".orchestrator/tmp/release-proof-"))
+  try {
+    const destination = join(work, "pack")
+    await mkdir(destination)
+    await exec("pnpm", ["--filter", "@tasarren/ttt", "pack", "--pack-destination", destination], { cwd: root })
+    const [tarball] = (await import("node:fs/promises").then(({ readdir }) => readdir(destination))).filter((name) => name.endsWith(".tgz"))
+    assert.ok(tarball !== undefined, "pnpm pack produced a tarball")
+    const entries = (await exec("tar", ["-tzf", join(destination, tarball)])).stdout.split("\n")
+    for (const asset of ["package/dist/ttt.mjs", "package/dist/database.mjs", "package/dist/daemon-worker.mjs", "package/skills/ttt/SKILL.md"]) {
+      assert.ok(entries.includes(asset), asset)
+    }
+    assert.ok(entries.some((entry) => /^package\/migrations\/[^/]+\/migration\.sql$/.test(entry)), "generated migration asset")
+    const installed = join(work, "installed")
+    await mkdir(installed)
+    await exec("tar", ["-xzf", join(destination, tarball), "-C", installed])
+    const home = join(work, "home")
+    const env = { ...process.env, TTT_HOME: home }
+    delete env["TMUX"]
+    delete env["TMUX_PANE"]
+    const help = await exec(process.execPath, [join(installed, "package", "dist", "ttt.mjs"), "--help"], { cwd: work, env })
+    assert.match(help.stdout, /ttt tmux/)
+    const status = await exec(process.execPath, [join(installed, "package", "dist", "ttt.mjs"), "daemon", "status"], { cwd: work, env })
+    assert.equal(JSON.parse(status.stdout).state, "stopped")
+  } finally {
+    await rm(work, { recursive: true, force: true })
+  }
+})
+
 test("the shipped inventory has no retired web, notifier or prune runtime", async() => {
   for (const path of ["packages/cli/src/web.ts", "packages/cli/src/commands/notify.ts", "packages/cli/src/commands/prune.ts", "packages/webapp"]) {
     await assert.rejects(access(join(root, path)), (error: { code?: string }) => error.code === "ENOENT", path)
