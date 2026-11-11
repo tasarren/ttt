@@ -1,4 +1,4 @@
-import { SplitDirection, WaitOutcome } from "@ttt/tmux"
+import { DetectionSource, SplitDirection, WaitOutcome } from "@ttt/tmux"
 import type { LivePane } from "@ttt/tmux"
 
 import { boundedInt, parseCommandArgs, splitAtTerminator } from "../../args.ts"
@@ -6,6 +6,8 @@ import type { Parsed } from "../../args.ts"
 import { CliError, usageError } from "../../cli-error.ts"
 import type { HarnessSettings, ResolvedHarness } from "../../harnesses.ts"
 import type { TmuxVerb, TmuxVerbContext } from "../../tmux-context.ts"
+import { closeContext, seatContext } from "../../context.ts"
+import { ensureRegistered } from "../messages.ts"
 import { checkWindowName, generateSeatName, generateWindowName } from "./names.ts"
 import { requireSession, resolvePaneTarget } from "./target.ts"
 
@@ -15,6 +17,7 @@ const CREATE_OPTIONS = {
   in: { type: "string" },
   harness: { type: "string" },
   shell: { type: "boolean", default: false },
+  standalone: { type: "boolean", default: false },
   ready: { type: "string" },
   "ready-timeout": { type: "string" },
   horizontal: { type: "boolean", default: false },
@@ -27,13 +30,14 @@ export const CREATE_USAGE = `ttt create — create a registered teammate window 
 Identity is automatic inside tmux. Omit global --session and --from.
 
 usage:
-  ttt create --window NAME|auto [--shell | --harness [NAME]] [--cwd DIR] [-- COMMAND]
-  ttt create --pane [NAME] [--in WINDOW] [--shell | --harness [NAME]] [--horizontal] [--size PERCENT] [--cwd DIR] [-- COMMAND]
+  ttt create --window NAME|auto [--shell | --harness [NAME] | --standalone] [--cwd DIR] [-- COMMAND]
+  ttt create --pane [NAME] [--in WINDOW] [--shell | --harness [NAME] | --standalone] [--horizontal] [--size PERCENT] [--cwd DIR] [-- COMMAND]
 
 No program option starts the session's default shell; --shell makes that choice explicit.
 --harness starts the configured default harness; --harness NAME selects a declared harness.
 -- COMMAND starts a custom command. Shell, harness, and custom command choices are exclusive.
 Every creation registers its teammate name immediately. No whoami step is needed.
+--standalone creates a plain window or pane: no stamp, no teammate, never a mail target.
 auto names windows HARNESS-N or SHELL-N; a nameless pane becomes WINDOW-N.
 --in defaults to your own window. Existing window or agent names are refused.
 Harnesses wait for their ready prompt. Custom commands may use --ready REGEX|none.
@@ -58,6 +62,7 @@ export const create: TmuxVerb = async(argv, ctx) => {
     const wantsPane = values.pane !== undefined
     if (wantsWindow === wantsPane) throw usageError("create needs exactly one of --window or --pane")
     if (body !== undefined && !body.join(" ").trim()) throw usageError("custom command must not be empty")
+    if (values.standalone && values.harness !== undefined) throw usageError("--standalone cannot be combined with --harness")
     const program = resolveProgram(ctx, values, body?.join(" "))
     if (wantsWindow) {
       for (const flag of ["in", "horizontal", "size"] as const) {
@@ -137,11 +142,16 @@ async function createWindow(ctx: TmuxVerbContext, values: CreateValues, program:
   const session = requireSession(ctx)
   const name = await pickWindow(ctx, session, values.window!, program.harness?.name)
   const { windowId, paneId } = await ctx.tmux.windows.open({ session, name, ...(values.cwd !== undefined ? { cwd: values.cwd } : {}), ...(program.command ? { command: program.command } : {}) })
+  if (values.standalone) {
+    process.stdout.write(`created ${name} ${windowId} pane ${paneId} (standalone)\n`)
+    return
+  }
   await ctx.tmux.panes.stamp(paneId, await ctx.tmux.inventory.listAllPanes(), {
     agent: name,
     ...(program.harness ? { harness: program.harness.name } : {}),
     ...(program.command !== undefined ? { command: program.command } : {}),
   })
+  await register(ctx, { session, windowName: name, paneId }, name, `window ${windowId} pane ${paneId}`)
   const head = `created ${name} ${windowId} pane ${paneId}`
   const waited = await awaitReady(ctx, values, program, paneId, `${name} did not become ready`, `the window ${windowId} stays open`)
   process.stdout.write(`${head}${waited === undefined ? "" : ` (${[program.harness?.name, waited].filter(Boolean).join(", ")})`}\n`)
@@ -210,14 +220,33 @@ async function createPane(ctx: TmuxVerbContext, values: CreateValues, program: P
     ...(values.cwd !== undefined ? { cwd: values.cwd } : {}),
     ...(program.command ? { command: program.command } : {}),
   })
+  if (values.standalone) {
+    process.stdout.write(`created pane ${paneId} in ${windowName} (standalone)\n`)
+    return
+  }
   await ctx.tmux.panes.stamp(paneId, await ctx.tmux.inventory.listAllPanes(), {
     agent,
     ...(program.command !== undefined ? { command: program.command } : {}),
     ...(program.harness ? { harness: program.harness.name } : {}),
   })
+  await register(ctx, { session: target.session, windowName: target.window.name, paneId }, agent, `pane ${paneId} in ${windowName}`)
   const waited = await awaitReady(ctx, values, program, paneId, `pane ${paneId} in ${windowName} did not become ready`, "the pane stays open")
   const notes = [`agent ${agent}`, program.harness?.name, waited].filter((note) => note !== undefined)
   process.stdout.write(`created pane ${paneId} in ${windowName} (${notes.join(", ")})\n`)
+}
+
+/**
+ * Registers the created pane as its own teammate, claimed with that pane's verified evidence, so mail
+ * reaches it before it runs ttt. A failure keeps the pane and names it.
+ */
+async function register(ctx: TmuxVerbContext, seat: { session: string; windowName: string; paneId: string }, agent: string, created: string): Promise<void> {
+  try {
+    const seated = await seatContext(ctx.settings, ctx.tmux, ctx.binPath, { ...seat, via: DetectionSource.PaneEnv }, agent)
+    try { await ensureRegistered(seated) } finally { closeContext(seated) }
+  } catch(error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    throw new CliError(`created ${created} but could not register ${agent}: ${reason}; the pane stays open, run ttt whoami in it`, error instanceof CliError ? error.exitCode : 1)
+  }
 }
 
 /** Close a window or one explicitly targeted pane; the mailbox on disk is untouched. */

@@ -15,6 +15,16 @@ the `0.2.1` date records local release preparation, pending publication.
   ID. Taking a current or previous name of another teammate fails `IDENTITY_CONFLICT`. Unknown-teammate
   errors add `names may have changed: run ttt tmux tree`.
 
+### Fixed
+
+- `ttt tmux create` registers the new window or pane right away, so mail sent to it arrives before it
+  runs any ttt command. A failed registration keeps the pane and names it.
+
+### Added
+
+- `ttt tmux create ... --standalone` creates a window or pane with no teammate, no stamp and no
+  registration. It is never a mail target and refuses `--harness`.
+
 ### Removed
 
 - `ttt tmux rename` exits 2 with guidance: use `ttt rename` for yourself and `tmux rename-window` for

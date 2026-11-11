@@ -6,7 +6,7 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { execFile } from "node:child_process"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -425,6 +425,41 @@ test("ACC-41 whoami twice binds an unbound pane once and writes no message, canc
     db.close()
     assert.deepEqual(rows, { runtime_bindings: 1, messages: 0, receipts: 0, operation_results: 0 })
     assert.equal((await raw(socket, "show-options", "-pqv", "-t", pane, "@ttt_agent")).trim(), "A")
+  } finally { await dispose(home) }
+})
+
+test("ACC-47 create registers the new pane at once; --standalone creates no teammate", async() => {
+  const { home } = await seededHome()
+  await writeFile(join(home, "config.jsonc"), JSON.stringify({ notifySeconds: 1, tmux: { inputSettleMs: 50, postPasteMs: 50, enterPresses: 1, postSendMs: 50 } }))
+  const { socket } = await server("acc47")
+  const pane = await paneOf(socket, "A:A")
+  const tmuxEnv = `${(await raw(socket, "display-message", "-p", "#{socket_path}")).trim()},0,0`
+  const as = (...args: string[]) => tttEnv(home, { TMUX: tmuxEnv, TMUX_PANE: pane }, ...args)
+  const rows = (query: string): Record<string, unknown>[] => {
+    const db = openReader(join(home, "ttt.sqlite"))
+    try { return db.read((tx) => tx.all(sql.raw(query))) } finally { db.close() }
+  }
+  try {
+    const created = await as("tmux", "create", "--pane", "BAR", "--shell")
+    assert.equal(created.code, 0, created.stderr)
+    const bar = /created pane (%\d+)/.exec(created.stdout)?.[1]
+    assert.ok(bar !== undefined, created.stdout)
+    const [row] = rows("select t.id, b.descriptor, b.active from teammates t join runtime_bindings b on b.teammate_id = t.id where t.name = 'BAR'")
+    assert.deepEqual([row?.["active"], JSON.parse(String(row?.["descriptor"])).pane.id], [1, bar], "BAR is bound to the new pane, not the caller")
+    const sent = await as("send", "BAR", "--no-reply", "--", "hello BAR")
+    assert.equal(sent.code, 0, sent.stderr)
+    assert.deepEqual(rows("select recipient_id from receipts").map((receipt) => receipt["recipient_id"]), [row?.["id"]])
+    for (let i = 0; i < 50 && !(await raw(socket, "capture-pane", "-p", "-t", bar)).includes("1 new from A"); i++) await sleep(100)
+    assert.match(await raw(socket, "capture-pane", "-p", "-t", bar), /ttt: 1 new from A/)
+
+    const plain = await as("tmux", "create", "--pane", "W", "--standalone", "--", "sleep", "60")
+    assert.equal(plain.code, 0, plain.stderr)
+    const w = /created pane (%\d+)/.exec(plain.stdout)?.[1]
+    assert.ok(w !== undefined, plain.stdout)
+    assert.deepEqual([(await raw(socket, "show-options", "-pqv", "-t", w, "@ttt_agent")).trim(), rows("select id from teammates where name = 'W'").length], ["", 0])
+    const lost = await as("send", "W", "--", "nobody")
+    assert.deepEqual([lost.code, /unknown target: W/.test(lost.stderr)], [1, true])
+    assert.equal((await as("tmux", "create", "--pane", "--standalone", "--harness")).code, 2)
   } finally { await dispose(home) }
 })
 

@@ -71,11 +71,19 @@ export async function createContext(overrides: GlobalOverrides, binPath: string)
   }
   if (!settings.tmux.enabled) throw new CliError("tmux is disabled by tmux.enabled: false; pass --as SESSION:TEAMMATE to act as an existing teammate", 2)
   const detected = await detectCaller(tmux, settings)
-  const evidence = await tmux.identity.evidence(detected.paneId)
   const stamped = await tmux.options.get({ scope: "pane", target: detected.paneId, key: UserOption.Agent }).catch(() => undefined)
-  const teammate = stamped ?? await defaultName(tmux, detected.session, detected.windowName)
-  return { settings, tmux, binPath, session: detected.session, senderName: teammate, windowName: detected.windowName,
-    senderPane: detected.paneId, via: detected.via, claim: { session: detected.session, teammate, evidence: {
+  return seatContext(settings, tmux, binPath, detected, stamped ?? await defaultName(tmux, detected.session, detected.windowName))
+}
+
+/**
+ * A caller seated in `seat.paneId`, claimed with that pane's own verified evidence. `ttt tmux create`
+ * uses it to register the pane it just created, never the pane it runs in.
+ */
+export async function seatContext(settings: Settings, tmux: Tmux, binPath: string,
+  seat: { session: string; windowName: string; paneId: string; via: DetectionSource }, teammate: string): Promise<Context> {
+  const evidence = await tmux.identity.evidence(seat.paneId)
+  return { settings, tmux, binPath, session: seat.session, senderName: teammate, windowName: seat.windowName,
+    senderPane: seat.paneId, via: seat.via, claim: { session: seat.session, teammate, evidence: {
       version: 1, server: evidence.server,
       session: { id: evidence.session.id, created: evidence.session.created },
       pane: evidence.pane,
