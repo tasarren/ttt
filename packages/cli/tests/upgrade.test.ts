@@ -50,6 +50,7 @@ test("a packed v0.2.0 home upgrades offline, keeps receipts and survives backup 
       assert.ok(entries.includes(asset), asset)
     }
     assert.ok(entries.some((entry) => /^package\/migrations\/[^/]+\/migration\.sql$/.test(entry)), "generated migration asset")
+    assert.match((await run(newBin, ["--help"], { ...process.env, TTT_HOME: home }, work)).stdout, /ttt tmux/)
     await exec("tar", ["-xzf", join(pack, tarball), "-C", candidate])
     const oldBin = join(old, "package", "dist", "ttt.mjs")
     const newBin = join(candidate, "package", "dist", "ttt.mjs")
