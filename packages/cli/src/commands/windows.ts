@@ -3,14 +3,14 @@ import { compareWindowIds } from "@ttt/tmux"
 import { parseCommandArgs } from "../args.ts"
 import { usageError } from "../cli-error.ts"
 import { isSelf } from "../context.ts"
-import type { Handler } from "../context.ts"
+import type { ViewContext } from "../context.ts"
 
 /**
  * `ttt windows`: one line per window in this session, so agents can discover names. Each window
  * is its main agent; `(unregistered)` means nothing there has run ttt yet, and a message lands
  * in its first pane. Panes and second agents: `ttt panes`.
  */
-export const windows: Handler = async(argv, ctx) => {
+export const windows = async(argv: string[], ctx: ViewContext): Promise<void> => {
   const { positionals } = parseCommandArgs(argv, {} as const)
   if (positionals.length > 0) throw usageError("usage: ttt windows")
   const listed = await ctx.tmux.inventory.listWindows(ctx.session)

@@ -1,7 +1,7 @@
 import { boundedInt, parseCommandArgs } from "../args.ts"
 import { usageError } from "../cli-error.ts"
 import { requireAgent } from "../context.ts"
-import type { Handler } from "../context.ts"
+import type { ViewContext } from "../context.ts"
 
 const CAPTURE_OPTIONS = {
   lines: { type: "string" },
@@ -13,7 +13,7 @@ const CAPTURE_OPTIONS = {
 
 /** `capture TARGET [--lines N] [--raw] [--grep PATTERN] [--around PATTERN] [--context N]`.
  * Without `--raw`, TUI chrome (borders, spinners, padding) is cleaned first. */
-export const capture: Handler = async(argv, ctx) => {
+export const capture = async(argv: string[], ctx: ViewContext): Promise<void> => {
   const { values, positionals } = parseCommandArgs(argv, CAPTURE_OPTIONS)
   const [target, ...extra] = positionals
   if (target === undefined || extra.length > 0) {

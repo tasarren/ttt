@@ -76,7 +76,7 @@ test("mail flow: batched notice, badge, read, ack, reply, urgent, cancel and ref
   assert.match(await ttt("A", "status", retract), /^B: cancelled\b[^]*\bby A\b/m)
   await assert.rejects(ttt("A", "send", "A", "--", "me"), /refusing to send a message to yourself/)
   await assert.rejects(ttt("A", "send", "ZZZ", "--", "x"), /unknown target: ZZZ/)
-  assert.match(await ttt("A", "capture", "B", "--lines", "40", "--grep", "URGENT from A"), /URGENT from A/)
+  assert.match(await ttt("A", "tmux", "capture", "B", "--lines", "40", "--grep", "URGENT from A"), /URGENT from A/)
 })
 
 test("identity follows PID ancestry; a second pane is its own seat; a gui seat gets no paste", async() => {
@@ -101,6 +101,14 @@ test("identity follows PID ancestry; a second pane is its own seat; a gui seat g
   await ttt("B", "read")
 })
 
+test("retired root aliases and commands exit 2 with their replacement", async() => {
+  for (const [name, replacement] of [["create", /ttt tmux create/], ["capture", /ttt tmux capture/], ["windows", /ttt tmux windows/],
+    ["panes", /ttt tmux panes/], ["prune", /history is retained/], ["web", /ttt web was removed/], ["_notify", /daemon delivers notices/]] as const) {
+    await assert.rejects(call("A", [name]), (error: { code?: number; stderr?: string }) =>
+      error.code === 2 && replacement.test(error.stderr ?? ""))
+  }
+})
+
 test("a waiter gets its reply directly, never pasted; empty waits time out honestly", async() => {
   await ttt("A", "ack", "--all")
   const asking = ttt("A", "send", "B", "--wait", "--timeout", "20", "--", "what is the answer?")
@@ -116,7 +124,7 @@ test("tmux.enabled false refuses tmux work before any effect", async() => {
   const off = await mkdtemp(join(tmpdir(), "ttt-off-"))
   try {
     await writeFile(join(off, "config.jsonc"), "{\"tmux\": {\"enabled\": false}}")
-    for (const args of [["send", "B", "--", "hello"], ["windows"]]) {
+    for (const args of [["send", "B", "--", "hello"], ["tmux", "windows"]]) {
       await assert.rejects(call("A", args, { TTT_HOME: off }), (error: { code?: number; stderr?: string }) =>
         error.code === 2 && /tmux is disabled by tmux\.enabled: false/.test(error.stderr ?? ""))
     }
@@ -148,7 +156,7 @@ test("setup from a hostile install path normalizes session and hook windows; cre
     assert.equal(await server("show-options", "-wA", "-v", "-t", scratch, "remain-on-exit"), "on")
     assert.equal((await readdir(root)).some((name) => /^(INJECTED|TICK)$/.test(name)), false, "path text never ran as shell")
     assert.match(await outside("--session", "team", "tmux", "doctor"), /^ok {3}setup: profile agents/m)
-    assert.match(await outside("--session", "team", "create", "--window", "CODER", "--harness", "shell"), /^created CODER @\d+ pane %\d+ \(shell, ready after/)
+    assert.match(await outside("--session", "team", "tmux", "create", "--window", "CODER", "--harness", "shell"), /^created CODER @\d+ pane %\d+ \(shell, ready after/)
     await outside("--session", "team", "tmux", "type", "CODER", "--", "echo typed-ok")
     await outside("--session", "team", "tmux", "press", "CODER", "Enter")
     assert.equal(await outside("--session", "team", "tmux", "wait", "CODER", "--for", "^typed-ok[ \\t]*$", "--timeout", "5"), "typed-ok")

@@ -30,6 +30,10 @@ the `0.2.0` date records local release preparation, pending publication.
 
 ### Changed
 
+- Message, read, wait, ack, cancel and status commands now run through the shared daemon and SQLite
+  store. `--as SESSION:TEAMMATE` selects an existing teammate and replaces the old global
+  `--session`/`--from` actor overrides. `_notify`, `prune` and `ttt web` are retired with guidance;
+  notices are delivered by the daemon. `ttt whoami` reports the SQLite store instead of a board path.
 - Refuse an ambiguous tmux caller: when a pane is linked into more than one session, `ttt` reports the
   conflict instead of choosing a session by focus, row order or readable label.
 - Read configuration from `~/.ttt/config.jsonc` (or `config.json`); `config.jsonc` wins and a malformed

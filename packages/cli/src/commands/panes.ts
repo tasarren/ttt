@@ -3,7 +3,7 @@ import type { TreePane, TreeWindow } from "@ttt/tmux"
 
 import { parseCommandArgs } from "../args.ts"
 import { CliError, usageError } from "../cli-error.ts"
-import type { Handler } from "../context.ts"
+import type { ViewContext } from "../context.ts"
 
 const PANES_OPTIONS = { window: { type: "string" }, json: { type: "boolean", default: false } } as const
 
@@ -28,7 +28,7 @@ interface PaneRow {
  * `(unregistered)` when that is only because nothing there has run ttt yet. `ttt windows` stays
  * one line per window; the whole session at once is `ttt tmux tree`.
  */
-export const panes: Handler = async(argv, ctx) => {
+export const panes = async(argv: string[], ctx: ViewContext): Promise<void> => {
   const { values, positionals } = parseCommandArgs(argv, PANES_OPTIONS)
   if (positionals.length > 0) throw usageError("usage: ttt panes [--window NAME] [--json]")
   const name = values.window ?? ctx.windowName

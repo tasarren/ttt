@@ -7,12 +7,10 @@ import { migrate } from "./commands/migrate.ts"
 import { panes } from "./commands/panes.ts"
 import { broadcast, reply, send } from "./commands/send.ts"
 import { TMUX_USAGE, runTmuxVerb } from "./commands/tmux/index.ts"
-import { CREATE_USAGE, create } from "./commands/tmux/lifecycle.ts"
 import { windows } from "./commands/windows.ts"
 import { whoami } from "./commands/whoami.ts"
 import { createContext, closeContext } from "./context.ts"
 import type { GlobalOverrides, Handler } from "./context.ts"
-import { createTmuxContext } from "./tmux-context.ts"
 
 /** Commands that only read: no receipt changes, so no badge to refresh. */
 const READ_ONLY = new Set(["inbox", "status", "thread", "capture", "windows", "panes", "whoami", "migrate"])
@@ -39,11 +37,11 @@ export const USAGE = `ttt — durable, batched messaging between windows of the 
 Identity is automatic inside tmux. Omit global --session and --from; whoami is diagnostic.
 
 common tasks:
-  ttt create --window REVIEWER --shell          new teammate shell (also the default)
-  ttt create --window CODER --harness           new teammate using the default harness
-  ttt create --pane TESTER                      new teammate shell in your window
+  ttt tmux create --window REVIEWER --shell     new teammate shell (also the default)
+  ttt tmux create --window CODER --harness      new teammate using the default harness
+  ttt tmux create --pane TESTER                 new teammate shell in your window
   ttt send REVIEWER -- 'Please review this.'
-  ttt create --help                            creation options and examples
+  ttt tmux create --help                        creation options and examples
 
 usage:
   ttt send TARGET [options] -- 'MESSAGE'        ttt TARGET -- 'MESSAGE' (shorthand)
@@ -59,9 +57,6 @@ usage:
   ttt inbox [--count]                           ttt inbox --detail [--max COUNT] [--from NAME]
   ttt status MESSAGE_ID
   ttt thread MESSAGE_ID [--headers-only]
-  ttt capture TARGET [--lines COUNT] [--raw] [--grep PATTERN] [--around PATTERN] [--context COUNT]
-  ttt windows                                   one line per window (its main agent)
-  ttt panes [--window NAME] [--json]            the panes of one window: index, %id, agent, what runs
   ttt whoami
   ttt migrate [--dry-run] [--all]
   ttt daemon start|status|stop|restart           shared SQLite owner lifecycle
@@ -89,7 +84,7 @@ Normal messages are queued. A target gets one notification per burst and reads t
 A pane stamped with "ttt read --gui" seats a GUI app that has no reader on its console; notification
 pastes are suppressed there and mail waits unread until a background "ttt read" picks it up. ACK is board state only; it sends nothing, and an ACK note on a message that expected a reply warns you to use "ttt reply" instead. Cancel retracts a message you sent from recipients who had not read it; the same --replace KEY you sent with retracts every pending one. Settings: ~/.ttt/config.jsonc
 Shorthand "ttt TARGET -- MESSAGE" sends; a window named like a command (send, read, inbox,
-status, thread, capture, cancel, broadcast, reply, windows, whoami, migrate, create, tmux, config) needs the explicit "ttt send" form.
+status, thread, cancel, broadcast, reply, whoami, migrate, tmux, config) needs the explicit "ttt send" form.
 Identity is automatic inside tmux (PID ancestry, then TMUX_PANE) and never uses the active window.
 Outside tmux, or to act as a known teammate deliberately, pass --as SESSION:TEAMMATE. It selects
 an existing teammate and never registers one.
@@ -106,15 +101,8 @@ export async function main(argv: string[], binPath: string): Promise<void> {
     return
   }
 
-  if (first === "create") {
-    if (overrides.as !== undefined) throw usageError("--as does not apply to ttt create")
-    const args = rest.slice(1)
-    if (args[0] === "--help" || args[0] === "-h" || args[0] === "help") {
-      process.stdout.write(`${CREATE_USAGE}\n`)
-      return
-    }
-    await create(args, await createTmuxContext(overrides.session, binPath))
-    return
+  if (first === "create" || first === "capture" || first === "windows" || first === "panes") {
+    throw usageError(`ttt ${first} moved under ttt tmux; use ttt tmux ${first} ${first === "create" ? "--help" : ""}`.trim())
   }
 
   // Creation and tmux verbs share a composition root: no board or sender, works outside tmux.
@@ -125,6 +113,8 @@ export async function main(argv: string[], binPath: string): Promise<void> {
   }
 
   // Shorthand `ttt TARGET -- MESSAGE` means `send`.
+  const retired = RETIRED[first]
+  if (retired !== undefined) throw usageError(retired)
   const [command, args] = first in COMMANDS ? [first, rest.slice(1)] : ["send", rest]
   const ctx = await createContext({ ...(overrides.as === undefined ? {} : { as: overrides.as }) }, binPath)
   try {
@@ -138,6 +128,13 @@ export async function main(argv: string[], binPath: string): Promise<void> {
 interface Globals extends GlobalOverrides {
   /** Legacy local target option for create/tmux only; never an acting identity. */
   session?: string
+}
+
+/** Commands removed by the foundation; each names its replacement instead of becoming a send target. */
+const RETIRED: Record<string, string> = {
+  _notify: "ttt _notify was removed; the daemon delivers notices now",
+  prune: "ttt prune was removed; message history is retained (no automatic deletion)",
+  web: "ttt web was removed; use ttt read and ttt tmux capture for observation",
 }
 
 function parseGlobals(argv: string[]): { overrides: Globals; rest: string[] } {

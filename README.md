@@ -249,15 +249,17 @@ skips.
 
 ## Identity
 
-Identity is automatic inside tmux: omit global `--session` and `--from` for normal commands.
+Identity is automatic inside tmux: omit `--as` for normal commands.
 `ttt create` registers every new shell, harness, or command pane immediately; no `whoami`
 setup step is needed. Use `ttt whoami` only to inspect identity or diagnose a broken runner.
-`ttt inbox --from NAME` is a sender filter, separate from the global identity override.
+Outside tmux, or to act as a known teammate deliberately, pass `--as SESSION:TEAMMATE`; it
+selects an existing teammate and never registers one. The old global `--session`/`--from` actor
+overrides are removed. `ttt inbox --from NAME` remains a sender filter.
 
 ttt has no accounts. Your name is what `ttt whoami` prints as `name:` — your window's name unless
 you registered as a second agent (`WINDOW-N`) in someone's window — and `ttt whoami` prints the
-session, name, window, id, and board path so agents never need raw tmux to learn them. Find agents
-with `ttt windows`, panes with `ttt panes`.
+session, name, window, claim source, pane, and SQLite store path so agents never need raw tmux to
+learn them. Find agents with `ttt windows`, panes with `ttt panes`.
 
 Window names are expected to be unique. When two windows share a name, the lowest window id (`@1` beats
 `@2`) receives the paste. `ttt windows` flags the loser as `(dup of @N)`. Duplicates share one mailbox,
@@ -318,7 +320,7 @@ Ways to check what happened to something you sent, or to look at another agent's
 | `ttt capture TARGET [--lines N] [--raw] [--grep PATTERN] [--around PATTERN] [--context N]` | Last N lines of the agent's seat (the pane their name resolves to, never the focused one). TUI chrome (borders, spinners, padding) is cleaned; `--raw` skips the cleanup and keeps tmux line wrapping. `--grep` keeps matching lines. `--around` keeps matches plus N context lines each side (default 3). |
 | `ttt windows` | List windows in this session with ids; each window is its main agent. `(you)` marks the caller, `(unregistered)` that nothing there has run ttt yet. |
 | `ttt panes [--window NAME] [--json]` | One line per pane of one window (default: the caller's): index, pane id, the agent seated there or `-`, and what runs (harness, else helper title, else the foreground command), with `(seat)` on the pane a message to the window lands in, `(unregistered)` when that seat is only the first pane standing in, `(dead)`. `--json` prints `{ window, id, panes: [{ index, pane, agent, seat, registered, runs, dead }] }`. |
-| `ttt whoami` | Print your session, name, window, id, link (`via:`), pane, and board path. A second agent also gets `window: W (its main agent is W; you are a second agent there)`; on the run that registered a new pane the pane line reads `pane: %id (registered now as NAME: messages to that name land here)`. |
+| `ttt whoami` | Print your session, name, window, link (`via:`), pane, and SQLite store path. A second agent also gets `window: W (its main agent is W; you are a second agent there)`; on the run that registered a new pane the pane line reads `pane: %id (registered now as NAME: messages to that name land here)`. |
 
 Ways to clean up and to move the board forward across versions:
 

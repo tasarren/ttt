@@ -83,7 +83,7 @@ async function detectCaller(tmux: Tmux, settings: Settings): Promise<{ session: 
     return await tmux.identity.detect(settings.currentPane)
   } catch(error) {
     const reason = error instanceof Error ? error.message : String(error)
-    throw new CliError(`ttt must run inside tmux, or pass --as SESSION:TEAMMATE (${reason})`)
+    throw new CliError(`ttt must run inside tmux, or pass --as SESSION:TEAMMATE (${reason})`, 2)
   }
 }
 
@@ -261,26 +261,35 @@ export function refusal(outcome: ApiOutcome): CliError {
   return new CliError("daemon returned an unexpected outcome", 4)
 }
 
+/** The tmux-facing subset shared by root commands and `ttt tmux` verbs. */
+export interface ViewContext {
+  settings: Settings
+  tmux: Tmux
+  session: string
+  windowName: string
+  senderName: string
+}
+
 /** An agent's seat plus the window it sits in; every window name resolves, registered or not. */
 export interface Agent {
   window: TmuxWindow
   seat: AgentSeat
 }
 
-export async function requireAgent(ctx: Context, name: string): Promise<Agent> {
+export async function requireAgent(ctx: Pick<Context, "tmux" | "session">, name: string): Promise<Agent> {
   const live = await ctx.tmux.inventory.listAllPanes()
   const winners = winnersByName(await ctx.tmux.inventory.listWindows(ctx.session))
   return agentIn(ctx, live, winners, name)
 }
 
-export function agentIn(ctx: Context, live: LivePane[], winners: Map<string, TmuxWindow>, name: string): Agent {
+export function agentIn(ctx: Pick<Context, "session">, live: LivePane[], winners: Map<string, TmuxWindow>, name: string): Agent {
   const inSession = live.filter((pane) => pane.session === ctx.session)
   const seat = resolveAgent(inSession, winners.get(name), name)
   if (!seat) throw new CliError(`tmux window does not exist: ${ctx.session}:${name}`)
   return { window: { id: seat.windowId, name: seat.windowName }, seat }
 }
 
-export function isSelf(ctx: Context, name: string): boolean {
+export function isSelf(ctx: Pick<Context, "senderName">, name: string): boolean {
   return name === ctx.senderName
 }
 
