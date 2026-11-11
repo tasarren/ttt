@@ -147,6 +147,8 @@ test("every root command answers --help locally without a runtime", async() => {
   }
   assert.deepEqual((await readdir(home)).sort(), before, "help writes nothing")
   assert.deepEqual(splitAtTerminator(["ack", "M", "--", "--help"]).body, ["--help"])
+  assert.deepEqual(splitAtTerminator(["B", "--", "--help"]), { head: ["B"], body: ["--help"] }, "send treats -- --help as body data")
+  assert.equal((await readMessagePayload(parseCommandArgs([], MESSAGE_OPTIONS).values, ["--help"])).body, "--help")
 })
 
 test("qualified targets and reply keep the original cross-session audience", { timeout: 120_000 }, async() => {
