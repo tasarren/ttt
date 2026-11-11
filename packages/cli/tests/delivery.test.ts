@@ -184,3 +184,40 @@ test("ACC-27/ACC-23 through the daemon: a due batch pastes once into the bound s
     db.close()
   } finally { await dispose(home) }
 })
+
+test("ACC-27 busy seat: urgent skips quiet, normal waits out the 15 s quiet cap, stop mid-attempt records a retry", async() => {
+  const { home, incarnation } = await seededHome()
+  const { socket, tmux, a } = await twinServer("busy")
+  try {
+    await raw(socket, "respawn-pane", "-k", "-t", a, "sh -c 'while :; do date +%N; sleep 0.1; done'")
+    await writeFile(join(home, "config.json"), JSON.stringify({ notifySeconds: 1, tmux: { inputSettleMs: 0, postPasteMs: 10, enterPresses: 1, postSendMs: 10 } }))
+    const { server, session, pane } = await tmux.identity.evidence(a)
+    const db = new DatabaseSync(join(home, "ttt.sqlite"))
+    db.exec(`insert into runtime_bindings (id,teammate_id,kind,descriptor,active,created_at) values ('${randomUUID()}','${ALICE.teammateId}','tmux',
+      '${canonicalJson({ version: 1, kind: "tmux", server, session: { id: session.id, created: session.created }, pane })}',1,'2026-11-11T00:00:00.000Z')`)
+    const store = { incarnation, configRevision: status(await ttt(home, "daemon", "start")).configRevision }
+    const peer = connect(home)
+    const post = async(priority: string): Promise<string> => {
+      peer.send({ ...send(store, ""), callId: randomUUID(), input: { ...send(store, "").input, actor: BOB, targets: [ALICE], body: priority, priority } })
+      return ((await peer.next()) as { result: { data: { message: { messageId: string } } } }).result.data.message.messageId
+    }
+    const fact = (id: string) => ({ ...db.prepare(`select r.notified_at as notified, d.token, d.attempts, d.retry_ms as retry from receipts r
+      left join deliveries d on d.message_id=r.message_id and d.recipient_id=r.recipient_id where r.message_id=?`).get(id) }) as { notified: string | null; token: string | null; attempts: number | null; retry: number | null }
+    const until = async(check: () => boolean, ms: number): Promise<number> => {
+      const start = Date.now()
+      while (!check() && Date.now() - start < ms) await sleep(100)
+      assert.ok(check())
+      return Date.now() - start
+    }
+    const urgent = await post("urgent")
+    assert.ok(await until(() => fact(urgent).notified !== null, 5000) < 5000, "urgent pastes into a busy seat without the quiet gate")
+    const normal = await post("normal")
+    assert.ok(await until(() => fact(normal).notified !== null, 25_000) >= 15_000, "1 s batch window + the 15 s quiet cap")
+    const late = await post("normal")
+    await until(() => fact(late).token !== null, 5000)
+    assert.equal((await ttt(home, "daemon", "stop")).code, 0)
+    assert.deepEqual([fact(late).notified, fact(late).token, fact(late).attempts, fact(late).retry !== null], [null, null, 1, true], "drain aborts the attempt and records its retry")
+    peer.end()
+    db.close()
+  } finally { await dispose(home) }
+}, 60_000)
