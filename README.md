@@ -218,7 +218,7 @@ window and pane, so agents never need raw tmux to learn them. Find agents with `
 panes with `ttt tmux panes`.
 
 A window named like a command (`send`, `read`, `inbox`, `status`, `thread`, `capture`, `broadcast`,
-`reply`, `whoami`, `migrate`, `tmux`) needs the explicit `ttt send` form. The
+`reply`, `whoami`, `rename`, `migrate`, `tmux`) needs the explicit `ttt send` form. The
 shorthand `ttt NAME -- MESSAGE` resolves the command first.
 
 Acking without a prior `ttt read` warns on stderr. The receipt is still marked acked. An ACK note is
@@ -273,6 +273,7 @@ Ways to check what happened to something you sent, or to look at another agent's
 | `ttt tmux windows` | One line per window in this session: name, id and the agents seated in it (`-` for none); `(you)` marks the caller. |
 | `ttt tmux panes [--window NAME] [--json]` | One line per pane of one window (default: the caller's): index, pane id, the agent stamped there or `-`, and what runs (harness, else helper title, else the foreground command), with `(dead)`. `--json` prints `{ window, id, panes: [{ index, pane, agent, runs, dead }] }`. |
 | `ttt whoami` | Print `session:`, `name:`, `window:` and `pane:`. Registers an unbound pane; on that run the pane line reads `pane: %id (registered now as NAME: messages to that name land here)`. |
+| `ttt rename NEWNAME` (alias `ttt whoami --rename NEWNAME`) | Rename yourself only. Your ID, mail, threads and bindings stay. Under tmux, a window that carries your old name follows, and the pane stamp updates. Your previous name stays reserved: sending to it fails `RENAMED: OLD is now NEW (ID)` and sends nothing. A current or previous name of another teammate in the session fails `IDENTITY_CONFLICT`. You may take back your own previous name; after a second rename the oldest name is free. Renaming to your current name changes nothing. If the window rename fails after the commit, the rename stays and the error is reported. |
 
 Ways to clean up and to move the board forward across versions:
 
@@ -609,7 +610,7 @@ named the window itself (no window-local `automatic-rename`), a `W-N` name — l
 live windows and mailbox directories. A window named by its creator (`new-window -n`, `prefix ,`)
 keeps the name. The hook never stamps; the first ttt run inside registers the seat.
 
-`ttt send W-1 -- hi` to a window with no registered agent fails with `unknown target: W-1`.
+`ttt send W-1 -- hi` to a window with no registered agent fails with `unknown target: W-1; names may have changed: run ttt tmux tree`.
 `broadcast --all` reaches every agent seated in the session except you, and skips scratch names,
 printing `ttt: skipping W-1: scratch name` on stderr.
 
@@ -619,7 +620,7 @@ printing `ttt: skipping W-1: scratch name` on stderr.
 | `ttt tmux create --pane [NAME] [--shell \| --harness [NAME]] [--ready REGEX\|none] [--ready-timeout SECONDS] [--in WINDOW] [--horizontal] [--size PERCENT] [--cwd DIR] [-- COMMAND]` | Creates a registered teammate pane, including shells and custom commands. `--in` defaults to your own window and splits its lowest-index pane; outside tmux it is required. A nameless pane becomes `WINDOW-N` (N starts at 2), avoiding windows, agents, and old mailboxes. Named panes follow the same validation and collision rules as windows. `--horizontal` places it to the right, otherwise below; `--size` is 1..99 percent. Prints `created pane %id in WINDOW (agent NAME[, harness, ready after Ns])`. |
 | `ttt tmux close NAME` | Kills the window; refuses to close the window the command itself runs in (exit 1). Prints `closed NAME @id`. Stored messages are untouched. Takes any window, registered or not. |
 | `ttt tmux close --pane TARGET` | Kills one pane (`NAME`, `NAME.N`, or `%id`) in the selected session. Refuses the pane the command itself runs in. Closing the last pane closes its window. Message history remains on disk. |
-| `ttt tmux rename OLD NEW` | Renames the window only: prints `renamed OLD to NEW @id`. The agents in it keep their names and stamps. Refused, exit 1, when NEW is a live window. NEW obeys the 12-char rule. |
+| `ttt tmux rename` | Removed: exits 2. Rename yourself with `ttt rename NEWNAME`; rename an agent-less window with plain `tmux rename-window`. |
 | `ttt tmux respawn TARGET [-- COMMAND]` | Restarts a pane's command (`NAME`, `WINDOW.N` or `%id`): `COMMAND`, else the recorded `@ttt_command`, else the default shell. Re-stamps the agent and harness. Prints `respawned TARGET pane %id[ with: COMMAND]`. The fix for a `[dead]` pane. |
 | `ttt tmux type NAME -- TEXT` | Bracketed paste into NAME's seat, no Enter. Not for messages — those go through `ttt send`. Prints `typed into NAME pane %id`. |
 | `ttt tmux press NAME KEY` | One tmux key name (`Enter`, `Escape`, `Tab`, `C-c`, `M-x`, ...). Prints `pressed KEY in NAME pane %id`. |

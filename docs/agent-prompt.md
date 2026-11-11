@@ -63,7 +63,7 @@ You communicate with teammates through `ttt`. Identity is automatic inside tmux:
   `ttt tmux respawn NAME` (revive a dead agent), `ttt tmux interrupt NAME` (stop its command),
   `ttt tmux wait NAME --for REGEX` (wait for screen output), `ttt tmux type` / `ttt tmux press`
   (drive a program, never send messages), `ttt tmux popup` / `ttt tmux flash` (show the human),
-  `ttt tmux rename OLD NEW` (refuses to orphan a mailbox), `ttt tmux close NAME` (remove a window),
+  `ttt rename NEWNAME` (rename yourself; mail stays), `ttt tmux close NAME` (remove a window),
   `ttt tmux close --pane NAME` (remove an agent pane).
 - `ttt create --window auto --harness` then `ttt send NAME --wait -- 'task'` is two commands.
   The harness creation already waits until it accepts input: no extra screen wait or capture.
