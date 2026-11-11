@@ -11,7 +11,7 @@ export const OperationCode = {
   InvalidContinuation: "INVALID_CONTINUATION", ContinuationConflict: "CONTINUATION_CONFLICT", Busy: "BUSY",
   SessionConflict: "SESSION_CONFLICT", IdentityConflict: "IDENTITY_CONFLICT", IdentityUncertain: "IDENTITY_UNCERTAIN",
   StaleBinding: "STALE_BINDING", WaitClosed: "WAIT_CLOSED", WaitActive: "WAIT_ACTIVE", ClaimConflict: "CLAIM_CONFLICT",
-  MutualWait: "MUTUAL_WAIT",
+  MutualWait: "MUTUAL_WAIT", ThreadClosed: "THREAD_CLOSED", NotParticipant: "NOT_PARTICIPANT",
 } as const
 export type OperationCode = (typeof OperationCode)[keyof typeof OperationCode]
 
@@ -79,12 +79,13 @@ type MessageOptions = {
 type RequestInput =
   | { op: "send"; input: MessageOptions & { subject: string | null } }
   | { op: "broadcast"; input: MessageOptions & { subject: string | null; audience: "explicit" } }
-  | { op: "reply"; input: MessageOptions & { inReplyTo: string; audience: "sender" | "receiver" | "both" | "thread" } }
+  | { op: "reply"; input: MessageOptions & { inReplyTo: string; audience: "sender" | "receiver" | "both" | "thread"; reopen?: boolean } }
   | { op: "read"; input: { actor: ActorRef; max: number; latest: boolean; only: string[] | null; audit: AuditV1; waitId?: string } }
   | { op: "wait"; input: { actor: ActorRef; waitId: string; timeoutSeconds: number | null; policy: WaitPolicyV1 } }
   | { op: "wait-claim"; input: { actor: ActorRef; waitId: string } }
   | { op: "register"; input: { actor: ActorRef } }
   | { op: "rename"; input: { actor: ActorRef; name: string } }
+  | { op: "thread-update"; input: { actor: ActorRef; threadId: string; action: "title" | "close" | "reopen"; title: string | null } }
   | { op: "wait-finish"; input: { actor: ActorRef; waitId: string; outcome: "timed-out" | "interrupted" } }
   | { op: "ack"; input: { actor: ActorRef; messageId: string; note: string | null; audit: AuditV1 } }
   | { op: "ack-all"; input: { actor: ActorRef; note: string | null; audit: AuditV1; previousRequestId: string | null } }
@@ -94,12 +95,17 @@ export type RequestV1 = RequestInput & {
   configRevision: string; caller: { mode: "explicit" }
 }
 export type BulkCursorV1<A = number | { storeSeq: number; position: number }> = { rootRequestId: string; upper: number; after: A }
+export type ThreadSummaryV1 = {
+  threadId: string; creatorSessionId: string | null; subject: string | null; state: "open" | "closed"
+  closedAt: string | null; closedBy: IdentityViewV1 | null; rootSender: IdentityViewV1 | null
+}
 type ResultData =
   | { op: "send" | "reply" | "broadcast"; data: { message: MessageViewV1; receipts: ReceiptViewV1[]; replaced: { messageId: string; recipientId: string }[]; wait?: { waitId: string; durationMs: number; deadline: WaitDeadlineV1 } } }
   | { op: "wait"; data: { actor: IdentityViewV1; waitId: string; outcome: "waiting" | "idle-exit"; policy: "default" | "explicit"; durationMs: number; deadline: WaitDeadlineV1 | null; emptyStreak: number } }
   | { op: "wait-claim" | "wait-finish"; data: WaitViewV1 }
   | { op: "register"; data: { actor: IdentityViewV1 } }
   | { op: "rename"; data: { actor: IdentityViewV1; previousName: string | null; changed: boolean } }
+  | { op: "thread-update"; data: { thread: ThreadSummaryV1; changed: boolean } }
   | { op: "read"; data: { actor: IdentityViewV1; items: { message: MessageViewV1; receipt: ReceiptViewV1 }[]; empty: boolean; remaining: number; cancelled: number; selection: "oldest" | "latest" } }
   | { op: "ack"; data: { receipt: ReceiptViewV1 } }
   | { op: "ack-all"; data: { actor: IdentityViewV1; receipts: ReceiptViewV1[]; cursor: BulkCursorV1<number> | null } }
@@ -236,12 +242,12 @@ export function parseRequest(value: unknown): RequestV1 {
   const caller = parseObject(o["caller"], ["mode"])
   if (caller["mode"] !== "explicit") fail(OperationCode.InvalidRequest, "unsupported caller")
   const common = { v: 1, inputVersion: 1, resultVersion: 1, requestId: uuid(o["requestId"]), incarnation: uuid(o["incarnation"]), configRevision: digest(o["configRevision"]), caller: { mode: "explicit" } } as const
-  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "wait", "wait-claim", "wait-finish", "register", "rename"])
+  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "wait", "wait-claim", "wait-finish", "register", "rename", "thread-update"])
   let request: RequestV1
   switch (op) {
     case "send": case "reply": case "broadcast": {
       const fields = ["actor", "targets", "body", "priority", "replyExpected", "replaceKey", "ttlSeconds", "audit", ...optional(o["input"], "wait")]
-      const i = parseObject(o["input"], [...fields, ...(op === "reply" ? ["inReplyTo", "audience"] : op === "broadcast" ? ["subject", "audience"] : ["subject"])])
+      const i = parseObject(o["input"], [...fields, ...(op === "reply" ? ["inReplyTo", "audience", ...optional(o["input"], "reopen")] : op === "broadcast" ? ["subject", "audience"] : ["subject"])])
       const options: MessageOptions = {
         actor: actorRef(i["actor"]), targets: unique(array(i["targets"], actorRef), (target) => target.teammateId),
         body: normalized(i["body"], "body"), priority: choice(i["priority"], Object.values(MessagePriority)), replyExpected: boolean(i["replyExpected"]),
@@ -252,7 +258,8 @@ export function parseRequest(value: unknown): RequestV1 {
         options.wait = { waitId: uuid(w["waitId"]), seconds: sequence(w["seconds"], 1, WAIT_SECONDS_LIMIT) }
       }
       if (options.targets.length === 0 || options.targets.some((target) => target.teammateId === options.actor.teammateId)) fail(OperationCode.InvalidRequest, "empty or self audience")
-      if (op === "reply") request = { ...common, op, input: { ...options, inReplyTo: messageId(i["inReplyTo"]), audience: choice(i["audience"], ["sender", "receiver", "both", "thread"]) } }
+      if (op === "reply") request = { ...common, op, input: { ...options, inReplyTo: messageId(i["inReplyTo"]),
+        audience: choice(i["audience"], ["sender", "receiver", "both", "thread"]), ...(Object.hasOwn(i, "reopen") ? { reopen: boolean(i["reopen"]) } : {}) } }
       else {
         const subject = nullable(i["subject"], (item) => normalized(item, "trim"))
         if (op === "broadcast") request = { ...common, op, input: { ...options, subject, audience: choice(i["audience"], ["explicit"]) } }
@@ -288,6 +295,15 @@ export function parseRequest(value: unknown): RequestV1 {
     case "rename": {
       const i = parseObject(o["input"], ["actor", "name"])
       request = { ...common, op, input: { actor: actorRef(i["actor"]), name: nameText(i["name"]) } }
+      break
+    }
+    case "thread-update": {
+      const raw = o["input"]
+      if (typeof raw !== "object" || raw === null || Array.isArray(raw)) fail(OperationCode.InvalidRequest, "expected object")
+      const action = choice((raw as Record<string, unknown>)["action"], ["title", "close", "reopen"])
+      const i = parseObject(raw, ["actor", "threadId", "action", ...(action === "title" ? ["title"] : [])])
+      request = { ...common, op, input: { actor: actorRef(i["actor"]), threadId: messageId(i["threadId"]), action,
+        title: action === "title" ? normalized(i["title"], "trim") : null } }
       break
     }
     case "wait-finish": {

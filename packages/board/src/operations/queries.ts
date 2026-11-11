@@ -10,11 +10,13 @@ import type { ActorRef, IdentityViewV1, MessageHeaderV1, MessageViewV1, PageKeyV
 import { before, chronological, identityView, key, message, messageHeader, receipt as receiptView } from "./results.ts"
 import { decodeNotices, eligibleReceipt, notices, parseNotices } from "./notices.ts"
 import type { NoticesData, NoticesInput } from "./notices.ts"
+import { decodeThreadSummary, decodeThreadsData, listThreads, readThread, ThreadFilterState } from "./threads.ts"
+import type { ThreadsDataV1 } from "./threads.ts"
 import { required } from "./waits.ts"
 import type { WaitContext } from "./waits.ts"
 import { bodyReferences, fitResult, fitsResult, identity, messageView, receiptView as storedReceipt } from "./views.ts"
 
-export const QueryName = { Peek: "peek", Inbox: "inbox", Status: "status", Thread: "thread", Notices: "notices", Directory: "directory" } as const
+export const QueryName = { Peek: "peek", Inbox: "inbox", Status: "status", Thread: "thread", Threads: "threads", Notices: "notices", Directory: "directory" } as const
 export type QueryName = (typeof QueryName)[keyof typeof QueryName]
 /** Receipt-neutral identity directory: names and IDs only, never a body or a receipt transition. */
 export type DirectorySessionV1 = { id: string; name: string; key: string }
@@ -31,6 +33,7 @@ type QueryInput =
   | { op: "inbox"; input: { actor: ActorRef } }
   | { op: "status"; input: { messageId: string; max: number; afterPosition: number | null } }
   | { op: "thread"; input: { messageId: string; max: number; headersOnly: boolean; after: PageKeyV1 | null } }
+  | { op: "threads"; input: { actor: ActorRef; session: string; state: ThreadFilterState | null; participant: string | null; poster: string | null; max: number; staleMinutes: number } }
   | { op: "notices"; input: NoticesInput }
   | { op: "directory"; input: { session: string | null } }
 export type QueryV1 = QueryInput & { v: 1; queryVersion: 1; callId: string; incarnation: string }
@@ -40,7 +43,8 @@ type ObservedData =
   | { op: "peek"; data: { actor: IdentityViewV1; items: PeekItem[]; unread: number; matching: number; remaining: number; cancelled: number; next: PageKeyV1 | null } }
   | { op: "inbox"; data: { actor: IdentityViewV1; counts: Record<ReceiptState, number>; eligibleUnread: number } }
   | { op: "status"; data: { message: MessageHeaderV1; receipts: StatusItem[]; remaining: number; nextPosition: number | null } }
-  | { op: "thread"; data: { threadId: string; creatorSessionId: string | null; messages: (MessageViewV1 | MessageHeaderV1)[]; remaining: number; next: PageKeyV1 | null } }
+  | { op: "thread"; data: { threadId: string; creatorSessionId: string | null; subject: string | null; state: "open" | "closed"; closedAt: string | null; closedBy: IdentityViewV1 | null; rootSender: IdentityViewV1 | null; messages: (MessageViewV1 | MessageHeaderV1)[]; remaining: number; next: PageKeyV1 | null } }
+  | { op: "threads"; data: ThreadsDataV1 }
   | { op: "notices"; data: NoticesData }
   | { op: "directory"; data: DirectoryDataV1 }
 export type ObservedResultV1 = ObservedData & { queryVersion: 1; kind: "snapshot" | "body-refs" }
@@ -81,6 +85,21 @@ export function parseQuery(value: unknown): QueryV1 {
       const after = nullable(i["after"], pageKey)
       if (after !== null && after.seq !== 0) fail(OperationCode.InvalidRequest, "thread cursor sequence must be zero")
       query = { ...common, op, input: { messageId: messageId(i["messageId"]), max: sequence(i["max"], 1, 1000), headersOnly: boolean(i["headersOnly"]), after } }
+      break
+    }
+    case QueryName.Threads: {
+      const i = parseObject(o["input"], ["actor", "session", "state", "participant", "poster", "max", "staleMinutes"])
+      const name = (value: unknown): string => {
+        const result = text(value)
+        if (!NAME_RE.test(result)) fail(OperationCode.InvalidRequest, "invalid name")
+        return result
+      }
+      query = { ...common, op, input: {
+        actor: actorRef(i["actor"]), session: name(i["session"]),
+        state: nullable(i["state"], (value) => choice(value, Object.values(ThreadFilterState))),
+        participant: nullable(i["participant"], name), poster: nullable(i["poster"], name),
+        max: sequence(i["max"], 1, 1000), staleMinutes: sequence(i["staleMinutes"], 0, 525_600),
+      } }
       break
     }
     case QueryName.Notices:
@@ -191,14 +210,21 @@ export function decodeObserved(value: unknown, query: QueryV1): ObservedResultV1
       break
     }
     case QueryName.Thread: {
-      const d = parseObject(o["data"], ["threadId", "creatorSessionId", "messages", "remaining", "next"])
+      const d = parseObject(o["data"], ["threadId", "creatorSessionId", "subject", "state", "closedAt", "closedBy", "rootSender", "messages", "remaining", "next"])
       const messages = unique(array(d["messages"], view(query.input.headersOnly)), (item) => item.messageId)
       if (messages.length > query.input.max) fail(OperationCode.InvalidRequest, "too many messages")
-      const data = { threadId: messageId(d["threadId"]), creatorSessionId: nullable(d["creatorSessionId"], uuid),
-        messages, remaining: sequence(d["remaining"]), next: nullable(d["next"], pageKey) }
+      const summary = decodeThreadSummary({ threadId: d["threadId"], creatorSessionId: d["creatorSessionId"], subject: d["subject"],
+        state: d["state"], closedAt: d["closedAt"], closedBy: d["closedBy"], rootSender: d["rootSender"] })
+      const data = { ...summary, messages, remaining: sequence(d["remaining"]), next: nullable(d["next"], pageKey) }
       if (messages.some((item) => item.threadId !== data.threadId || item.creatorSessionId !== data.creatorSessionId)) fail(OperationCode.InvalidRequest, "message outside the thread")
       const keys = messages.map((item) => key(item, 0))
       page(keys, query.input.after, false, data.next, data.remaining, keys.at(-1))
+      result = { queryVersion: 1, op: query.op, kind, data }
+      break
+    }
+    case QueryName.Threads: {
+      const data = decodeThreadsData(o["data"])
+      if (data.threads.length > query.input.max) fail(OperationCode.InvalidRequest, "too many threads")
       result = { queryVersion: 1, op: query.op, kind, data }
       break
     }
@@ -250,6 +276,16 @@ export function querySnapshot(tx: BoardTransaction, query: QueryV1, now: string,
     case QueryName.Inbox: return inbox(tx, query, now)
     case QueryName.Status: return status(tx, query)
     case QueryName.Thread: return thread(tx, query)
+    case QueryName.Threads: {
+      const input = query.input
+      const actor = identity(tx, input.actor)
+      const data = listThreads(tx, { actorId: actor.teammateId, session: input.session, state: input.state,
+        participant: input.participant, poster: input.poster, max: input.max, staleMinutes: input.staleMinutes }, now,
+      (candidate) => fitsResult({ queryVersion: 1, op: QueryName.Threads, kind: "snapshot", data: candidate }, query.incarnation, null))
+      const output: ObservedResultV1 = { queryVersion: 1, op: QueryName.Threads, kind: "snapshot", data }
+      fitResult(output, query.incarnation, null)
+      return output
+    }
     case QueryName.Notices: {
       const output: ObservedResultV1 = { queryVersion: 1, op: query.op, kind: "snapshot", data: notices(tx, query.input, now, required(context)) }
       fitResult(output, query.incarnation, null)
@@ -412,9 +448,10 @@ function status(tx: BoardTransaction, query: Extract<QueryV1, { op: "status" }>)
 
 function thread(tx: BoardTransaction, query: Extract<QueryV1, { op: "thread" }>): ObservedResultV1 {
   const input = query.input
-  const root = tx.get<{ id: string; creator_session_id: string | null }>(sql`select id, creator_session_id from threads
+  const root = tx.get<{ id: string }>(sql`select id from threads
     where id = coalesce((select thread_id from messages where id = ${input.messageId}), ${input.messageId})`)
   if (root === undefined) fail(OperationCode.UnknownMessage)
+  const summary = readThread(tx, root.id)
   if (input.after !== null && tx.get(sql`select id from messages where id = ${input.after.messageId}
     and thread_id = ${root.id} and created_at = ${input.after.timestamp}`) === undefined) {
     fail(OperationCode.InvalidRequest, "cursor does not match thread")
@@ -426,9 +463,8 @@ function thread(tx: BoardTransaction, query: Extract<QueryV1, { op: "thread" }>)
   const messages: (MessageViewV1 | MessageHeaderV1)[] = []
   let last: PageKeyV1 | null = null
   const result = (): ObservedResultV1 => ({ queryVersion: 1, op: QueryName.Thread,
-    kind: messages.some(hasReference) ? "body-refs" : "snapshot", data: { threadId: root.id,
-      creatorSessionId: root.creator_session_id, messages: [...messages], remaining: total - messages.length,
-      next: total > messages.length ? last : null } })
+    kind: messages.some(hasReference) ? "body-refs" : "snapshot", data: { ...summary, messages: [...messages],
+      remaining: total - messages.length, next: total > messages.length ? last : null } })
   for (const row of rows) {
     const oldLast = last
     const message = project(tx, row, input.headersOnly)

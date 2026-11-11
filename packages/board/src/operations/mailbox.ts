@@ -17,6 +17,7 @@ import { delivery, deliveryBatch, eligibleReceipt, settleExpired } from "./notic
 import type { DeliveryJob, DeliveryResult } from "./notices.ts"
 import { parseQuery, querySnapshot } from "./queries.ts"
 import type { ObservedResultV1 } from "./queries.ts"
+import { assertReplyThreadOpen, reopenForReply, updateThread } from "./threads.ts"
 
 type SendRequest = Extract<RequestV1, { op: "send" | "reply" | "broadcast" }>
 type ReadRequest = Extract<RequestV1, { op: "read" }>
@@ -99,6 +100,17 @@ export class MailboxOperations {
         return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null, resolved: applied?.resolved ?? null },
           changed: changed || applied?.created === true }
       }
+      if (request.op === "thread-update") {
+        // Never retained: title/close/reopen are idempotent, so a lost response retries to the same state.
+        if (request.configRevision !== this.configRevision) fail(OperationCode.ConfigMismatch)
+        const applied = claimed.registration === null ? null : applyRegistration(tx, request, claimed.registration, time, true)
+        if (claimed.registration !== null && applied === null) fail(OperationCode.StaleBinding)
+        const actor = applied?.resolved.actor ?? request.input.actor
+        const data = updateThread(tx, { ...request.input, actor }, time)
+        const result: RetainedResultV1 = { resultVersion: 1, op: "thread-update", kind: "snapshot", data }
+        return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null, resolved: applied?.resolved ?? null },
+          changed: data.changed || applied?.created === true }
+      }
       const saved = this.retained(tx, request.requestId, request.incarnation)
       if (saved !== null) {
         if (claimed.registration === null) {
@@ -111,6 +123,8 @@ export class MailboxOperations {
         return { value: { outcome: "replay" as const, result: saved.result, resultText: saved.resultText, nextRequestId: saved.nextRequestId, resolved: replay.resolved }, changed: false }
       }
       if (request.configRevision !== this.configRevision) fail(OperationCode.ConfigMismatch)
+      // An ordinary reply to a closed thread has no effects, including registration.
+      if (request.op === "reply" && request.input.reopen !== true) assertReplyThreadOpen(tx, request.input.inReplyTo)
       const applied = claimed.registration === null ? null : applyRegistration(tx, request, claimed.registration, time, true)
       const effective = applied?.request ?? request
       identity(tx, effective.input.actor)
@@ -130,7 +144,7 @@ export class MailboxOperations {
         case "ack-all": case "cancel": result = this.bulk(tx, effective, time); break
         case "wait": ({ result, after } = openWait(tx, effective, time, required(context))); break
         case "wait-finish": result = { resultVersion: 1, op: "wait-finish", kind: "snapshot", data: finishWait(tx, effective, required(context)) }; break
-        case "wait-claim": case "register": case "rename": fail(OperationCode.InvalidRequest, "operation is never retained")
+        case "wait-claim": case "register": case "rename": case "thread-update": fail(OperationCode.InvalidRequest, "operation is never retained")
       }
       fitResult(result, effective.incarnation, effective.requestId, effective.op === "ack-all" || effective.op === "cancel")
       // Decode our own output too: no invalid result may become a durable replay obligation.
@@ -233,6 +247,8 @@ export class MailboxOperations {
       const parent = tx.select({ threadId: messages.threadId, sender: messages.senderId }).from(messages).where(eq(messages.id, request.input.inReplyTo)).get()
       if (parent === undefined) fail(OperationCode.UnknownMessage)
       threadId = parent.threadId
+      if (request.input.reopen === true) reopenForReply(tx, threadId, input.actor.teammateId)
+      else assertReplyThreadOpen(tx, request.input.inReplyTo)
       let wanted: string[]
       switch (request.input.audience) {
         case "sender": wanted = [parent.sender]; break

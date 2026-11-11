@@ -6,6 +6,7 @@ import { ack, inbox, read, status, thread } from "./commands/inbox.ts"
 import { migrate } from "./commands/migrate.ts"
 import { panes } from "./commands/panes.ts"
 import { broadcast, reply, send } from "./commands/send.ts"
+import { threads } from "./commands/threads.ts"
 import { TMUX_USAGE, runTmuxVerb } from "./commands/tmux/index.ts"
 import { rename } from "./commands/rename.ts"
 import { windows } from "./commands/windows.ts"
@@ -15,7 +16,7 @@ import type { GlobalOverrides, Handler } from "./context.ts"
 import { COMMAND_USAGE } from "./commands/usage.ts"
 
 /** Commands that only read: no receipt changes, so no badge to refresh. */
-const READ_ONLY = new Set(["inbox", "status", "thread", "capture", "windows", "panes", "whoami", "migrate"])
+const READ_ONLY = new Set(["inbox", "status", "thread", "threads", "capture", "windows", "panes", "whoami", "migrate"])
 
 const COMMANDS: Record<string, Handler> = {
   send,
@@ -27,6 +28,7 @@ const COMMANDS: Record<string, Handler> = {
   inbox,
   status,
   thread,
+  threads,
   capture,
   windows,
   panes,
