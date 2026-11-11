@@ -1,10 +1,10 @@
 import { sql } from "drizzle-orm"
 import type { SQL } from "drizzle-orm"
 import type { BoardTransaction } from "../database.ts"
-import { ReceiptState } from "../model.ts"
+import { NAME_RE, ReceiptState } from "../model.ts"
 import {
   OperationCode, REQUEST_LIMIT, RESULT_LIMIT, actorRef, array, boolean, canonicalJson, choice, fail,
-  messageId, nullable, parseJson, parseObject, sequence, stamp, unique, uuid,
+  messageId, nullable, parseJson, parseObject, sequence, stamp, text, unique, uuid,
 } from "./boundary.ts"
 import type { ActorRef, IdentityViewV1, MessageHeaderV1, MessageViewV1, PageKeyV1, ReceiptViewV1 } from "./boundary.ts"
 import { before, chronological, identityView, key, message, messageHeader, receipt as receiptView } from "./results.ts"
@@ -14,14 +14,25 @@ import { required } from "./waits.ts"
 import type { WaitContext } from "./waits.ts"
 import { bodyReferences, fitResult, fitsResult, identity, messageView, receiptView as storedReceipt } from "./views.ts"
 
-export const QueryName = { Peek: "peek", Inbox: "inbox", Status: "status", Thread: "thread", Notices: "notices" } as const
+export const QueryName = { Peek: "peek", Inbox: "inbox", Status: "status", Thread: "thread", Notices: "notices", Directory: "directory" } as const
 export type QueryName = (typeof QueryName)[keyof typeof QueryName]
+/** Receipt-neutral identity directory: names and IDs only, never a body or a receipt transition. */
+export type DirectorySessionV1 = { id: string; name: string; key: string }
+export type DirectoryTeammateV1 = { id: string; sessionId: string; name: string; key: string; origin: string }
+export type DirectoryBindingV1 = { teammateId: string; kind: string; descriptor: string }
+export type DirectoryDataV1 = {
+  sessions: DirectorySessionV1[]
+  teammates: DirectoryTeammateV1[]
+  bindings: DirectoryBindingV1[]
+  unread: { teammateId: string; count: number }[]
+}
 type QueryInput =
   | { op: "peek"; input: { actor: ActorRef; max: number; latest: boolean; only: string[] | null; from: ActorRef | null; headersOnly: boolean; after: PageKeyV1 | null } }
   | { op: "inbox"; input: { actor: ActorRef } }
   | { op: "status"; input: { messageId: string; max: number; afterPosition: number | null } }
   | { op: "thread"; input: { messageId: string; max: number; headersOnly: boolean; after: PageKeyV1 | null } }
   | { op: "notices"; input: NoticesInput }
+  | { op: "directory"; input: { session: string | null } }
 export type QueryV1 = QueryInput & { v: 1; queryVersion: 1; callId: string; incarnation: string }
 type PeekItem = { message: MessageViewV1 | MessageHeaderV1; receipt: ReceiptViewV1 }
 type StatusItem = { position: number; recipient: IdentityViewV1; receipt: ReceiptViewV1 | null }
@@ -31,6 +42,7 @@ type ObservedData =
   | { op: "status"; data: { message: MessageHeaderV1; receipts: StatusItem[]; remaining: number; nextPosition: number | null } }
   | { op: "thread"; data: { threadId: string; creatorSessionId: string | null; messages: (MessageViewV1 | MessageHeaderV1)[]; remaining: number; next: PageKeyV1 | null } }
   | { op: "notices"; data: NoticesData }
+  | { op: "directory"; data: DirectoryDataV1 }
 export type ObservedResultV1 = ObservedData & { queryVersion: 1; kind: "snapshot" | "body-refs" }
 type OrderedMessage = { id: string; created_at: string; seq: number; body_bytes: number }
 
@@ -74,6 +86,16 @@ export function parseQuery(value: unknown): QueryV1 {
     case QueryName.Notices:
       query = { ...common, op, input: parseNotices(o["input"]) }
       break
+    case QueryName.Directory: {
+      const i = parseObject(o["input"], ["session"])
+      const session = nullable(i["session"], (value) => {
+        const name = text(value)
+        if (!NAME_RE.test(name)) fail(OperationCode.InvalidRequest, "invalid name")
+        return name
+      })
+      query = { ...common, op, input: { session } }
+      break
+    }
   }
   if (Buffer.byteLength(canonicalJson(query)) + 1 > REQUEST_LIMIT) fail(OperationCode.FrameTooLarge)
   return query
@@ -183,6 +205,36 @@ export function decodeObserved(value: unknown, query: QueryV1): ObservedResultV1
     case QueryName.Notices:
       result = { queryVersion: 1, op: query.op, kind, data: decodeNotices(o["data"], query.input) }
       break
+    case QueryName.Directory: {
+      const d = parseObject(o["data"], ["sessions", "teammates", "bindings", "unread"])
+      const sessions = unique(array(d["sessions"], (value) => {
+        const item = parseObject(value, ["id", "name", "key"])
+        return { id: uuid(item["id"]), name: text(item["name"]), key: text(item["key"]) }
+      }), (item) => item.id)
+      const teammateIds = new Set<string>()
+      const teammates = unique(array(d["teammates"], (value) => {
+        const item = parseObject(value, ["id", "sessionId", "name", "key", "origin"])
+        const teammate = { id: uuid(item["id"]), sessionId: uuid(item["sessionId"]), name: text(item["name"]), key: text(item["key"]), origin: text(item["origin"]) }
+        if (!sessions.some((session) => session.id === teammate.sessionId)) fail(OperationCode.InvalidRequest, "teammate outside the directory")
+        teammateIds.add(teammate.id)
+        return teammate
+      }), (item) => item.id)
+      if (query.input.session !== null && sessions.some((session) => session.key !== session.name.toLowerCase())) fail(OperationCode.InvalidRequest, "directory key")
+      const bindings = unique(array(d["bindings"], (value) => {
+        const item = parseObject(value, ["teammateId", "kind", "descriptor"])
+        const teammateId = uuid(item["teammateId"])
+        if (!teammateIds.has(teammateId)) fail(OperationCode.InvalidRequest, "binding outside the directory")
+        return { teammateId, kind: text(item["kind"]), descriptor: text(item["descriptor"]) }
+      }), (item) => item.teammateId)
+      const unread = unique(array(d["unread"], (value) => {
+        const item = parseObject(value, ["teammateId", "count"])
+        const teammateId = uuid(item["teammateId"])
+        if (!teammateIds.has(teammateId)) fail(OperationCode.InvalidRequest, "unread count outside the directory")
+        return { teammateId, count: sequence(item["count"]) }
+      }), (item) => item.teammateId)
+      result = { queryVersion: 1, op: query.op, kind, data: { sessions, teammates, bindings, unread } }
+      break
+    }
   }
   const references = bodyReferences(result)
   if (kind === "body-refs" ? references.length === 0 : references.length !== 0) fail(OperationCode.InvalidRequest, "kind differs from body references")
@@ -202,6 +254,7 @@ export function querySnapshot(tx: BoardTransaction, query: QueryV1, now: string,
       fitResult(output, query.incarnation, null)
       return output
     }
+    case QueryName.Directory: return directory(tx, query, now)
   }
 }
 
@@ -281,6 +334,34 @@ function peek(tx: BoardTransaction, query: Extract<QueryV1, { op: "peek" }>, now
     break
   }
   const output = result()
+  fitResult(output, query.incarnation, null)
+  return output
+}
+
+function directory(tx: BoardTransaction, query: Extract<QueryV1, { op: "directory" }>, now: string): ObservedResultV1 {
+  stamp(now)
+  const key = query.input.session === null ? null : query.input.session.toLowerCase()
+  const sessions = tx.all<{ id: string; name: string; name_key: string }>(key === null
+    ? sql`select id, name, name_key from sessions order by name_key`
+    : sql`select id, name, name_key from sessions where name_key = ${key} order by name_key`)
+  const teammates = tx.all<{ id: string; session_id: string; name: string; name_key: string; origin: string }>(key === null
+    ? sql`select id, session_id, name, name_key, origin from teammates order by session_id, name_key`
+    : sql`select t.id, t.session_id, t.name, t.name_key, t.origin from teammates t join sessions s on s.id = t.session_id
+      where s.name_key = ${key} order by t.name_key`)
+  const allowed = new Set(teammates.map((teammate) => teammate.id))
+  const bindings = tx.all<{ teammate_id: string; kind: string; descriptor: string }>(
+    sql`select teammate_id, kind, descriptor from runtime_bindings where active = 1 order by teammate_id`,
+  ).filter((binding) => allowed.has(binding.teammate_id))
+  const unread = tx.all<{ recipient_id: string; total: number }>(
+    sql`select r.recipient_id, count(*) as total from receipts r join messages m on m.id = r.message_id
+      where r.state = 'unread' and (m.expires_at is null or m.expires_at > ${now}) group by r.recipient_id`,
+  ).filter((row) => allowed.has(row.recipient_id))
+  const output: ObservedResultV1 = { queryVersion: 1, op: QueryName.Directory, kind: "snapshot", data: {
+    sessions: sessions.map((session) => ({ id: session.id, name: session.name, key: session.name_key })),
+    teammates: teammates.map((teammate) => ({ id: teammate.id, sessionId: teammate.session_id, name: teammate.name, key: teammate.name_key, origin: teammate.origin })),
+    bindings: bindings.map((binding) => ({ teammateId: binding.teammate_id, kind: binding.kind, descriptor: binding.descriptor })),
+    unread: unread.map((row) => ({ teammateId: row.recipient_id, count: sequence(row.total) })),
+  } }
   fitResult(output, query.incarnation, null)
   return output
 }
