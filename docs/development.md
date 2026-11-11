@@ -169,6 +169,12 @@ then jscpd with the copied harness configuration. Keep tests few and scenario-ba
 user or package depends on, with real files, SQLite, daemons and private tmux servers at those boundaries. Its source/dependency hashes and local-only provenance are recorded under
 `.orchestrator/vendor/density/`. Clean verification does not need the external harness checkout.
 
+`pnpm run check:load` runs the ACC-35 storage workload (`packages/cli/tests/load.test.ts`, via `vitest.load.config.ts`):
+0/10,000/100,000 messages, 2,000/20,000 unread backlog, twelve writers, one held reader. It needs a few minutes, so
+`pnpm run check` excludes it and the container check runs it once after `check`. It writes sizes, query plans and
+latencies to `.orchestrator/tmp/storage-load-*/result.json`; it asserts plans, WAL reuse, bounds and preserved history,
+never latency beyond the five-second response budget. The file still counts toward the test share.
+
 For repeated focused tests, `dev-test` runs a prepared image with only the live source, tests, scripts and root
 configuration bind-mounted. Dependencies, build output and scratch space stay in the image, so the host
 repository and host `node_modules` stay untouched. Start it once, then repeat commands through `exec`:
