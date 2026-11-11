@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import { BOARD_VERSION, canonicalJson } from "@ttt/board"
@@ -63,11 +62,9 @@ export function auditOf(ctx: Context): AuditV1 {
 }
 
 /**
- * Registers an unbound tmux caller for commands that only observe (`whoami`, `inbox`): the claim
- * rides on a cancel of a fresh random replace key, which matches no message and changes no
- * receipt. A pane with an active binding stays query-only.
- * ponytail: each first registration retains one empty cancel result; replace this with a real
- * `register` operation in the next schema change.
+ * Registers an unbound tmux caller for commands that only observe (`whoami`, `inbox`) through the
+ * `register` operation, which binds the pane and writes no message, cancel or receipt row.
+ * A pane with an active binding stays query-only.
  */
 export async function ensureRegistered(ctx: Context): Promise<void> {
   if (ctx.claim === null) return
@@ -80,8 +77,7 @@ export async function ensureRegistered(ctx: Context): Promise<void> {
     ctx.senderName = teammate.name
     return
   }
-  const input = { actor: placeholder(), selection: { kind: "replace", replaceKey: `register-${randomUUID()}` }, audit: auditOf(ctx), previousRequestId: null }
-  const { complete } = await dispatch(ctx, "cancel", input, registrationOf(ctx))
+  const { complete } = await dispatch(ctx, "register", { actor: placeholder() }, registrationOf(ctx))
   await complete()
 }
 

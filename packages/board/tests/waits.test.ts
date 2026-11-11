@@ -24,7 +24,7 @@ async function waits(t: TestContext) {
   t.onTestFinished(async() => { db.close(); await rm(home, { recursive: true, force: true }) })
   db.write((tx) => {
     tx.run(sql`insert into sessions values (${S},'S','s',${NOW})`)
-    for (const [a, n] of [[ALICE, "Alice"], [BOB, "Bob"], [CAROL, "Carol"]] as const) tx.run(sql`insert into teammates values (${a.teammateId},${S},${n},${n.toLowerCase()},'tmux',${NOW})`)
+    for (const [a, n] of [[ALICE, "Alice"], [BOB, "Bob"], [CAROL, "Carol"]] as const) tx.run(sql`insert into teammates (id, session_id, name, name_key, origin, created_at) values (${a.teammateId},${S},${n},${n.toLowerCase()},'tmux',${NOW})`)
     return { value: undefined, changed: true }
   })
   const mail = new MailboxOperations(db, { configRevision: "a".repeat(64) })

@@ -179,7 +179,8 @@ export function resolveRegistration(tx: BoardTransaction, claim: RegistrationCla
     teammate = sameSession
   } else {
     const allocated = allocateName(tx, session.id, claim.teammate)
-    teammate = { id: randomUUID(), sessionId: session.id, name: allocated.name, nameKey: allocated.name.toLowerCase(), origin: "tmux", createdAt: now }
+    teammate = { id: randomUUID(), sessionId: session.id, name: allocated.name, nameKey: allocated.name.toLowerCase(), origin: "tmux", createdAt: now,
+      previousName: null, previousNameKey: null }
     tx.insert(teammates).values(teammate).run()
   }
   tx.insert(runtimeBindings).values({

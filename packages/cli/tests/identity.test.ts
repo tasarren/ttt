@@ -14,13 +14,13 @@ import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
 
 import { DEFAULT_TMUX_OPTIONS, Tmux, createRunner } from "@ttt/tmux"
-import { IdentityOperations, MailboxOperations, MessagePriority, OperationError, openWriter } from "@ttt/board"
+import { IdentityOperations, MailboxOperations, MessagePriority, OperationError, openReader, openWriter } from "@ttt/board"
 import type { ActorRef, BoardDatabase, RegistrationClaimV1, RegistrationV1, RequestV1 } from "@ttt/board"
 import { sql } from "drizzle-orm"
 import type { LivePane } from "@ttt/tmux"
 import { DaemonConnection } from "../src/client/connection.ts"
 import { executeWithAbsenceProof } from "../src/client/identity.ts"
-import { dispose, seededHome, status, ttt } from "./fixtures/daemon.ts"
+import { dispose, seededHome, status, ttt, tttEnv } from "./fixtures/daemon.ts"
 
 const exec = promisify(execFile)
 const CONFIG = "a".repeat(64)
@@ -410,6 +410,22 @@ test("the client retries once with a verified absence proof over the daemon wire
     client.close()
     await dispose(home)
   }
+})
+
+test("ACC-41 whoami twice binds an unbound pane once and writes no message, cancel or receipt", async() => {
+  const { home } = await seededHome()
+  const { socket } = await server("whoami")
+  const pane = await paneOf(socket, "A:A")
+  const env = { TMUX: `${(await raw(socket, "display-message", "-p", "#{socket_path}")).trim()},0,0`, TMUX_PANE: pane }
+  try {
+    const runs = [await tttEnv(home, env, "whoami"), await tttEnv(home, env, "whoami")]
+    assert.deepEqual(runs.map((run) => [run.code, run.stdout.includes("registered now as A")]), [[0, true], [0, false]], runs.map((run) => run.stderr).join())
+    const db = openReader(join(home, "ttt.sqlite"))
+    const rows = Object.fromEntries(["runtime_bindings", "messages", "receipts", "operation_results"].map((table) => [table, tally(db, table)]))
+    db.close()
+    assert.deepEqual(rows, { runtime_bindings: 1, messages: 0, receipts: 0, operation_results: 0 })
+    assert.equal((await raw(socket, "show-options", "-pqv", "-t", pane, "@ttt_agent")).trim(), "A")
+  } finally { await dispose(home) }
 })
 
 test("a known offline teammate reconnects with its existing IDs and queued mail", async() => {

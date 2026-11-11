@@ -77,6 +77,15 @@ export class MailboxOperations {
         const result: RetainedResultV1 = { resultVersion: 1, op: "wait-claim", kind: "snapshot", data }
         return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null, resolved: null }, changed: true }
       }
+      if (request.op === "register") {
+        // Binds the caller's pane and writes nothing else; never retained, so a retry just resolves again.
+        if (claimed.registration === null) fail(OperationCode.InvalidRequest, "register needs a registration claim")
+        if (request.configRevision !== this.configRevision) fail(OperationCode.ConfigMismatch)
+        const applied = applyRegistration(tx, request, claimed.registration, time, true)
+        if (applied === null) fail(OperationCode.StaleBinding)
+        const result: RetainedResultV1 = { resultVersion: 1, op: "register", kind: "snapshot", data: { actor: identity(tx, applied.resolved.actor) } }
+        return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null, resolved: applied.resolved }, changed: applied.created }
+      }
       const saved = this.retained(tx, request.requestId, request.incarnation)
       if (saved !== null) {
         if (claimed.registration === null) {
@@ -108,7 +117,7 @@ export class MailboxOperations {
         case "ack-all": case "cancel": result = this.bulk(tx, effective, time); break
         case "wait": ({ result, after } = openWait(tx, effective, time, required(context))); break
         case "wait-finish": result = { resultVersion: 1, op: "wait-finish", kind: "snapshot", data: finishWait(tx, effective, required(context)) }; break
-        case "wait-claim": fail(OperationCode.InvalidRequest, "wait-claim carries registration")
+        case "wait-claim": case "register": fail(OperationCode.InvalidRequest, "operation is never retained")
       }
       fitResult(result, effective.incarnation, effective.requestId, effective.op === "ack-all" || effective.op === "cancel")
       // Decode our own output too: no invalid result may become a durable replay obligation.
@@ -236,7 +245,8 @@ export class MailboxOperations {
       if (canonicalJson(wanted) !== canonicalJson(input.targets.map((target) => target.teammateId))) fail(OperationCode.StaleTarget)
     } else {
       threadId = id
-      tx.insert(threads).values({ id, creatorSessionId: input.actor.sessionId, subject: request.input.subject, createdAt: now }).run()
+      tx.insert(threads).values({ id, creatorSessionId: input.actor.sessionId, subject: request.input.subject, createdAt: now,
+        rootSenderId: input.actor.teammateId }).run()
     }
     const expiresAt = input.ttlSeconds === null ? null : stamp(new Date(new Date(now).getTime() + input.ttlSeconds * 1000).toISOString())
     const upper = tx.get<{ n: number }>(sql`select coalesce(max(store_seq),0) as n from messages`)?.n ?? 0

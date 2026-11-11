@@ -5,6 +5,12 @@ the `0.2.1` date records local release preparation, pending publication.
 
 ## [Unreleased]
 
+### Changed
+
+- The daemon upgrades a v0.2.1 store in place on start: threads gain an open/closed state and their root
+  sender, teammates gain a previous-name slot. Every row is kept, and v0.2.1 backups still restore.
+- `ttt whoami` and `ttt inbox` register an unbound pane without writing a message, cancel or receipt row.
+
 ## [0.2.1] - 2026-11-11
 
 ### Added

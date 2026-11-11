@@ -60,7 +60,7 @@ function importSeed(importedAt: string): ImportSeed {
 
 test("ACC-11 store init, reopen, query-only readers, committed write_count and unchanged refusals", async() => {
   const migrations = readMigrationFiles({ migrationsFolder: fileURLToPath(new URL("../migrations/", import.meta.url)) })
-  assert.deepEqual(migrations.map((m) => m.hash), [SCHEMA_DIGEST])
+  assert.equal(migrations.at(-1)?.hash, SCHEMA_DIGEST)
   const dir = await home()
   const path = join(dir, "ttt.sqlite")
   assert.throws(() => openReader(path), coded(StoreErrorCode.Unknown))
@@ -69,7 +69,7 @@ test("ACC-11 store init, reopen, query-only readers, committed write_count and u
   const pragma = (name: string) => db.read((tx) => Object.values(tx.get(sql.raw(`pragma ${name}`)) ?? {})[0])
   assert.deepEqual(["journal_mode", "synchronous", "foreign_keys", "busy_timeout", "query_only"].map(pragma), ["wal", 2, 1, 5000, 1])
   assert.deepEqual(db.read((tx) => tx.get(sql`select id, schema_version, min_reader_version, schema_digest, write_count from store_meta`)),
-    { id: 1, schema_version: 1, min_reader_version: 1, schema_digest: SCHEMA_DIGEST, write_count: 0 })
+    { id: 1, schema_version: 2, min_reader_version: 2, schema_digest: SCHEMA_DIGEST, write_count: 0 })
   db.write((tx) => {
     tx.run(sql`insert into sessions values (${SESSION}, 'Demo', 'demo', ${STAMP})`)
     return { value: undefined, changed: true }
@@ -87,8 +87,8 @@ test("ACC-11 store init, reopen, query-only readers, committed write_count and u
     assert.throws(() => { reader.write(() => ({ value: undefined, changed: false })) }, /reader connection cannot write/)
     assert.throws(() => reader.read((tx) => tx.run(sql`delete from sessions`)))
   } finally { reader.close() }
-  for (const [statement, code] of [["update store_meta set schema_version = 2", StoreErrorCode.Newer],
-    [`update store_meta set schema_version = 1, schema_digest = '${"0".repeat(64)}'`, StoreErrorCode.Unknown]] as const) {
+  for (const [statement, code] of [["update store_meta set schema_version = 3", StoreErrorCode.Newer],
+    [`update store_meta set schema_version = 2, schema_digest = '${"0".repeat(64)}'`, StoreErrorCode.Unknown]] as const) {
     raw(path, statement)
     const before = await files(dir)
     assert.throws(() => openWriter(path), coded(code))
@@ -118,7 +118,7 @@ test("TASK-27/28 producers: inspect, import rebuild guard, snapshot, settle and 
   const plain = join(dir, "plain.sqlite")
   openWriter(plain).close()
   const plainBefore = await files(dir)
-  assert.deepEqual({ ...inspectStore(plain), incarnation: "" }, { incarnation: "", writeCount: 0, importedAt: null, sourceDigest: null })
+  assert.deepEqual({ ...inspectStore(plain), incarnation: "" }, { incarnation: "", schemaVersion: 2, writeCount: 0, importedAt: null, sourceDigest: null })
   assert.throws(() => { rebuildImportedStore(plain, importSeed(STAMP)) }, (e: unknown) => e instanceof ForceRefusedError && /not created by an import/.test(e.message))
   assert.deepEqual(await files(dir), plainBefore)
   const path = join(dir, "ttt.sqlite")

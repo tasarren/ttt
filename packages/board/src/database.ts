@@ -12,10 +12,12 @@ import { NAME_RE } from "./model.ts"
 
 // Store initialization and version authority: .orchestrator/plans/v0.2.1/SPEC.md#exact-m01-declarations.
 
-export const SCHEMA_VERSION = 1
-export const READER_VERSION = 1
-/** SHA-256 of the one generated migration.sql; regenerating the migration changes it. */
-export const SCHEMA_DIGEST = "2af4615e859cce8422fcd6bd228543f1f0e670042f500660705c2a7d086683c7"
+export const SCHEMA_VERSION = 2
+export const READER_VERSION = 2
+/** SHA-256 of the newest packaged migration.sql. Schema version N has applied migrations 1..N in order. */
+export const SCHEMA_DIGEST = "dd11731393006b695381d1d522240b1cac5b3e3144dda9cc273c754d8b138f29"
+/** Per schema version, the SHA-256 of the migration that produced it. Never edit a released migration. */
+const MIGRATION_DIGESTS = ["2af4615e859cce8422fcd6bd228543f1f0e670042f500660705c2a7d086683c7", SCHEMA_DIGEST] as const
 const BUSY_TIMEOUT_MS = 5000
 
 export const StoreErrorCode = {
@@ -40,22 +42,23 @@ export type BoardTransaction = Parameters<Parameters<Orm["transaction"]>[0]>[0]
 type Executor = Orm | BoardTransaction
 
 /**
- * Validates the packaged migration once per process, before the first open touches a store.
- * Importing this module touches no file.
+ * Validates the packaged migrations once per process, before the first open touches a store.
+ * Index `v` holds the statements that take schema version `v` to `v + 1`. Importing this module touches no file.
  */
-let initialSql: string[] | undefined
-function migrationStatements(): string[] {
-  if (initialSql !== undefined) return initialSql
+let packagedSql: string[][] | undefined
+function migrationSteps(): string[][] {
+  if (packagedSql !== undefined) return packagedSql
   const migrations = readMigrationFiles({ migrationsFolder: fileURLToPath(new URL("../migrations/", import.meta.url)) })
-  const [initial] = migrations
-  if (initial === undefined || migrations.length !== 1) {
-    throw new Error(`expected exactly one packaged migration, found ${String(migrations.length)}`)
+  const hashes = migrations.map((migration) => migration.hash)
+  if (hashes.join() !== MIGRATION_DIGESTS.join()) {
+    throw new Error(`packaged migration digests ${hashes.join()} do not match ${MIGRATION_DIGESTS.join()}`)
   }
-  if (initial.hash !== SCHEMA_DIGEST) {
-    throw new Error(`packaged migration digest ${initial.hash} does not match ${SCHEMA_DIGEST}`)
-  }
-  initialSql = initial.sql.map((statement) => statement.trim()).filter((statement) => statement !== "")
-  return initialSql
+  packagedSql = migrations.map((migration) => migration.sql.map((statement) => statement.trim()).filter((statement) => statement !== ""))
+  return packagedSql
+}
+
+function migrationStatements(): string[] {
+  return migrationSteps().flat()
 }
 
 /**
@@ -63,6 +66,15 @@ function migrationStatements(): string[] {
  * Reads only, so a refused store keeps its contents and journal mode.
  */
 function classify(db: Executor): { fresh: true } | { fresh: false; incarnation: string } {
+  const found = classifyAny(db)
+  if (!found.fresh && found.version !== SCHEMA_VERSION) {
+    throw new StoreError(StoreErrorCode.Unknown, `schema ${String(found.version)} needs an upgrade; start the daemon to apply it`)
+  }
+  return found
+}
+
+/** Like `classify`, but also accepts an older packaged schema, which only the writer upgrades. */
+function classifyAny(db: Executor): { fresh: true } | { fresh: false; incarnation: string; version: number } {
   let names: unknown[]
   try {
     names = db.all(sql`select name from sqlite_master where name not like 'sqlite_%'`, "arrays").map((row) => row[0])
@@ -93,13 +105,13 @@ function classify(db: Executor): { fresh: true } | { fresh: false; incarnation: 
   const incarnation = meta["incarnation"]
   const createdAt = meta["created_at"]
   const writeCount = meta["write_count"]
-  if (version !== SCHEMA_VERSION || meta["schema_digest"] !== SCHEMA_DIGEST || meta["id"] !== 1
+  if (meta["schema_digest"] !== MIGRATION_DIGESTS[version - 1] || meta["id"] !== 1
     || typeof incarnation !== "string" || !UUID_RE.test(incarnation)
     || typeof createdAt !== "string" || !isStamp(createdAt)
     || !(writeCount === 0 || positive(writeCount))) {
     throw new StoreError(StoreErrorCode.Unknown, `schema ${String(version)} metadata is not this TTT's schema`)
   }
-  return { fresh: false, incarnation }
+  return { fresh: false, incarnation, version }
 }
 
 const META_COLUMNS = "created_at,id,incarnation,min_reader_version,schema_digest,schema_version,write_count"
@@ -120,13 +132,14 @@ function isStamp(value: string): boolean {
  * without creating sidecars. Otherwise SQLite's normal read-only path runs: it reuses WAL sidecars and
  * fails on a hot rollback journal, which `classify` reports as `STORE_UNKNOWN` instead of guessing.
  */
-function probe(path: string): boolean {
+function probe(path: string, upgradable = false): boolean {
   if (!existsSync(path)) return true
   const location = pathToFileURL(path)
   if (!existsSync(`${path}-wal`) && !existsSync(`${path}-journal`)) location.searchParams.set("immutable", "1")
   const client = new DatabaseSync(location, { readOnly: true })
   try {
-    return classify(drizzle({ client })).fresh
+    const db = drizzle({ client })
+    return (upgradable ? classifyAny(db) : classify(db)).fresh
   } finally {
     client.close()
   }
@@ -228,21 +241,29 @@ export class BoardDatabase {
 }
 
 /**
- * Opens the single writer. Refuses an unknown or newer store before any write; creates a fresh
- * store in one immediate transaction. The caller must hold the home's ownership lock.
+ * Opens the single writer. Refuses an unknown or newer store before any write. Creates a fresh store,
+ * or applies the missing packaged migrations to an older one, in one immediate transaction. An upgrade
+ * keeps every row, the incarnation and `write_count`. The caller must hold the home's ownership lock.
  */
 export function openWriter(path: string): BoardDatabase {
-  const statements = migrationStatements()
-  const fresh = probe(path)
+  const steps = migrationSteps()
+  const fresh = probe(path, true)
   const { client, orm } = connect(path, false)
   try {
     const mode = orm.get<{ journal_mode: string }>(sql`pragma journal_mode = WAL`)
     if (mode?.journal_mode !== "wal") throw new Error(`journal_mode stayed ${String(mode?.journal_mode)}`)
     orm.run(sql`pragma synchronous = FULL`)
     const incarnation = orm.transaction((tx) => {
-      const found = classify(tx)
-      if (!found.fresh) return found.incarnation
+      const found = classifyAny(tx)
+      if (!found.fresh) {
+        if (found.version === SCHEMA_VERSION) return found.incarnation
+        for (const statement of steps.slice(found.version).flat()) tx.run(sql.raw(statement))
+        tx.update(storeMeta).set({ schemaVersion: SCHEMA_VERSION, minReaderVersion: READER_VERSION, schemaDigest: SCHEMA_DIGEST }).run()
+        if (tx.all(sql`pragma foreign_key_check`).length > 0) throw new StoreError(StoreErrorCode.Unknown, "upgrade broke a foreign key")
+        return found.incarnation
+      }
       if (!fresh) throw new StoreError(StoreErrorCode.Unknown, "store changed during open")
+      const statements = steps.flat()
       for (const statement of statements) tx.run(sql.raw(statement))
       const created = randomUUID()
       tx.insert(storeMeta).values({
@@ -369,36 +390,42 @@ function insertSeed(tx: BoardTransaction, seed: ImportSeed): void {
 /** Force-guard facts of an existing store. `importedAt`/`sourceDigest` are null when no import created it. */
 export interface StoreInspection {
   incarnation: string
+  schemaVersion: number
   writeCount: number
   importedAt: string | null
   sourceDigest: string | null
 }
 
-/** `sqlite_master` of a store created by the packaged migration, built once in memory. */
-let expectedShape: string | undefined
+/** Per schema version, `sqlite_master` of a store created by the packaged migrations, built once in memory. */
+const expectedShapes = new Map<number, string>()
 function schemaShape(db: Executor): string {
   return JSON.stringify(db.all(sql`select type, name, tbl_name, sql from sqlite_master
     where name not like 'sqlite_%' order by type, name`, "arrays"))
 }
 
-function packagedShape(): string {
-  if (expectedShape !== undefined) return expectedShape
+function packagedShape(version: number): string {
+  const cached = expectedShapes.get(version)
+  if (cached !== undefined) return cached
   const client = new DatabaseSync(":memory:")
   try {
     const db = drizzle({ client })
-    for (const statement of migrationStatements()) db.run(sql.raw(statement))
-    expectedShape = schemaShape(db)
-    return expectedShape
+    for (const statement of migrationSteps().slice(0, version).flat()) db.run(sql.raw(statement))
+    const shape = schemaShape(db)
+    expectedShapes.set(version, shape)
+    return shape
   } finally {
     client.close()
   }
 }
 
-/** All checks share the caller's snapshot. A store without a valid ledger never counts as a clean import. */
+/**
+ * All checks share the caller's snapshot. A store without a valid ledger never counts as a clean import.
+ * An older packaged schema passes, so its backups stay restorable; the writer upgrades it on open.
+ */
 function inspection(tx: Executor): StoreInspection {
-  const found = classify(tx)
+  const found = classifyAny(tx)
   if (found.fresh) throw new StoreError(StoreErrorCode.Unknown, "store is not initialized")
-  if (schemaShape(tx) !== packagedShape()) throw new StoreError(StoreErrorCode.Unknown, "store schema objects differ from the packaged migration")
+  if (schemaShape(tx) !== packagedShape(found.version)) throw new StoreError(StoreErrorCode.Unknown, "store schema objects differ from the packaged migration")
   const integrity = tx.all<{ integrity_check: string }>(sql`pragma integrity_check`)
   if (integrity.length !== 1 || integrity[0]?.integrity_check !== "ok" || tx.all(sql`pragma foreign_key_check`).length > 0) {
     throw new StoreError(StoreErrorCode.Unknown, "store fails integrity or foreign key checks")
@@ -407,14 +434,14 @@ function inspection(tx: Executor): StoreInspection {
   if (meta === undefined) throw new StoreError(StoreErrorCode.Unknown, "store_meta disappeared")
   const ledgers = tx.select().from(importLedger).all()
   const [ledger] = ledgers
-  if (ledger === undefined) return { incarnation: found.incarnation, writeCount: meta.writeCount, importedAt: null, sourceDigest: null }
+  if (ledger === undefined) return { incarnation: found.incarnation, schemaVersion: found.version, writeCount: meta.writeCount, importedAt: null, sourceDigest: null }
   try {
     if (ledgers.length !== 1 || ledger.id !== 1) throw new Error("import_ledger must hold one row")
     validateLedger(ledger)
   } catch(error) {
     throw new StoreError(StoreErrorCode.Unknown, "import ledger is malformed", { cause: error })
   }
-  return { incarnation: found.incarnation, writeCount: meta.writeCount, importedAt: ledger.importedAt, sourceDigest: ledger.sourceDigest }
+  return { incarnation: found.incarnation, schemaVersion: found.version, writeCount: meta.writeCount, importedAt: ledger.importedAt, sourceDigest: ledger.sourceDigest }
 }
 
 /** Offline-import destinations must be regular files; a symlink could redirect the rebuild outside the home. */
@@ -547,7 +574,7 @@ export function rebuildImportedStore(path: string, seed: ImportSeed): void {
   try {
     files = regularFiles(path)
     if (!files.main) throw new StoreError(StoreErrorCode.Unknown, "store does not exist")
-    if (!files.sidecars && !probe(path)) guard(inspectStore(path))
+    if (!files.sidecars && !probe(path, true)) guard(inspectStore(path))
   } catch(error) {
     throw error instanceof ForceRefusedError ? error : new ForceRefusedError("existing store schema is unknown or newer", error)
   }
@@ -562,7 +589,7 @@ export function rebuildImportedStore(path: string, seed: ImportSeed): void {
     // A store without schema objects (zero bytes, or a rolled-back initialization in DELETE mode) holds no
     // data yet; give it WAL/FULL before the schema transaction, like `createImportedStore`. The read lets
     // SQLite recover any journal first. Unknown stores refuse here, before any TTT write.
-    if (classify(orm).fresh) {
+    if (classifyAny(orm).fresh) {
       const mode = orm.get<{ journal_mode: string }>(sql`pragma journal_mode = WAL`)
       if (mode?.journal_mode !== "wal") throw new Error("import store did not enter WAL mode")
     }
@@ -570,9 +597,12 @@ export function rebuildImportedStore(path: string, seed: ImportSeed): void {
     orm.transaction((tx) => {
       let fresh: boolean
       try {
-        fresh = classify(tx).fresh
+        fresh = classifyAny(tx).fresh
         if (!fresh) {
-          guard(inspection(tx))
+          const found = inspection(tx)
+          guard(found)
+          // The seed has the current shape: bring an older imported store up first, inside this transaction.
+          for (const statement of migrationSteps().slice(found.schemaVersion).flat()) tx.run(sql.raw(statement))
           // Runtime facts the sources cannot recreate. Under `write_count = 0` these stay empty; check anyway.
           for (const table of [runtimeBindings, tmuxSessionBindings, waits, idleStreaks, deliveries, layouts, sessionRecords]) {
             const rows = tx.select({ n: count() }).from(table).get()?.n ?? 0

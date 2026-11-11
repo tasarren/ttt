@@ -67,7 +67,7 @@ export function backupStore(options: { databasePath: string; target: string; now
   const copy = snapshotStore(options.databasePath, database)
   const { bytes, sha256 } = fileDigest(database)
   flushPath(target)
-  const manifest: BackupManifest = { format: BACKUP_FORMAT, database: BACKUP_DATABASE, schemaVersion: SCHEMA_VERSION,
+  const manifest: BackupManifest = { format: BACKUP_FORMAT, database: BACKUP_DATABASE, schemaVersion: copy.schemaVersion,
     incarnation: copy.incarnation, createdAt: options.now, bytes, sha256 }
   parseManifest(canonicalJson(manifest))
   const staging = join(target, `.${BACKUP_MANIFEST}.tmp`)
@@ -92,6 +92,7 @@ export function verifyBackup(path: string): VerifiedBackup {
   if (actual.bytes !== manifest.bytes || actual.sha256 !== manifest.sha256) throw new Error("backup database differs from its manifest size or SHA-256")
   const store = inspectStore(databasePath)
   if (store.incarnation !== manifest.incarnation) throw new Error("backup database incarnation differs from its manifest")
+  if (store.schemaVersion !== manifest.schemaVersion) throw new Error("backup database schema differs from its manifest")
   return { manifest, manifestSha256: createHash("sha256").update(text).digest("hex"), databasePath, manifestPath }
 }
 
@@ -107,7 +108,10 @@ function parseManifest(text: string): BackupManifest {
   const { format, database, schemaVersion, incarnation, createdAt, bytes, sha256 } = row
   if (format !== BACKUP_FORMAT) throw new Error(`unsupported backup format ${String(format)}`)
   if (database !== BACKUP_DATABASE) throw new Error("backup manifest names an unexpected database file")
-  if (schemaVersion !== SCHEMA_VERSION) throw new Error(`backup schema ${String(schemaVersion)} is not this TTT's schema ${String(SCHEMA_VERSION)}`)
+  // An older schema restores as-is; the daemon's writer upgrades it on its next open.
+  if (typeof schemaVersion !== "number" || !Number.isSafeInteger(schemaVersion) || schemaVersion < 1 || schemaVersion > SCHEMA_VERSION) {
+    throw new Error(`backup schema ${String(schemaVersion)} is not readable by this TTT's schema ${String(SCHEMA_VERSION)}`)
+  }
   if (typeof incarnation !== "string" || !UUID_RE.test(incarnation)) throw new Error("backup incarnation is not a canonical UUID")
   if (typeof createdAt !== "string" || Number.isNaN(Date.parse(createdAt)) || new Date(createdAt).toISOString() !== createdAt) throw new Error("backup time is not a canonical UTC timestamp")
   if (typeof bytes !== "number" || !Number.isSafeInteger(bytes) || bytes <= 0) throw new Error("backup size is invalid")

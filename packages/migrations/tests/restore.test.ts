@@ -53,7 +53,7 @@ for (const step of [null, ...Object.values(RestoreStep)]) {
     const backup = `${home}-snap`
     const manifest = backupStore({ databasePath: store, target: backup, now: NOW })
     const copy = await readFile(join(backup, "ttt.sqlite"))
-    assert.deepEqual([manifest.bytes, manifest.sha256, manifest.schemaVersion], [copy.length, createHash("sha256").update(copy).digest("hex"), 1])
+    assert.deepEqual([manifest.bytes, manifest.sha256, manifest.schemaVersion], [copy.length, createHash("sha256").update(copy).digest("hex"), 2])
     assert.deepEqual(sessions(join(backup, "ttt.sqlite")), ["Old"])
     assert.equal(verifyBackup(backup).manifest.incarnation, manifest.incarnation)
     const edited = `${home}-edited`

@@ -7,14 +7,18 @@ import { join } from "node:path"
 import { test } from "vitest"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
+import { DatabaseSync } from "node:sqlite"
 import { sql } from "drizzle-orm"
-import { openReader } from "@ttt/board"
+import { readMigrationFiles } from "drizzle-orm/migrator"
+import { SCHEMA_DIGEST, SCHEMA_VERSION, openReader } from "@ttt/board"
+import { backupStore } from "@ttt/migrations"
 
 import { RecoveryStore } from "../src/client/recovery.ts"
 import { daemonSettings } from "../src/settings.ts"
 
 const exec = promisify(execFile)
 const root = fileURLToPath(new URL("../../../", import.meta.url))
+const BIN = fileURLToPath(new URL("../src/ttt.ts", import.meta.url))
 const OLD_SHA256 = "90b4bcabd0e9cdc9d4f0c5e760100b9333b9e395738b665079b31b7538946024"
 
 type Run = { stdout: string }
@@ -26,6 +30,63 @@ const run = async(bin: string, args: string[], env: NodeJS.ProcessEnv, cwd: stri
     throw new Error(`${args.join(" ")}: ${stderr ?? String(error)}`, { cause: error })
   }
 }
+
+test("ACC-40 a v0.2.1 store and its backup upgrade once on daemon start and keep every row", async() => {
+  const home = await mkdtemp(join(tmpdir(), "ttt-acc40-"))
+  const path = join(home, "ttt.sqlite")
+  const [initial] = readMigrationFiles({ migrationsFolder: fileURLToPath(new URL("../../board/migrations/", import.meta.url)) })
+  assert.ok(initial !== undefined)
+  const at = "2026-11-01T12:00:00.000Z"
+  const id = (n: string): string => `00000000-0000-4000-8000-00000000000${n}`
+  const [session, alice, bob] = [id("1"), id("2"), id("3")] as const
+  const [root, reply, orphan] = ["ttt-20261101-120000-0000000a", "ttt-20261101-120000-0000000b", "ttt-20261101-120000-0000000c"] as const
+  const pruned = "ttt-20261101-115900-0000000d"
+  const message = (id: string, thread: string, sender: string, kind: string, body: string): string =>
+    `insert into messages (id,thread_id,sender_id,created_at,kind,priority,reply_expected,in_reply_to,body,body_bytes,body_sha256)
+      values ('${id}','${thread}','${sender}','${at}','${kind}','normal',0,${kind === "reply" ? `'${thread}'` : "null"},'${body}',${body.length},'${createHash("sha256").update(body).digest("hex")}');`
+  const v1 = new DatabaseSync(path)
+  v1.exec(initial.sql.join("\n"))
+  v1.exec(`insert into store_meta values (1, 1, 1, '${initial.hash}', '${randomUUID()}', '${at}', 4);
+    insert into sessions values ('${session}','Work','work','${at}');
+    insert into teammates (id,session_id,name,name_key,origin,created_at) values ('${alice}','${session}','A','a','tmux','${at}'), ('${bob}','${session}','B','b','imported','${at}');
+    insert into threads values ('${root}','${session}','hello','${at}'), ('${pruned}',null,null,'${at}');
+    ${message(root, root, alice, "message", "hello")} ${message(reply, root, bob, "reply", "hi back")} ${message(orphan, pruned, alice, "reply", "late")}
+    insert into message_recipients values ('${root}',0,'${bob}'), ('${reply}',0,'${alice}'), ('${orphan}',0,'${bob}');
+    insert into receipts (message_id,recipient_id,state,mailbox_seq,enqueued_at,read_at) values ('${root}','${bob}','read',1,'${at}','${at}'),
+      ('${reply}','${alice}','unread',1,'${at}',null), ('${orphan}','${bob}','unread',2,'${at}',null);
+    insert into mailbox_sequences values ('${alice}',2), ('${bob}',3);
+    insert into runtime_bindings values ('${randomUUID()}','${alice}','tmux','{"pane":"%1"}',1,'${at}');`)
+  v1.close()
+  const tables = ["sessions", "messages", "message_recipients", "receipts", "mailbox_sequences", "runtime_bindings", "operation_results"]
+  const fingerprint = (db: DatabaseSync): string => createHash("sha256").update(JSON.stringify([...tables.map((table) => db.prepare(`select * from ${table} order by 1, 2`).all()),
+    db.prepare("select id, session_id, name, origin from teammates order by id").all(), db.prepare("select id, creator_session_id, subject, created_at from threads order by id").all()])).digest("hex")
+  const read = <T>(query: (db: DatabaseSync) => T): T => { const db = new DatabaseSync(path, { readOnly: true }); try { return JSON.parse(JSON.stringify(query(db))) as T } finally { db.close() } }
+  const before = read(fingerprint)
+  const backup = join(home, "v1-backup")
+  backupStore({ databasePath: path, target: backup, now: at })
+  const meta = (): unknown => read((db) => db.prepare("select schema_version, schema_digest, write_count from store_meta").get())
+  const upgraded = { schema_version: SCHEMA_VERSION, schema_digest: SCHEMA_DIGEST, write_count: 4 }
+  const start = async(): Promise<void> => {
+    const started = await run(BIN, ["daemon", "start"], { ...process.env, TTT_HOME: home }, home)
+    assert.match(started.stdout, /"kind":"ready"/)
+    await run(BIN, ["daemon", "stop"], { ...process.env, TTT_HOME: home }, home)
+  }
+  try {
+    await start()
+    assert.deepEqual(meta(), upgraded)
+    assert.equal(read(fingerprint), before, "row counts and message bytes are unchanged")
+    assert.deepEqual(read((db) => db.prepare("select id, state, root_sender_id from threads order by id").all()),
+      [{ id: pruned, state: "open", root_sender_id: null }, { id: root, state: "open", root_sender_id: alice }])
+    await start()
+    assert.deepEqual([meta(), read(fingerprint)], [upgraded, before], "the migration applies once")
+    // A v1 backup stays restorable and upgrades on the next open.
+    await run(BIN, ["db", "restore", backup], { ...process.env, TTT_HOME: home }, home)
+    assert.equal(read((db) => db.prepare("select schema_version from store_meta").get())?.["schema_version"], 1)
+    await start()
+    assert.deepEqual([read(fingerprint), read((db) => db.prepare("select count(*) as n from threads where root_sender_id is not null").get())],
+      [before, { n: 1 }])
+  } finally { await rm(home, { recursive: true, force: true }) }
+})
 
 test("a packed v0.2.0 home upgrades offline, keeps receipts and survives backup and restore", { timeout: 300_000 }, async() => {
   const oldInput = process.env["TTT_V020_TARBALL"]

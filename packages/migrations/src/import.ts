@@ -66,7 +66,7 @@ export function importBoards(options: { boardsRoot: string; databasePath: string
   const seed: ImportSeed = {
     sessions: mapping.sessions.map(({ id, target }) => ({ id, name: target, nameKey: target.toLowerCase(), createdAt: options.now })),
     teammates: mapping.teammates.map(({ id, sessionId, target }) => ({ id, sessionId, name: target, nameKey: target.toLowerCase(), origin: "imported", createdAt: options.now })),
-    threads: importedThreads(messages, sessionIds),
+    threads: importedThreads(messages, sessionIds, teammate),
     messages: messages.map((message) => ({ id: message.messageId, threadId: message.threadId, senderId: teammate(message.session, message.from),
       createdAt: message.createdAt, kind: message.kind, priority: message.priority, replyExpected: message.replyExpected,
       inReplyTo: message.inReplyTo, subject: message.subject, replaceKey: message.replaceKey, expiresAt: message.expiresAt,
@@ -104,7 +104,9 @@ export function importBoards(options: { boardsRoot: string; databasePath: string
 
 function compare(a: string, b: string): number { return a < b ? -1 : a > b ? 1 : 0 }
 
-function importedThreads(messages: LegacyMessage[], sessionIds: Map<string, string>): ImportSeed["threads"] {
+/** A pruned root leaves no readable sender, so its thread keeps `rootSenderId` null. */
+function importedThreads(messages: LegacyMessage[], sessionIds: Map<string, string>,
+  teammate: (session: string, name: string) => string): ImportSeed["threads"] {
   const roots = new Map(messages.map((message) => [message.messageId, message]))
   const threads = new Map<string, LegacyMessage>()
   for (const message of messages) {
@@ -117,7 +119,8 @@ function importedThreads(messages: LegacyMessage[], sessionIds: Map<string, stri
     if (root !== undefined && (root.session !== first.session || root.threadId !== id)) throw new Error(`source root contradicts thread: ${id}`)
     const creator = root === undefined ? null : sessionIds.get(root.session)
     if (creator === undefined) throw new Error(`source thread creator is not mapped: ${id}`)
-    return { id, creatorSessionId: creator, subject: root?.subject ?? null, createdAt: root?.createdAt ?? first.createdAt }
+    return { id, creatorSessionId: creator, subject: root?.subject ?? null, createdAt: root?.createdAt ?? first.createdAt,
+      rootSenderId: root === undefined ? null : teammate(root.session, root.from) }
   })
 }
 

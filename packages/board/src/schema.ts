@@ -74,6 +74,9 @@ export const teammates = sqliteTable("teammates", {
   nameKey: text("name_key").notNull(),
   origin: text("origin").notNull(),
   createdAt: text("created_at").notNull(),
+  /** v0.2.2: the one reserved earlier name. Session-wide uniqueness across both keys is writer-enforced. */
+  previousName: text("previous_name"),
+  previousNameKey: text("previous_name_key"),
 }, (t) => [
   unique("teammates_session_name_key").on(t.sessionId, t.nameKey),
   check("teammates_key", present(t.id)),
@@ -81,6 +84,9 @@ export const teammates = sqliteTable("teammates", {
   check("teammates_name_key", sql`${t.nameKey} = lower(${t.name})`),
   check("teammates_origin", oneOf(t.origin, TeammateOrigin)),
   check("teammates_created_at", stamp(t.createdAt)),
+  check("teammates_previous_name", sql`(${t.previousName} is null and ${t.previousNameKey} is null)
+    or (${name(t.previousName)} and ${t.previousNameKey} = lower(${t.previousName}))`),
+  index("teammates_previous_name").on(t.sessionId, t.previousNameKey).where(sql`${t.previousNameKey} is not null`),
 ])
 
 /** Pane-level runtime binding: one immutable row per verified live seat, beside the durable teammate. */
@@ -129,15 +135,27 @@ export const tmuxSessionBindings = sqliteTable("tmux_session_bindings", {
   uniqueIndex("tmux_session_bindings_active_descriptor").on(t.descriptor).where(sql`${t.active} = 1`),
 ])
 
+export const ThreadState = { Open: "open", Closed: "closed" } as const
+export type ThreadState = (typeof ThreadState)[keyof typeof ThreadState]
+
 /** `id` equals the root message ID, which may be absent after a legacy prune: no FK to messages. */
 export const threads = sqliteTable("threads", {
   id: text("id").primaryKey(),
   creatorSessionId: text("creator_session_id").references(() => sessions.id),
   subject: text("subject"),
   createdAt: text("created_at").notNull(),
+  state: text("state").notNull().default(ThreadState.Open),
+  closedAt: text("closed_at"),
+  closedBy: text("closed_by").references(() => teammates.id),
+  /** Original poster; null when no root sender is known (a pruned root without a readable actor). */
+  rootSenderId: text("root_sender_id").references(() => teammates.id),
 }, (t) => [
   check("threads_key", present(t.id)),
   check("threads_created_at", stamp(t.createdAt)),
+  check("threads_state", oneOf(t.state, ThreadState)),
+  check("threads_closed_at", stamp(t.closedAt)),
+  check("threads_closed", sql`(${t.state} = 'closed') = (${t.closedAt} is not null) and (${t.closedAt} is null) = (${t.closedBy} is null)`),
+  index("threads_open").on(t.creatorSessionId, t.createdAt).where(sql`${t.state} = 'open'`),
 ])
 
 export const messages = sqliteTable("messages", {

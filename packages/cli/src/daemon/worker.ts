@@ -35,9 +35,8 @@ async function barrier(path: string): Promise<UnavailableCode | null> {
     if (isErrno(error, "ENOENT")) return UnavailableCode.Migration
     throw error
   }
-  // A compatible initialized DB alongside retained sources is a legitimate completed import.
-  const reader = openReader(path)
-  reader.close()
+  // A non-empty DB alongside retained sources is a completed import; the store open that follows
+  // refuses it unless it is compatible (the writer upgrades an older packaged schema first).
   return null
 }
 

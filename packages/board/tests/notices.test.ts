@@ -25,7 +25,7 @@ async function scenario(t: TestContext) {
   db.write((tx) => {
     for (const [a, name, binding, active] of [[ALICE, "Alice", BA, 1], [BOB, "Bob", BB, 1], [CAROL, "Carol", BS, 0]] as const) {
       tx.run(sql`insert or ignore into sessions values (${S},'S','s',${NOW})`)
-      tx.run(sql`insert into teammates values (${a.teammateId},${S},${name},${name.toLowerCase()},'tmux',${NOW})`)
+      tx.run(sql`insert into teammates (id, session_id, name, name_key, origin, created_at) values (${a.teammateId},${S},${name},${name.toLowerCase()},'tmux',${NOW})`)
       tx.run(sql`insert into runtime_bindings (id, teammate_id, kind, descriptor, active, created_at) values (${binding},${a.teammateId},'tmux',${binding},${active},${NOW})`)
     }
     return { value: undefined, changed: true }

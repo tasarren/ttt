@@ -277,8 +277,8 @@ a window with no registered agent is an unknown target; mail queued before regis
   window name when no live agent in the session has it, else `WINDOW-N` (`defaultName`; naming
   only, no routing meaning). A committed claim stamps the pane (`adoptClaims`); `Context.claimed`
   says this run registered it. `whoami` and `inbox` call `ensureRegistered` (`commands/messages.ts`),
-  which registers an unbound pane through a no-effect cancel (ponytail: one retained empty result per
-  first registration until a `register` operation exists). `requireAgent`/`agentIn` resolve a name to
+  which binds an unbound pane through the `register` operation (no message, cancel or receipt row;
+  never retained, so repeating it is a no-op). `requireAgent`/`agentIn` resolve a name to
   `Agent = { window, seat }` through `resolveAgent`: the pane stamped NAME in the session, nothing
   else; a window name is never an agent.
 - `commands/panes.ts` is `ttt panes [--window NAME] [--json]`: one `PaneRow` per pane (`index`,

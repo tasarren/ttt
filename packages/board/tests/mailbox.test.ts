@@ -34,7 +34,7 @@ async function fixture(t: TestContext) {
   const f = open()
   f.db.write((tx) => {
     tx.run(sql`insert into sessions values (${SESSION},'Alpha','alpha',${NOW}),(${OTHER},'Beta','beta',${NOW})`)
-    for (const [actor, name] of [[ALICE, "Alice"], [BOB, "Bob"], [CAROL, "Carol"]] as const) tx.run(sql`insert into teammates values (${actor.teammateId},${actor.sessionId},${name},${name.toLowerCase()},'tmux',${NOW})`)
+    for (const [actor, name] of [[ALICE, "Alice"], [BOB, "Bob"], [CAROL, "Carol"]] as const) tx.run(sql`insert into teammates (id, session_id, name, name_key, origin, created_at) values (${actor.teammateId},${actor.sessionId},${name},${name.toLowerCase()},'tmux',${NOW})`)
     return { value: undefined, changed: true }
   })
   return { ...f, open }
