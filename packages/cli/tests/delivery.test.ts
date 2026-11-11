@@ -5,12 +5,14 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { randomUUID } from "node:crypto"
+import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { setTimeout as sleep } from "node:timers/promises"
 import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
 
+import { canonicalJson } from "@ttt/board"
 import { DEFAULT_TMUX_OPTIONS, Tmux, TmuxError, TmuxFailure, createRunner } from "@ttt/tmux"
 import type { TmuxOptions } from "@ttt/tmux"
 import { Delivery, DeliveryKind, DeliveryStaleError } from "../src/daemon/delivery.ts"
@@ -152,3 +154,70 @@ test("ACC-26 through the daemon: a parked thread wait suppresses its notice unti
     for (const s of [bob, observer]) s.end()
   } finally { await dispose(home) }
 })
+
+test("ACC-27/ACC-23 through the daemon: a due batch pastes once into the bound seat; a lost seat retries without starving it", async() => {
+  const { home, incarnation } = await seededHome()
+  const { socket, tmux, a } = await twinServer("daemon")
+  try {
+    await writeFile(join(home, "config.json"), JSON.stringify({ notifySeconds: 1, tmux: { inputSettleMs: 0, postPasteMs: 10, enterPresses: 1, postSendMs: 10 } }))
+    const { server, session, pane } = await tmux.identity.evidence(a)
+    const seat = canonicalJson({ version: 1, kind: "tmux", server, session: { id: session.id, created: session.created }, pane })
+    const db = new DatabaseSync(join(home, "ttt.sqlite"))
+    // Alice is bound to pane A; Bob's binding names a pane that no longer exists.
+    db.exec(`insert into runtime_bindings (id,teammate_id,kind,descriptor,active,created_at) values ('${randomUUID()}','${ALICE.teammateId}','tmux','${seat}',1,'2026-11-11T00:00:00.000Z'),
+      ('${randomUUID()}','${BOB.teammateId}','tmux','${seat.replace(`"${pane.id}"`, "\"%999\"")}',1,'2026-11-11T00:00:00.000Z')`)
+    const store = { incarnation, configRevision: status(await ttt(home, "daemon", "start")).configRevision }
+    const peer = connect(home)
+    peer.send({ ...send(store, ""), callId: randomUUID(), input: { ...send(store, "").input, actor: BOB, targets: [ALICE], body: "q" } })
+    peer.send({ ...send(store, "to bob"), callId: randomUUID() })
+    for (let n = 0; n < 2; n++) assert.equal((await peer.next())["outcome"], "committed")
+    peer.end()
+    const row = (to: string) => ({ ...db.prepare(`select state, notified_at as notified, (select attempts from deliveries d where d.message_id=r.message_id and d.recipient_id=r.recipient_id) as attempts
+      from receipts r where recipient_id=? `).get(to) }) as { state: string; notified: string | null; attempts: number | null }
+    for (const deadline = Date.now() + 10_000; row(ALICE.teammateId).notified === null && Date.now() < deadline;) await sleep(100)
+    assert.match(await screenOf(socket, a), /ttt: 1 new from Bob\(1\); 1 unread\. Run: ttt read/)
+    assert.deepEqual(row(ALICE.teammateId), { state: "unread", notified: row(ALICE.teammateId).notified, attempts: null }, "notified, never read")
+    for (const deadline = Date.now() + 5000; (row(BOB.teammateId).attempts ?? 0) < 2 && Date.now() < deadline;) await sleep(100)
+    assert.deepEqual([row(BOB.teammateId).notified, row(BOB.teammateId).attempts! >= 2], [null, true], "the lost seat retries with backoff")
+    await sleep(1500)
+    assert.equal((await screenOf(socket, a)).match(/1 new from Bob/g)?.length, 1, "the completed batch is never pasted again")
+    db.close()
+  } finally { await dispose(home) }
+})
+
+test("ACC-27 busy seat: urgent skips quiet, normal waits out the 15 s quiet cap, stop mid-attempt records a retry", async() => {
+  const { home, incarnation } = await seededHome()
+  const { socket, tmux, a } = await twinServer("busy")
+  try {
+    await raw(socket, "respawn-pane", "-k", "-t", a, "sh -c 'while :; do date +%N; sleep 0.1; done'")
+    await writeFile(join(home, "config.json"), JSON.stringify({ notifySeconds: 1, tmux: { inputSettleMs: 0, postPasteMs: 10, enterPresses: 1, postSendMs: 10 } }))
+    const { server, session, pane } = await tmux.identity.evidence(a)
+    const db = new DatabaseSync(join(home, "ttt.sqlite"))
+    db.exec(`insert into runtime_bindings (id,teammate_id,kind,descriptor,active,created_at) values ('${randomUUID()}','${ALICE.teammateId}','tmux',
+      '${canonicalJson({ version: 1, kind: "tmux", server, session: { id: session.id, created: session.created }, pane })}',1,'2026-11-11T00:00:00.000Z')`)
+    const store = { incarnation, configRevision: status(await ttt(home, "daemon", "start")).configRevision }
+    const peer = connect(home)
+    const post = async(priority: string): Promise<string> => {
+      peer.send({ ...send(store, ""), callId: randomUUID(), input: { ...send(store, "").input, actor: BOB, targets: [ALICE], body: priority, priority } })
+      return ((await peer.next()) as { result: { data: { message: { messageId: string } } } }).result.data.message.messageId
+    }
+    const fact = (id: string) => ({ ...db.prepare(`select r.notified_at as notified, d.token, d.attempts, d.retry_ms as retry from receipts r
+      left join deliveries d on d.message_id=r.message_id and d.recipient_id=r.recipient_id where r.message_id=?`).get(id) }) as { notified: string | null; token: string | null; attempts: number | null; retry: number | null }
+    const until = async(check: () => boolean, ms: number): Promise<number> => {
+      const start = Date.now()
+      while (!check() && Date.now() - start < ms) await sleep(100)
+      assert.ok(check())
+      return Date.now() - start
+    }
+    const urgent = await post("urgent")
+    assert.ok(await until(() => fact(urgent).notified !== null, 5000) < 5000, "urgent pastes into a busy seat without the quiet gate")
+    const normal = await post("normal")
+    assert.ok(await until(() => fact(normal).notified !== null, 25_000) >= 15_000, "1 s batch window + the 15 s quiet cap")
+    const late = await post("normal")
+    await until(() => fact(late).token !== null, 5000)
+    assert.equal((await ttt(home, "daemon", "stop")).code, 0)
+    assert.deepEqual([fact(late).notified, fact(late).token, fact(late).attempts, fact(late).retry !== null], [null, null, 1, true], "drain aborts the attempt and records its retry")
+    peer.end()
+    db.close()
+  } finally { await dispose(home) }
+}, 60_000)
