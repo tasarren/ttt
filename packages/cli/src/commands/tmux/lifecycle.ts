@@ -6,7 +6,7 @@ import type { Parsed } from "../../args.ts"
 import { CliError, usageError } from "../../cli-error.ts"
 import type { HarnessSettings, ResolvedHarness } from "../../harnesses.ts"
 import type { TmuxVerb, TmuxVerbContext } from "../../tmux-context.ts"
-import { checkWindowName, generateSeatName, generateWindowName, mailboxNames } from "./names.ts"
+import { checkWindowName, generateSeatName, generateWindowName } from "./names.ts"
 import { requireSession, resolveAgentTarget, resolvePaneTarget } from "./target.ts"
 
 const CREATE_OPTIONS = {
@@ -162,7 +162,7 @@ async function awaitReady(ctx: TmuxVerbContext, values: CreateValues, program: P
   return `ready after ${((Date.now() - started) / 1_000).toFixed(1)}s`
 }
 
-/** A new name avoids live windows and stamps; auto also avoids old mailboxes. */
+/** A new name avoids live windows and stamps. */
 async function pickWindow(ctx: TmuxVerbContext, session: string, requested: string, harness: string | undefined): Promise<string> {
   const live = (await ctx.tmux.inventory.listAllPanes()).filter((pane) => pane.session === session)
   if (requested === "auto") return generateWindowName(harness ?? "SHELL", await takenNames(ctx, session, live))
@@ -173,12 +173,11 @@ async function pickWindow(ctx: TmuxVerbContext, session: string, requested: stri
   return requested
 }
 
-/** Every name a new agent must avoid: live windows, live stamps, mailboxes on disk. */
+/** Every name a new agent must avoid: live windows and live stamps. */
 async function takenNames(ctx: TmuxVerbContext, session: string, live: LivePane[]): Promise<Set<string>> {
   return new Set([
     ...(await ctx.tmux.inventory.listWindows(session)).map((window) => window.name),
     ...live.flatMap((pane) => (pane.agent === undefined ? [] : [pane.agent])),
-    ...await mailboxNames(ctx.settings.boardRoot, session),
   ])
 }
 
@@ -246,9 +245,6 @@ export const rename: TmuxVerb = async(argv, ctx) => {
   const window = await ctx.tmux.windows.find(session, from)
   if (!window) throw new CliError(`tmux window does not exist: ${session}:${from}`)
   if (await ctx.tmux.windows.find(session, to)) throw new CliError(`tmux window already exists: ${session}:${to}`)
-  const mailboxes = await mailboxNames(ctx.settings.boardRoot, session)
-  if (mailboxes.includes(from)) throw new CliError(`${from} has a mailbox; renaming would orphan it. Close ${from} and create ${to} instead`)
-  if (mailboxes.includes(to)) throw new CliError(`${to} has an old mailbox that ${from} would inherit; pick another name`)
   const live = (await ctx.tmux.inventory.listAllPanes()).filter((pane) => pane.session === session)
   const stamped = live.find((pane) => pane.agent === to)
   if (stamped) throw new CliError(`agent ${to} already exists in ${session}: pane ${stamped.pane} of ${stamped.window}`)

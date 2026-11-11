@@ -23,7 +23,7 @@ export async function config(argv: string[]): Promise<void> {
     process.stdout.write(`${CONFIG_USAGE}\n`)
     return
   }
-  const { path: _path, currentPane: _pane, lock: _lock, boardRoot: _boards, ...effective } = await resolveSettings()
+  const { path: _path, currentPane: _pane, ...effective } = await resolveSettings()
   process.stdout.write(command === "validate" ? "Configuration valid.\n"
     : `${JSON.stringify(effective, (_key, value: unknown) => value instanceof RegExp ? { source: value.source, flags: value.flags } : value, 2)}\n`)
 }

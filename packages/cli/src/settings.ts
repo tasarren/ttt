@@ -9,7 +9,6 @@ import type { ParseError } from "jsonc-parser"
 import { DEFAULT_TMUX_OPTIONS } from "@ttt/tmux"
 import type { TmuxOptions } from "@ttt/tmux"
 import { assertName, canonicalJson, isErrno } from "@ttt/board"
-import type { LockOptions } from "@ttt/board"
 
 import { CliError } from "./cli-error.ts"
 import { parseHarnesses, shippedHarnesses } from "./harnesses.ts"
@@ -18,8 +17,6 @@ import type { HarnessSettings } from "./harnesses.ts"
 export interface Settings {
   /** `$TTT_HOME`, default `~/.ttt`. Holds the config file and the boards. */
   home: string
-  /** Boards live at `<home>/boards/<tmux session name>`; derived, not configurable. */
-  boardRoot: string
   notifySeconds: number
   /** Per-window batching windows; a missing name falls back to `notifySeconds`. */
   notifyOverrides: Record<string, number>
@@ -30,8 +27,6 @@ export interface Settings {
    */
   wait: { seconds: number; maxSeconds: number; maxIdle: number }
   capture: { lines: number; maxLines: number }
-  /** JSON-board directory-lock timing; fixed defaults until JSON boards retire. */
-  lock: LockOptions
   tmux: TmuxOptions & {
     /** `false` refuses tmux operations before any effect. */
     enabled: boolean
@@ -68,13 +63,11 @@ export async function daemonSettings(env: NodeJS.ProcessEnv = process.env): Prom
 export function defaultSettings(home: string): Settings {
   return {
     home,
-    boardRoot: join(home, "boards"),
     notifySeconds: 20,
     notifyOverrides: {},
     readMax: 10,
     wait: { seconds: 120, maxSeconds: 300, maxIdle: 5 },
     capture: { lines: 40, maxLines: 500 },
-    lock: { timeoutMs: 10_000, staleMs: 60_000 },
     tmux: { ...DEFAULT_TMUX_OPTIONS, enabled: true, badges: true },
     harnesses: shippedHarnesses(),
     currentPane: undefined,
@@ -137,7 +130,6 @@ export function applySettings(defaults: Settings, file: string, text: string): S
 
   return {
     home: defaults.home,
-    boardRoot: defaults.boardRoot,
     notifySeconds: int(root["notifySeconds"], "notifySeconds", defaults.notifySeconds, MAX_SECONDS),
     notifyOverrides: notifyOverrides(root["notifyOverrides"], file),
     readMax: atLeastOne(root["readMax"], "readMax", defaults.readMax, 1000),
@@ -150,7 +142,6 @@ export function applySettings(defaults: Settings, file: string, text: string): S
       lines: atLeastOne(capture["lines"], "capture.lines", defaults.capture.lines),
       maxLines: atLeastOne(capture["maxLines"], "capture.maxLines", defaults.capture.maxLines),
     },
-    lock: defaults.lock,
     tmux: pacing,
     harnesses: parseHarnesses(root["harnesses"], file),
     currentPane: defaults.currentPane,
