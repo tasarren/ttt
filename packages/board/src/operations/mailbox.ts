@@ -7,7 +7,7 @@ import { deliveries, mailboxSequences, messageRecipients, messages, operationRes
 import {
   BULK_LIMIT, CHUNK_LIMIT, FRAME_UUID, RESULT_LIMIT, OperationCode, OperationError, canonicalJson, digest, fail, messageId, parseClaimedRequest, parseRequest, sequence, stamp, uuid,
 } from "./boundary.ts"
-import type { AuditV1, BodyReferenceV1, BulkCursorV1, OperationReply, ReceiptViewV1, RequestV1, ResultLookup, RetainedResultV1 } from "./boundary.ts"
+import type { AuditV1, BodyReferenceV1, BulkCursorV1, OperationReply, ReceiptViewV1, RegistrationV1, RequestV1, ResultLookup, RetainedResultV1 } from "./boundary.ts"
 import { applyRegistration, refsOf, renameTeammate } from "./identities.ts"
 import { decodeResult } from "./results.ts"
 import { admitRead, admitSendWait, arrived, claimWait, finishWait, openWait, required, sendWait } from "./waits.ts"
@@ -89,10 +89,7 @@ export class MailboxOperations {
       }
       if (request.op === "rename") {
         // Never retained (no operation_results vocabulary entry): a retry renames to the same name, a no-change success.
-        if (request.configRevision !== this.configRevision) fail(OperationCode.ConfigMismatch)
-        const applied = claimed.registration === null ? null : applyRegistration(tx, request, claimed.registration, time, true)
-        if (claimed.registration !== null && applied === null) fail(OperationCode.StaleBinding)
-        const actor = applied?.resolved.actor ?? request.input.actor
+        const { applied, actor } = this.registered(tx, request, claimed.registration, time)
         const before = identity(tx, actor)
         const changed = renameTeammate(tx, actor, request.input.name)
         const result: RetainedResultV1 = { resultVersion: 1, op: "rename", kind: "snapshot",
@@ -102,10 +99,7 @@ export class MailboxOperations {
       }
       if (request.op === "thread-update") {
         // Never retained: title/close/reopen are idempotent, so a lost response retries to the same state.
-        if (request.configRevision !== this.configRevision) fail(OperationCode.ConfigMismatch)
-        const applied = claimed.registration === null ? null : applyRegistration(tx, request, claimed.registration, time, true)
-        if (claimed.registration !== null && applied === null) fail(OperationCode.StaleBinding)
-        const actor = applied?.resolved.actor ?? request.input.actor
+        const { applied, actor } = this.registered(tx, request, claimed.registration, time)
         const data = updateThread(tx, { ...request.input, actor }, time)
         const result: RetainedResultV1 = { resultVersion: 1, op: "thread-update", kind: "snapshot", data }
         return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null, resolved: applied?.resolved ?? null },
@@ -161,6 +155,14 @@ export class MailboxOperations {
       after?.()
       return { value: { outcome: "committed" as const, result, resultText, nextRequestId: null, resolved: applied?.resolved ?? null }, changed: true }
     })
+  }
+
+  /** Resolve a non-retained writer's caller claim; both rename and thread-update share this one step. */
+  private registered(tx: BoardTransaction, request: RequestV1, registration: RegistrationV1 | null, now: string): { applied: ReturnType<typeof applyRegistration>; actor: RequestV1["input"]["actor"] } {
+    if (request.configRevision !== this.configRevision) fail(OperationCode.ConfigMismatch)
+    const applied = registration === null ? null : applyRegistration(tx, request, registration, now, true)
+    if (registration !== null && applied === null) fail(OperationCode.StaleBinding)
+    return { applied, actor: applied?.resolved.actor ?? request.input.actor }
   }
 
   lookup(requestId: string, incarnation: string): ResultLookup {

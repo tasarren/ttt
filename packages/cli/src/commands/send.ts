@@ -38,7 +38,7 @@ export const broadcast: Handler = async(argv, ctx) => {
   await deliver(ctx, { targets, kind: MessageKind.Broadcast, op: "broadcast" }, values, body)
 }
 
-const REPLY_OPTIONS = { ...MESSAGE_OPTIONS, to: { type: "string", default: "sender" } } as const
+const REPLY_OPTIONS = { ...MESSAGE_OPTIONS, to: { type: "string", default: "sender" }, reopen: { type: "boolean", default: false } } as const
 const AUDIENCES = ["sender", "receiver", "both", "thread"]
 
 export const reply: Handler = async(argv, ctx) => {
@@ -83,7 +83,7 @@ interface Route {
 async function deliver(
   ctx: Context,
   route: Route,
-  values: Parsed<typeof MESSAGE_OPTIONS>["values"] & { to?: string },
+  values: Parsed<typeof MESSAGE_OPTIONS>["values"] & { to?: string; reopen?: boolean },
   bodyWords: string[] | undefined,
 ): Promise<void> {
   const payload = await readMessagePayload(values, bodyWords)
@@ -104,7 +104,7 @@ async function deliver(
     audit: auditOf(ctx),
     ...(waitId === undefined || waitSeconds === undefined ? {} : { wait: { waitId, seconds: waitSeconds } }),
     ...(route.op === "reply"
-      ? { inReplyTo: route.inReplyTo, audience: (values.to ?? "sender") as "sender" | "receiver" | "both" | "thread" }
+      ? { inReplyTo: route.inReplyTo, audience: (values.to ?? "sender") as "sender" | "receiver" | "both" | "thread", reopen: values.reopen }
       : route.op === "broadcast" ? { subject, audience: "explicit" as const } : { subject }),
   }
   const registration = registrationOf(ctx, targets)

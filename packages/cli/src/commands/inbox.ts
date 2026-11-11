@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 
-import type { MessageHeaderV1, MessageViewV1, ReceiptViewV1, WaitPolicyV1 } from "@ttt/board"
+import type { MessageHeaderV1, MessageViewV1, ReceiptViewV1, ThreadSummaryV1, WaitPolicyV1 } from "@ttt/board"
 import { OptionScope, UserOption } from "@ttt/tmux"
 
 import { boundedInt, parseCommandArgs, splitAtTerminator } from "../args.ts"
@@ -35,7 +35,7 @@ export async function queryStatus(ctx: Context, messageId: string): Promise<{ me
   return query(ctx, { op: "status", input: { messageId, max: 1_000, afterPosition: null } })
 }
 
-export async function queryThread(ctx: Context, messageId: string, headersOnly = false): Promise<{ threadId: string; messages: (MessageViewV1 | MessageHeaderV1)[] }> {
+export async function queryThread(ctx: Context, messageId: string, headersOnly = false): Promise<ThreadSummaryV1 & { messages: (MessageViewV1 | MessageHeaderV1)[] }> {
   return query(ctx, { op: "thread", input: { messageId, max: 1_000, headersOnly, after: null } })
 }
 
@@ -216,14 +216,39 @@ export const status: Handler = async(argv, ctx) => {
   }))}\n`)
 }
 
+const THREAD_OPTIONS = {
+  "headers-only": { type: "boolean", default: false },
+  title: { type: "string" },
+  close: { type: "boolean", default: false },
+  reopen: { type: "boolean", default: false },
+} as const
+
 export const thread: Handler = async(argv, ctx) => {
-  const { values, positionals } = parseCommandArgs(argv, { "headers-only": { type: "boolean", default: false } } as const)
+  const { values, positionals } = parseCommandArgs(argv, THREAD_OPTIONS)
   const [messageId, ...extra] = positionals
-  if (messageId === undefined || extra.length > 0) throw usageError("usage: ttt thread MESSAGE_ID [--headers-only]")
-  const result = await queryThread(ctx, messageId, values["headers-only"])
-  const messages = result.messages.map((item) => toBoardMessage(item, new Map()))
-  const members = [...new Set(messages.flatMap((message) => [message.from, ...message.recipients]))]
-  process.stdout.write(`${values["headers-only"] ? formatThreadHeaders(messages, members) : formatThread(messages, members)}\n`)
+  if (messageId === undefined || extra.length > 0) throw usageError("usage: ttt thread MESSAGE_ID [--title TEXT | --close | --reopen] [--headers-only]")
+  const actions = [values.title !== undefined, values.close, values.reopen].filter(Boolean).length
+  if (actions > 1) throw usageError("use only one of --title, --close, or --reopen")
+  if (actions > 0 && values["headers-only"]) throw usageError("--headers-only shows a thread and cannot change it")
+  if (values.title !== undefined && !values.title.trim()) throw usageError("--title cannot be empty")
+  if (actions === 0) {
+    const result = await queryThread(ctx, messageId, values["headers-only"])
+    const messages = result.messages.map((item) => toBoardMessage(item, new Map()))
+    const members = [...new Set(messages.flatMap((message) => [message.from, ...message.recipients]))]
+    const formatted = values["headers-only"] ? formatThreadHeaders(messages, members, result.subject, result.state) : formatThread(messages, members, result.subject, result.state)
+    process.stdout.write(`${formatted}\n`)
+    return
+  }
+  const action = values.title !== undefined ? "title" : values.close ? "close" : "reopen"
+  const title = action === "title" ? values.title!.trim() : null
+  const executed = await dispatch(ctx, "thread-update", { actor: await actorInput(ctx), threadId: messageId, action, title }, registrationOf(ctx))
+  const data = (executed.outcome.result as { data: { thread: ThreadSummaryV1; changed: boolean } }).data
+  const text = action === "title"
+    ? `thread ${messageId} title: ${data.thread.subject}${data.changed ? "" : " (unchanged)"}`
+    : action === "close" ? (data.changed ? `closed ${messageId}` : `${messageId} is already closed`)
+      : (data.changed ? `reopened ${messageId}` : `${messageId} is already open`)
+  process.stdout.write(`${text}\n`)
+  await executed.complete()
 }
 
 function plural(count: number, noun: string): string {
@@ -324,14 +349,17 @@ export function formatStatus(message: import("@ttt/board").BoardMessage, receipt
   return lines.join("\n")
 }
 
-export function topicOf(root: import("@ttt/board").BoardMessage): string {
-  return root.subject ?? previewBody(root.body, 80)
+export function topicOf(root: import("@ttt/board").BoardMessage, subject: string | null = null): string {
+  const title = subject ?? root.subject ?? null
+  if (title !== null) return title
+  const preview = previewBody(root.body, 80)
+  return preview === "" ? "untitled" : `untitled: ${preview}`
 }
 
-export function formatThread(messages: import("@ttt/board").BoardMessage[], members: string[]): string {
+export function formatThread(messages: import("@ttt/board").BoardMessage[], members: string[], subject: string | null = null, state = "open"): string {
   const first = messages[0]
   if (!first) return "ttt: empty thread."
-  const lines = [`thread ${first.threadId} (${plural(messages.length, "message")}) topic: ${topicOf(first)} members: ${members.join(", ")}`]
+  const lines = [`thread ${first.threadId} (${plural(messages.length, "message")}) topic: ${topicOf(first, subject)} state: ${state} members: ${members.join(", ")}`]
   for (const message of messages) {
     const reply = message.replyExpected ? `reply: ttt reply ${message.messageId} -- 'MESSAGE'` : "reply: none needed"
     lines.push("", `${shortStamp(message.timestamp)} ${message.from} -> ${message.recipients.join(", ")} [${message.messageId}]${message.inReplyTo ? ` re: ${message.inReplyTo}` : ""}`, reply, message.body, "---")
@@ -339,10 +367,10 @@ export function formatThread(messages: import("@ttt/board").BoardMessage[], memb
   return lines.join("\n")
 }
 
-export function formatThreadHeaders(messages: import("@ttt/board").BoardMessage[], members: string[]): string {
+export function formatThreadHeaders(messages: import("@ttt/board").BoardMessage[], members: string[], subject: string | null = null, state = "open"): string {
   const first = messages[0]
   if (!first) return "ttt: empty thread."
-  const lines = [`thread ${first.threadId} (${plural(messages.length, "message")}) topic: ${topicOf(first)} members: ${members.join(", ")} (headers)`]
+  const lines = [`thread ${first.threadId} (${plural(messages.length, "message")}) topic: ${topicOf(first, subject)} state: ${state} members: ${members.join(", ")} (headers)`]
   messages.forEach((message, index) => {
     const reply = message.replyExpected ? `reply: ttt reply ${message.messageId} -- 'MESSAGE'` : "reply: none needed"
     lines.push(`[${index + 1}/${messages.length}] ${shortStamp(message.timestamp)} ${message.from} [${message.messageId}]`, `  ${previewBody(message.body)}`, `  ${reply}`)

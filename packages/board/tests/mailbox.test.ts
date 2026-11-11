@@ -59,6 +59,51 @@ function refuses(db: BoardDatabase, code: string, action: () => unknown): void {
 }
 const receipts = (db: BoardDatabase, id: string) => db.read((tx) => tx.all<{ r: string; state: string; w: string | null; n: string | null }>(sql`select recipient_id as r,state,read_by_window as w,ack_note as n from receipts where message_id=${id} order by recipient_id`))
 
+function threadUpdate(db: BoardDatabase, actor: ActorRef, threadId: string, action: "title" | "close" | "reopen", title: string | null = null): RequestV1 {
+  return { ...common(db), op: "thread-update", input: { actor, threadId, action, title } }
+}
+function reply(db: BoardDatabase, actor: ActorRef, inReplyTo: string, reopen = false): RequestV1 {
+  return { ...common(db), op: "reply", input: { actor, targets: [ALICE], body: "re", priority: "normal", replyExpected: true,
+    replaceKey: null, ttlSeconds: null, audit: null, inReplyTo, audience: "sender", ...(reopen ? { reopen } : {}) } }
+}
+function threadRow(db: BoardDatabase, id: string) {
+  return db.read((tx) => tx.get<{ state: string; subject: string | null; closed_at: string | null }>(sql`select state, subject, closed_at from threads where id = ${id}`))
+}
+
+test("ACC-43/44 thread lifecycle: participation, closed replies, reopen-and-reply, idempotent retries", async(t) => {
+  const { db, mail } = await fixture(t)
+  const root = sent(mail.execute(send(db, "root"), NOW))
+  refuses(db, "NOT_PARTICIPANT", () => mail.execute(threadUpdate(db, CAROL, root, "close"), NOW))
+  const closed = mail.execute(threadUpdate(db, ALICE, root, "close"), NOW)
+  assert.ok(closed.result.op === "thread-update")
+  assert.deepEqual([closed.result.data.thread.state, closed.result.data.changed], ["closed", true])
+  const before = snapshot(db)
+  refuses(db, "THREAD_CLOSED", () => mail.execute(reply(db, BOB, root), NOW))
+  assert.deepEqual(snapshot(db), before, "an ordinary reply to a closed thread has no effects")
+  const reopened = mail.execute(reply(db, BOB, root, true), NOW)
+  assert.ok(reopened.result.op === "reply")
+  assert.deepEqual([threadRow(db, root)?.state, threadRow(db, root)?.closed_at], ["open", null])
+  const c = sent(mail.execute(reply(db, CAROL, root), NOW))
+  mail.execute(threadUpdate(db, CAROL, root, "close"), NOW)
+  assert.deepEqual([threadRow(db, root)?.state, c.length > 0], ["closed", true], "a committed reply makes its sender a participant")
+  const titled = mail.execute(threadUpdate(db, ALICE, root, "title", "Renamed"), NOW)
+  assert.ok(titled.result.op === "thread-update")
+  assert.equal(threadRow(db, root)?.subject, "Renamed", "a participant may title a closed thread")
+
+  const replayRoot = sent(mail.execute(send(db, "replay"), NOW))
+  const request = reply(db, BOB, replayRoot)
+  const first = mail.execute(request, NOW)
+  const again = mail.execute(request, NOW)
+  assert.deepEqual([again.outcome, again.resultText], ["replay", first.resultText], "a retried reply replays exactly")
+  assert.equal(db.read((tx) => tx.get<{ n: number }>(sql`select count(*) as n from messages where thread_id = ${replayRoot}`)?.n), 2)
+  const closeRequest = threadUpdate(db, ALICE, replayRoot, "close")
+  const closeFirst = mail.execute(closeRequest, NOW)
+  const closeAgain = mail.execute(closeRequest, NOW)
+  assert.ok(closeFirst.result.op === "thread-update" && closeAgain.result.op === "thread-update")
+  assert.deepEqual([closeFirst.result.data.changed, closeAgain.result.data.changed], [true, false], "close and reopen are idempotent")
+  assert.equal(threadRow(db, replayRoot)?.state, "closed")
+})
+
 test("ACK-all 99/100/101 receipts chains into a successor only when work remains", async(t) => {
   for (const count of [99, 100, 101]) {
     const { db, mail } = await fixture(t)

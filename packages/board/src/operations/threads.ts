@@ -208,19 +208,6 @@ export function listThreads(tx: BoardTransaction, input: ThreadListInput, now: s
   return { session: session.name, threads: items, remaining: total - items.length, total }
 }
 
-export function decodeThreadSummary(value: unknown): ThreadSummaryV1 {
-  const o = parseObject(value, ["threadId", "creatorSessionId", "subject", "state", "closedAt", "closedBy", "rootSender"])
-  return {
-    threadId: messageId(o["threadId"]),
-    creatorSessionId: nullable(o["creatorSessionId"], uuid),
-    subject: nullable(o["subject"], text),
-    state: choice(o["state"], Object.values(ThreadState)),
-    closedAt: nullable(o["closedAt"], stamp),
-    closedBy: nullable(o["closedBy"], identityView),
-    rootSender: nullable(o["rootSender"], identityView),
-  }
-}
-
 export function decodeThreadsData(value: unknown): ThreadsDataV1 {
   const d = parseObject(value, ["session", "threads", "remaining", "total"])
   const threads = unique(array(d["threads"], (item) => {

@@ -301,7 +301,8 @@ export function parseRequest(value: unknown): RequestV1 {
       const raw = o["input"]
       if (typeof raw !== "object" || raw === null || Array.isArray(raw)) fail(OperationCode.InvalidRequest, "expected object")
       const action = choice((raw as Record<string, unknown>)["action"], ["title", "close", "reopen"])
-      const i = parseObject(raw, ["actor", "threadId", "action", ...(action === "title" ? ["title"] : [])])
+      const i = parseObject(raw, ["actor", "threadId", "action", "title"])
+      if (action !== "title" && i["title"] !== null) fail(OperationCode.InvalidRequest, "only a title update names a title")
       request = { ...common, op, input: { actor: actorRef(i["actor"]), threadId: messageId(i["threadId"]), action,
         title: action === "title" ? normalized(i["title"], "trim") : null } }
       break

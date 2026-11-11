@@ -3,7 +3,7 @@ import {
   BULK_LIMIT, OperationCode, OperationError, actorRef, array, audit, boolean, canonicalJson, choice, digest, fail,
   messageId, nullable, parseJson, parseObject, sequence, stamp, text, unique, uuid,
 } from "./boundary.ts"
-import type { BodyV1, BulkCursorV1, IdentityViewV1, MessageHeaderV1, MessageViewV1, PageKeyV1, ReceiptViewV1, RequestV1, RetainedResultV1, WaitDeadlineV1 } from "./boundary.ts"
+import type { BodyV1, BulkCursorV1, IdentityViewV1, MessageHeaderV1, MessageViewV1, PageKeyV1, ReceiptViewV1, RequestV1, RetainedResultV1, ThreadSummaryV1, WaitDeadlineV1 } from "./boundary.ts"
 import { bodyReferences } from "./views.ts"
 
 export function identityView(value: unknown): IdentityViewV1 {
@@ -48,6 +48,15 @@ export function messageHeader(value: unknown): MessageHeaderV1 {
   return { ...messageFields(o), preview: text(o["preview"]), previewTruncated: boolean(o["previewTruncated"]) }
 }
 
+export function decodeThreadSummary(value: unknown): ThreadSummaryV1 {
+  const o = parseObject(value, ["threadId", "creatorSessionId", "subject", "state", "closedAt", "closedBy", "rootSender"])
+  return {
+    threadId: messageId(o["threadId"]), creatorSessionId: nullable(o["creatorSessionId"], uuid), subject: nullable(o["subject"], text),
+    state: choice(o["state"], ["open", "closed"]), closedAt: nullable(o["closedAt"], stamp),
+    closedBy: nullable(o["closedBy"], identityView), rootSender: nullable(o["rootSender"], identityView),
+  }
+}
+
 export function receipt(value: unknown): ReceiptViewV1 {
   const o = parseObject(value, ["messageId", "recipientId", "seq", "state", "enqueuedAt", "notifiedAt", "readAt", "readBy", "ackedAt", "ackedBy", "ackNote", "cancelledAt", "cancelledBy", "supersededAt", "supersededBy"])
   return {
@@ -79,8 +88,12 @@ function decode(value: unknown): RetainedResultV1 {
   const o = parseObject(parseJson(value), ["resultVersion", "op", "kind", "data"])
   if (o["resultVersion"] !== 1) fail(OperationCode.UnsupportedVersion)
   const kind = choice(o["kind"], ["snapshot", "body-refs"])
-  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "wait", "wait-claim", "wait-finish", "register", "rename"])
+  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "wait", "wait-claim", "wait-finish", "register", "rename", "thread-update"])
   switch (op) {
+    case "thread-update": {
+      const d = parseObject(o["data"], ["thread", "changed"])
+      return { resultVersion: 1, op, kind, data: { thread: decodeThreadSummary(d["thread"]), changed: boolean(d["changed"]) } }
+    }
     case "register": {
       const d = parseObject(o["data"], ["actor"])
       return { resultVersion: 1, op, kind, data: { actor: identityView(d["actor"]) } }
@@ -234,6 +247,12 @@ export function decodeResult(value: unknown, request: RequestV1, committedAt: st
       }
       case "register":
         if (!sameActor(result.data.actor)) fail(OperationCode.InvalidRequest)
+        break
+      case "thread-update":
+        if (request.op !== "thread-update" || result.data.thread.threadId !== request.input.threadId
+          || request.input.action === "title" && result.data.thread.subject !== request.input.title
+          || request.input.action === "close" && result.data.thread.state !== "closed"
+          || request.input.action === "reopen" && result.data.thread.state !== "open") fail(OperationCode.InvalidRequest)
         break
       case "rename":
         if (request.op !== "rename" || !sameActor(result.data.actor) || result.data.actor.teammate !== request.input.name) fail(OperationCode.InvalidRequest)

@@ -21,6 +21,8 @@ export interface Settings {
   /** Per-window batching windows; a missing name falls back to `notifySeconds`. */
   notifyOverrides: Record<string, number>
   readMax: number
+  /** `ttt threads --state stale` threshold in minutes; 0 disables the stale filter and mark. */
+  staleMinutes: number
   /**
    * `--wait` defaults: how long a wait lasts without `--timeout`, the most any wait may last,
    * and after how many consecutive empty `read --wait`s the next wait exits at once.
@@ -66,6 +68,7 @@ export function defaultSettings(home: string): Settings {
     notifySeconds: 20,
     notifyOverrides: {},
     readMax: 10,
+    staleMinutes: 15,
     wait: { seconds: 120, maxSeconds: 300, maxIdle: 5 },
     capture: { lines: 40, maxLines: 500 },
     tmux: { ...DEFAULT_TMUX_OPTIONS, enabled: true, badges: true },
@@ -103,7 +106,7 @@ export function applySettings(defaults: Settings, file: string, text: string): S
   if (errors[0]) {
     throw new CliError(`${file}: ${printParseErrorCode(errors[0].error)} at offset ${errors[0].offset}`, 2)
   }
-  const root = section(raw, file, "settings", ["notifySeconds", "notifyOverrides", "readMax", "wait", "capture", "tmux", "harnesses"])
+  const root = section(raw, file, "settings", ["notifySeconds", "notifyOverrides", "readMax", "staleMinutes", "wait", "capture", "tmux", "harnesses"])
   const wait = section(root["wait"], file, "wait", ["seconds", "maxSeconds", "maxIdle"])
   const capture = section(root["capture"], file, "capture", ["lines", "maxLines"])
   const tmux = section(root["tmux"], file, "tmux", ["enabled", "inputSettleMs", "postPasteMs", "enterPresses", "postSendMs", "badges"])
@@ -133,6 +136,7 @@ export function applySettings(defaults: Settings, file: string, text: string): S
     notifySeconds: int(root["notifySeconds"], "notifySeconds", defaults.notifySeconds, MAX_SECONDS),
     notifyOverrides: notifyOverrides(root["notifyOverrides"], file),
     readMax: atLeastOne(root["readMax"], "readMax", defaults.readMax, 1000),
+    staleMinutes: positiveInt(root["staleMinutes"], file, "staleMinutes", defaults.staleMinutes, MAX_SECONDS),
     wait: {
       seconds: atLeastOne(wait["seconds"], "wait.seconds", defaults.wait.seconds, MAX_SECONDS),
       maxSeconds: atLeastOne(wait["maxSeconds"], "wait.maxSeconds", defaults.wait.maxSeconds, MAX_SECONDS),

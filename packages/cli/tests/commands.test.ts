@@ -17,6 +17,7 @@ import { descendantCommand } from "../src/commands/tmux/save.ts"
 import { parseHarnesses, shippedHarnesses } from "../src/harnesses.ts"
 import { listLayouts, parseLayout, readLayout, writeLayout } from "../src/layout.ts"
 import { SkillState, skillInstalls } from "../src/skill-status.ts"
+import { dispose, seededHome, ttt as daemonTtt } from "./fixtures/daemon.ts"
 
 const homes: string[] = []
 afterAll(async() => { for (const dir of homes) await rm(dir, { recursive: true, force: true }) })
@@ -154,6 +155,115 @@ test("every nested tmux verb answers --help locally without a runtime", async() 
     assert.equal(out.stderr, "", verb)
   }
   assert.deepEqual((await readdir(home)).sort(), before, "nested help writes nothing")
+})
+
+const CAROL = "00000000-0000-4000-8000-000000000004"
+const BETA = "00000000-0000-4000-8000-000000000011"
+const DANA = "00000000-0000-4000-8000-000000000012"
+const AT = "2026-10-23T12:00:00.000Z"
+
+/** One extra teammate in the seeded Alpha session and a second session with its own teammate. */
+function seedThreads(home: string): void {
+  const db = new DatabaseSync(join(home, "ttt.sqlite"))
+  try {
+    db.exec(`insert into sessions values ('${BETA}','Beta','beta','${AT}');
+      insert into teammates (id,session_id,name,name_key,origin,created_at) values
+        ('${CAROL}','00000000-0000-4000-8000-000000000001','Carol','carol','tmux','${AT}'),
+        ('${DANA}','${BETA}','Dana','dana','tmux','${AT}')`)
+  } finally { db.close() }
+}
+function messageIdOf(run: { stdout: string }): string {
+  return /ttt-\d{8}-\d{6}-[0-9a-f]{8}/.exec(run.stdout)?.[0] ?? assert.fail(run.stdout)
+}
+function queryDb<T>(home: string, sqlText: string, ...params: string[]): T[] {
+  const db = new DatabaseSync(join(home, "ttt.sqlite"), { readOnly: true })
+  try { return db.prepare(sqlText).all(...params) as T[] } finally { db.close() }
+}
+function threadState(home: string, id: string): { state: string; subject: string | null } | undefined {
+  return queryDb<{ state: string; subject: string | null }>(home, "select state, subject from threads where id = ?", id)[0]
+}
+const as = (home: string, who: string, ...args: string[]) => daemonTtt(home, "--as", who, ...args)
+
+test("ACC-42 thread list: filters, paging, JSON, untitled fallback and receipt neutrality", { timeout: 120_000 }, async() => {
+  const { home } = await seededHome()
+  try {
+    seedThreads(home)
+    const alice = (...args: string[]) => as(home, "Alpha:Alice", ...args)
+    const dana = (...args: string[]) => as(home, "Beta:Dana", ...args)
+    const plan = messageIdOf(await alice("send", "Bob", "--subject", "Plan", "--", "root"))
+    const loose = messageIdOf(await alice("send", "Bob", "--", "untitled first line"))
+    const beta = messageIdOf(await dana("send", "Alpha:Alice", "--subject", "Beta plan", "--", "other"))
+    const receipts = queryDb<{ message_id: string; recipient_id: string; state: string }>(home, "select message_id, recipient_id, state from receipts order by message_id, recipient_id")
+    const listed = JSON.parse((await alice("threads", "--json")).stdout) as { session: string; threads: { threadId: string; subject: string | null; fallback: string | null; state: string; stale: boolean; unread: number }[]; remaining: number; total: number }
+    assert.deepEqual([listed.session, listed.total, listed.remaining], ["Alpha", 2, 0])
+    assert.deepEqual(listed.threads.map((thread) => thread.threadId), [loose, plan], "newest activity first")
+    assert.deepEqual(listed.threads.find((thread) => thread.threadId === loose)?.fallback, "untitled first line")
+    assert.match((await alice("threads")).stdout, /untitled: untitled first line/)
+    assert.deepEqual((JSON.parse((await alice("threads", "--session", "Beta", "--json")).stdout) as { threads: { threadId: string }[] }).threads.map((thread) => thread.threadId), [beta])
+    for (const [flag, value, expected] of [["--with", "Bob", [loose, plan]], ["--with", "Alice", [loose, plan]], ["--with", "Carol", []],
+      ["--op", "Alice", [loose, plan]], ["--op", "Bob", []], ["--state", "open", [loose, plan]]] as const) {
+      const out = JSON.parse((await alice("threads", flag, value, "--json")).stdout) as { threads: { threadId: string }[] }
+      assert.deepEqual(out.threads.map((thread) => thread.threadId), [...expected], `${flag} ${value}`)
+    }
+    const page = JSON.parse((await alice("threads", "--max", "1", "--json")).stdout) as { threads: unknown[]; remaining: number }
+    assert.deepEqual([page.threads.length, page.remaining], [1, 1])
+    assert.equal((await dana("thread", beta, "--close")).code, 0)
+    assert.deepEqual((JSON.parse((await alice("threads", "--session", "Beta", "--state", "closed", "--json")).stdout) as { threads: { threadId: string }[] }).threads.map((thread) => thread.threadId), [beta])
+    await daemonTtt(home, "daemon", "stop")
+    const db = new DatabaseSync(join(home, "ttt.sqlite"))
+    try {
+      db.prepare("update messages set created_at = ? where thread_id = ?").run("2020-01-01T00:00:00.000Z", loose)
+      db.prepare("update threads set created_at = ? where id = ?").run("2020-01-01T00:00:00.000Z", loose)
+    } finally { db.close() }
+    const stale = JSON.parse((await alice("threads", "--state", "stale", "--json")).stdout) as { threads: { threadId: string; stale: boolean }[] }
+    assert.deepEqual(stale.threads.map((thread) => [thread.threadId, thread.stale]), [[loose, true]])
+    assert.deepEqual(queryDb<{ message_id: string; recipient_id: string; state: string }>(home, "select message_id, recipient_id, state from receipts order by message_id, recipient_id"), receipts, "thread lists change no receipt")
+  } finally { await dispose(home) }
+})
+
+test("ACC-43 closed threads: participant authority, THREAD_CLOSED and reply --reopen", { timeout: 120_000 }, async() => {
+  const { home } = await seededHome()
+  try {
+    seedThreads(home)
+    const alice = (...args: string[]) => as(home, "Alpha:Alice", ...args)
+    const bob = (...args: string[]) => as(home, "Alpha:Bob", ...args)
+    const carol = (...args: string[]) => as(home, "Alpha:Carol", ...args)
+    const id = messageIdOf(await alice("send", "Bob", "--subject", "Lifecycle", "--", "root"))
+    const count = (): number => queryDb<{ n: number }>(home, "select count(*) as n from messages where thread_id = ?", id)[0]!.n
+    const before = count()
+    const outsider = await carol("thread", id, "--close")
+    assert.deepEqual([outsider.code, /NOT_PARTICIPANT/.test(outsider.stderr)], [1, true])
+    assert.equal((await alice("thread", id, "--close")).code, 0)
+    const refused = await bob("reply", id, "--", "closed reply")
+    assert.deepEqual([refused.code, /THREAD_CLOSED/.test(refused.stderr)], [1, true])
+    assert.equal(count(), before, "a refused closed reply adds no message")
+    assert.equal((await bob("reply", id, "--reopen", "--", "reopened reply")).code, 0)
+    assert.equal(threadState(home, id)?.state, "open")
+    assert.equal((await carol("reply", id, "--", "Carol joins")).code, 0)
+    assert.equal((await carol("thread", id, "--close")).code, 0)
+    assert.equal((await alice("thread", id, "--title", "Renamed")).code, 0)
+    assert.equal(threadState(home, id)?.subject, "Renamed")
+  } finally { await dispose(home) }
+})
+
+test("ACC-44 close and reply race 8 times with one valid order", { timeout: 120_000 }, async() => {
+  const { home } = await seededHome()
+  try {
+    seedThreads(home)
+    const alice = (...args: string[]) => as(home, "Alpha:Alice", ...args)
+    const bob = (...args: string[]) => as(home, "Alpha:Bob", ...args)
+    assert.equal((await daemonTtt(home, "daemon", "start")).code, 0)
+    for (let run = 0; run < 8; run++) {
+      const id = messageIdOf(await alice("send", "Bob", "--subject", `race ${String(run)}`, "--", "root"))
+      const [closed, replied] = await Promise.all([alice("thread", id, "--close"), bob("reply", id, "--", "answer")])
+      assert.equal(closed.code, 0, closed.stderr)
+      const replyWon = replied.code === 0
+      if (!replyWon) assert.deepEqual([replied.code, /THREAD_CLOSED/.test(replied.stderr)], [1, true])
+      const replies = queryDb<{ n: number }>(home, "select count(*) as n from messages where thread_id = ? and body = 'answer'", id)[0]!.n
+      assert.equal(replies, replyWon ? 1 : 0, `run ${String(run)} has exactly one order`)
+      assert.equal(threadState(home, id)?.state, "closed", `run ${String(run)} ends closed`)
+    }
+  } finally { await dispose(home) }
 })
 
 test("qualified targets and reply keep the original cross-session audience", { timeout: 120_000 }, async() => {
