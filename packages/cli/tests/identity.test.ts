@@ -303,6 +303,10 @@ test("moving a pane never transfers its mailbox to the new session", async() => 
   assert.notEqual(fresh.resolved.actor.teammateId, oldX.teammateId)
   assert.equal(tally(db, "messages"), 1, "the old mailbox keeps its mail")
   assert.equal(counts(db).teammates, 3)
+  // A window linked into two sessions is refused before any registration write.
+  await raw(socket, "link-window", "-s", "B:0", "-t", "A:")
+  await assert.rejects(tmux.identity.evidence(x), /linked into several tmux sessions/)
+  assert.equal(counts(db).teammates, 3)
 })
 
 test("a committed send survives a stamp failure and retries as replay", async() => {
@@ -368,9 +372,10 @@ test("the client retries once with a verified absence proof over the daemon wire
     assert.equal(retried.kind, "result")
     assert.equal(retried.outcome, "committed")
     assert.equal(await tmux.inventory.serverAbsent(old), true)
+    // The daemon wire returns the same resolved identities on commit and replay.
     const replay = await client.call({ type: "execute", request })
-    assert.equal(replay.kind, "result")
-    assert.equal(replay.outcome, "replay")
+    assert.ok(replay.kind === "result")
+    assert.deepEqual([replay.outcome, replay.result], ["replay", retried.result], "the resolved actor and result replay exactly")
   } finally {
     client.close()
     await dispose(home)
