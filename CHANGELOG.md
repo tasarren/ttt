@@ -1,9 +1,11 @@
 # Changelog
 
 User-facing history for `@tasarren/ttt`. Published dates come from GitHub/npm records;
-the `0.2.1` date records local release preparation, pending publication.
+the `0.2.2` date records local release preparation, pending publication.
 
 ## [Unreleased]
+
+## [0.2.2] - 2026-11-11
 
 ### Changed
 
@@ -284,7 +286,8 @@ binary if rollback is needed. A successful old-binary read does not establish do
 - Full workspace CI with real tmux tests; GitHub Release-gated OIDC publishing with
   detached-HEAD support. A bare tag push does not publish a package.
 
-[Unreleased]: https://github.com/tasarren/ttt/compare/v0.2.1...next
+[Unreleased]: https://github.com/tasarren/ttt/compare/v0.2.2...next
+[0.2.2]: https://github.com/tasarren/ttt/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/tasarren/ttt/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/tasarren/ttt/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/tasarren/ttt/compare/v0.1.2...v0.1.3
