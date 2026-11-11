@@ -110,7 +110,8 @@ async function deliver(
       : route.op === "broadcast" ? { subject, audience: "explicit" as const } : { subject }),
   }
   const registration = registrationOf(ctx, targets)
-  const { outcome, bodies } = await dispatch(ctx, route.op, input, registration)
+  const executed = await dispatch(ctx, route.op, input, registration)
+  const { outcome, bodies } = executed
   const data = (outcome.result as { data: { message: MessageViewV1; wait?: { waitId: string; deadline: WaitDeadlineV1 } } }).data
   const message = toBoardMessage(data.message, bodies)
   const to = message.recipients.join(", ")
@@ -118,7 +119,12 @@ async function deliver(
   const listening = data.wait === undefined ? "" : " (delivered directly)"
   if (payload.priority === MessagePriority.Urgent) process.stdout.write(`sent URGENT ${message.messageId} -> ${to}${thread}${listening}\n`)
   else process.stdout.write(`queued ${message.messageId} -> ${to}${thread}${listening}\n`)
-  if (data.wait !== undefined && waitSeconds !== undefined) await awaitReply(ctx, data.wait.waitId, data.wait.deadline, waitSeconds)
+  if (data.wait !== undefined && waitSeconds !== undefined) {
+    await awaitReply(ctx, data.wait.waitId, data.wait.deadline, waitSeconds)
+    await executed.complete()
+    return
+  }
+  await executed.complete()
 }
 
 async function awaitReply(ctx: Context, waitId: string, deadline: WaitDeadlineV1, seconds: number): Promise<void> {

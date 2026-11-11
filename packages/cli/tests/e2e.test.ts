@@ -1,6 +1,7 @@
 // Real CLI from source against a private tmux server (`-L ttt-e2e-<pid>`), never the developer's session.
 import assert from "node:assert/strict"
-import { execFile } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
+import { once } from "node:events"
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -182,4 +183,38 @@ test("setup from a hostile install path normalizes session and hook windows; cre
     await rm(root, { recursive: true, force: true })
     await rm(isolated, { recursive: true, force: true })
   }
+})
+
+const childEnv = (): NodeJS.ProcessEnv => ({ ...process.env, TTT_HOME: home, TMUX: `${socketPath},0,0`, TMUX_PANE: panes["A"]! })
+
+async function pendingEnvelope(): Promise<string | null> {
+  try {
+    const entries = await readdir(join(home, "recovery"), { recursive: true })
+    const found = entries.find((entry) => typeof entry === "string" && entry.endsWith(".json"))
+    return found === undefined ? null : found.slice(found.lastIndexOf("/") + 1, -".json".length)
+  } catch { return null }
+}
+
+test("a killed waiter leaves a recoverable envelope; show reads the retained result and retry does not resend", async() => {
+  const child = spawn(process.execPath, [BIN, "send", "B", "--wait", "--timeout", "20", "--", "killed wait"], { env: childEnv() })
+  const id = await until(pendingEnvelope, Boolean)
+  child.kill("SIGKILL")
+  await once(child, "exit")
+  const shown = await ttt("A", "recover", "show", id!)
+  assert.match(shown, /"kind":"retained"|"outcome":"observed"/)
+  await ttt("A", "recover", "retry", id!)
+  const batch = await ttt("B", "read")
+  assert.equal((batch.match(/killed wait/g) ?? []).length, 1)
+})
+
+test("losing the daemon mid-wait exits 3 with the saved request id", async() => {
+  const child = spawn(process.execPath, [BIN, "read", "--wait", "--timeout", "20"], { env: childEnv(), stdio: ["ignore", "ignore", "pipe"] })
+  const stderr: Buffer[] = []
+  child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk))
+  await until(pendingEnvelope, Boolean)
+  const pids = (await exec("pgrep", ["-f", home])).stdout.trim().split("\n").filter((pid) => pid !== "")
+  for (const pid of pids) process.kill(Number(pid), "SIGKILL")
+  const [code] = await once(child, "exit")
+  assert.equal(code, 3)
+  assert.match(Buffer.concat(stderr).toString(), /outcome unknown.*ttt recover show/)
 })

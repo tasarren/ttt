@@ -77,6 +77,7 @@ export async function dispatch(ctx: Context, op: RequestV1["op"], input: unknown
 export interface WaitOpening {
   deadline: WaitDeadlineV1 | null
   idle: boolean
+  complete: () => Promise<void>
 }
 
 /** Open a read wait (or claim the wait a send opened) and return its frozen deadline. */
@@ -86,16 +87,17 @@ export async function openWait(ctx: Context, waitId: string, options: {
   registration?: RegistrationV1
 }): Promise<WaitOpening> {
   const actor = await actorInput(ctx)
-  const { outcome } = await dispatch(ctx, "wait", { actor, waitId, timeoutSeconds: options.timeoutSeconds, policy: options.policy }, options.registration)
-  const data = (outcome.result as { data: { outcome: "waiting" | "idle-exit"; deadline: WaitDeadlineV1 | null } }).data
-  return { deadline: data.deadline, idle: data.outcome === "idle-exit" }
+  const executed = await dispatch(ctx, "wait", { actor, waitId, timeoutSeconds: options.timeoutSeconds, policy: options.policy }, options.registration)
+  const data = (executed.outcome.result as { data: { outcome: "waiting" | "idle-exit"; deadline: WaitDeadlineV1 | null } }).data
+  return { deadline: data.deadline, idle: data.outcome === "idle-exit", complete: executed.complete }
 }
 
 /** Claim the wait on this connection. A wait that already closed is a normal terminal outcome. */
 export async function claimWait(ctx: Context, waitId: string): Promise<boolean> {
   try {
-    const { outcome } = await dispatch(ctx, "wait-claim", { actor: await concreteActor(ctx), waitId })
-    const state = (outcome.result as { data: { state: string } }).data.state
+    const executed = await dispatch(ctx, "wait-claim", { actor: await concreteActor(ctx), waitId })
+    const state = (executed.outcome.result as { data: { state: string } }).data.state
+    await executed.complete()
     if (state !== "active" && state !== "arrived") throw new CliError(`wait ${waitId} is ${state}`, 1)
     return true
   } catch(error) {
@@ -105,7 +107,8 @@ export async function claimWait(ctx: Context, waitId: string): Promise<boolean> 
 }
 
 export async function finishWait(ctx: Context, waitId: string): Promise<void> {
-  await dispatch(ctx, "wait-finish", { actor: await concreteActor(ctx), waitId, outcome: "timed-out" })
+  const executed = await dispatch(ctx, "wait-finish", { actor: await concreteActor(ctx), waitId, outcome: "timed-out" })
+  await executed.complete()
 }
 
 async function concreteActor(ctx: Context): Promise<ActorRef> {
@@ -124,6 +127,7 @@ export async function waitForArrival(ctx: Context, waitId: string, deadline: Wai
       throw error
     }
     const data = (executed.outcome.result as { data: { items: { message: MessageViewV1; receipt: ReceiptViewV1 }[]; empty: boolean } }).data
+    await executed.complete()
     if (!data.empty) return data.items.map((item) => toBoardMessage(item.message, executed.bodies))
     const left = deadline.wallMs - Date.now()
     if (left <= 0) return null

@@ -81,6 +81,7 @@ export const read: Handler = async(argv, ctx) => {
     const registration = registrationOf(ctx)
     const opening = await openWait(ctx, waitId, { timeoutSeconds: explicit ?? null, policy, ...(registration === undefined ? {} : { registration }) })
     if (opening.idle) {
+      await opening.complete()
       process.stdout.write(`ttt: nothing arrived after ${ctx.settings.wait.maxIdle} empty waits. End your turn here. Do not run ttt read --wait again. New mail wakes you with a notification.\n`)
       return
     }
@@ -89,11 +90,13 @@ export const read: Handler = async(argv, ctx) => {
       if (active) {
         const messages = await waitForArrival(ctx, waitId, opening.deadline, max, auditOf(ctx))
         if (messages !== null) {
+          await opening.complete()
           process.stdout.write(`${formatBatch(messages, messages.length, false)}\n`)
           return
         }
         await finishWait(ctx, waitId).catch(() => undefined)
       }
+      await opening.complete()
     }
     const inbox = await queryInbox(ctx)
     process.stdout.write(`ttt: nothing arrived within ${explicit ?? ctx.settings.wait.seconds}s; ${inbox?.eligibleUnread ?? 0} unread.\n`)
@@ -111,10 +114,12 @@ export const read: Handler = async(argv, ctx) => {
     return
   }
   const registration = registrationOf(ctx)
-  const { outcome, bodies } = await dispatch(ctx, "read", { actor: await actorInput(ctx), max, latest: values.latest, only: null, audit: auditOf(ctx) }, registration)
+  const executed = await dispatch(ctx, "read", { actor: await actorInput(ctx), max, latest: values.latest, only: null, audit: auditOf(ctx) }, registration)
+  const { outcome, bodies } = executed
   const data = (outcome.result as { data: { items: { message: MessageViewV1 }[]; remaining: number; cancelled: number } }).data
   const messages = data.items.map((item) => toBoardMessage(item.message, bodies))
   process.stdout.write(`${formatBatch(messages, data.remaining, false, cancelledNote(data.cancelled))}\n`)
+  await executed.complete()
 }
 
 const INBOX_OPTIONS = {
@@ -168,11 +173,13 @@ export const ack: Handler = async(argv, ctx) => {
   const note = [...bareNote, ...(body ?? [])].join(" ") || null
   const prior = await receiptFor(ctx, messageId).catch(() => undefined)
   const wasUnread = prior?.state === "unread"
-  await dispatch(ctx, "ack", { actor: await actorInput(ctx), messageId, note, audit: auditOf(ctx) }, registrationOf(ctx))
-  if (wasUnread) process.stderr.write("ttt: acked without read; the body was never marked read.\n")
-  const status = await queryStatus(ctx, messageId).catch(() => undefined)
-  if (note !== null && status?.message.replyExpected) process.stderr.write(replyLostInAck(status.message.sender.teammate, messageId))
-  process.stdout.write(`acked ${messageId}\n`)
+  await dispatch(ctx, "ack", { actor: await actorInput(ctx), messageId, note, audit: auditOf(ctx) }, registrationOf(ctx)).then(async(executed) => {
+    if (wasUnread) process.stderr.write("ttt: acked without read; the body was never marked read.\n")
+    const status = await queryStatus(ctx, messageId).catch(() => undefined)
+    if (note !== null && status?.message.replyExpected) process.stderr.write(replyLostInAck(status.message.sender.teammate, messageId))
+    process.stdout.write(`acked ${messageId}\n`)
+    await executed.complete()
+  })
 }
 
 async function ackAll(ctx: Context, note: string | undefined): Promise<void> {
@@ -180,9 +187,10 @@ async function ackAll(ctx: Context, note: string | undefined): Promise<void> {
   let any = false
   for (;;) {
     const input = { actor: await actorInput(ctx), note: note ?? null, audit: auditOf(ctx), previousRequestId }
-    const { outcome, request } = await dispatch(ctx, "ack-all", input, registrationOf(ctx))
+    const { outcome, request, complete } = await dispatch(ctx, "ack-all", input, registrationOf(ctx))
     const data = (outcome.result as { data: { receipts: { messageId: string }[]; cursor: unknown } }).data
     for (const receipt of data.receipts) process.stdout.write(`acked ${receipt.messageId}\n`)
+    await complete()
     any ||= data.receipts.length > 0
     if (data.cursor === null) break
     previousRequestId = request.requestId

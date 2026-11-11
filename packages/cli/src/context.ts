@@ -8,7 +8,8 @@ import type { AgentSeat, DetectionSource, LivePane, TmuxWindow } from "@ttt/tmux
 import { CliError, usageError } from "./cli-error.ts"
 import { DaemonConnection } from "./client/connection.ts"
 import type { ApiOutcome, BodySink } from "./client/connection.ts"
-import { RecoveryStore } from "./client/recovery.ts"
+import { RecoveryStore, recordRef } from "./client/recovery.ts"
+import type { SavedRequest } from "./client/recovery.ts"
 import { startDaemon } from "./daemon/start.ts"
 import { daemonSettings, resolveSettings } from "./settings.ts"
 import type { Settings } from "./settings.ts"
@@ -216,6 +217,9 @@ export function requestOf(ctx: Context, api: Api, op: RequestV1["op"], input: un
 export interface Executed {
   outcome: ApiOutcome & { kind: "result" }
   bodies: Map<string, string>
+  /** The published envelope; call `complete` after successful output. */
+  saved: SavedRequest
+  complete: () => Promise<void>
 }
 
 /** Dispatch one request with its claim, using the absence proof once on the first try. */
@@ -225,6 +229,9 @@ export async function execute(ctx: Context, request: RequestV1, registration?: R
   const sink: BodySink = (messageId, bytes) => {
     bodies.set(messageId, (bodies.get(messageId) ?? "") + new TextDecoder("utf-8", { fatal: true }).decode(bytes))
   }
+  // Publish before dispatch: a client death leaves a record that resolves by request ID.
+  const saved = await api.store.publish(registration === undefined ? request : { ...request, registration })
+  const complete = async(): Promise<void> => { await api.store.remove(recordRef(saved)) }
   const call = async(claimed: RequestV1 & { registration?: RegistrationV1 }): Promise<ApiOutcome> => {
     try { return await api.connection.call({ type: "execute", request: claimed }, sink) } catch(error) {
       throw new CliError(`request ${request.requestId} outcome unknown; inspect with: ttt recover show ${request.requestId} (${error instanceof Error ? error.message : String(error)})`, 3)
@@ -238,8 +245,11 @@ export async function execute(ctx: Context, request: RequestV1, registration?: R
       outcome = await call({ ...request, registration: { actor: proven(registration.actor), targets: registration.targets.map((target) => ({ ...target, claim: proven(target.claim) })) } })
     }
   }
-  if (outcome.kind !== "result") throw refusal(outcome)
-  return { outcome, bodies }
+  if (outcome.kind !== "result") {
+    await complete()
+    throw refusal(outcome)
+  }
+  return { outcome, bodies, saved, complete }
 }
 
 /** Receipt-neutral query. A rejection is never an empty result. */
