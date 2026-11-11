@@ -11,6 +11,7 @@ import { windows } from "./commands/windows.ts"
 import { whoami } from "./commands/whoami.ts"
 import { createContext, closeContext } from "./context.ts"
 import type { GlobalOverrides, Handler } from "./context.ts"
+import { COMMAND_USAGE } from "./commands/usage.ts"
 
 /** Commands that only read: no receipt changes, so no badge to refresh. */
 const READ_ONLY = new Set(["inbox", "status", "thread", "capture", "windows", "panes", "whoami", "migrate"])
@@ -97,6 +98,13 @@ export async function main(argv: string[], binPath: string): Promise<void> {
   const first = rest[0]
   if (first === undefined || first === "-h" || first === "--help" || first === "help") {
     process.stdout.write(`${USAGE}\n`)
+    return
+  }
+
+  // Local help for one command: first argument only, so `--` data and option values stay data.
+  const localUsage = COMMAND_USAGE[first]
+  if (localUsage !== undefined && (rest[1] === "--help" || rest[1] === "-h")) {
+    process.stdout.write(`${localUsage}\n`)
     return
   }
 

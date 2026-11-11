@@ -10,7 +10,7 @@ import { layoutNames, readLayout, saveSessionRecord, withRecords } from "../../c
 import { parseLayout } from "../../layout.ts"
 import { serializeSessionRecord, sessionRecordData } from "../../session-record.ts"
 import type { TmuxVerb, TmuxVerbContext } from "../../tmux-context.ts"
-import { buildLayout } from "./build.ts"
+import { buildLayout, LayoutBuildError } from "./build.ts"
 import type { BuildReport } from "./build.ts"
 
 const SETUP_OPTIONS = {
@@ -124,9 +124,18 @@ export async function createSession(ctx: TmuxVerbContext, input: CreateSessionIn
     await withRecords(ctx.binPath, (call) => saveSessionRecord(call, input.name,
       { content: serializeSessionRecord(storedRecord), data: sessionRecordData(storedRecord) }, true))
   } catch(error) {
-    // Best-effort cleanup; the original failure is the one worth reporting.
-    await ctx.tmux.sessions.kill(input.name).catch(() => undefined)
-    throw new CliError(`setup of ${input.name} failed and the session was removed: ${error instanceof Error ? error.message : String(error)}`)
+    // Report what actually happened: the windows opened before the fault and the real cleanup outcome.
+    const created = error instanceof LayoutBuildError ? error.created : []
+    const objects = created.length === 0 ? "no windows created before the fault" : `created before the fault: ${created.join(", ")}`
+    let cleanup: string
+    try {
+      await ctx.tmux.sessions.kill(input.name)
+      cleanup = "removed"
+    } catch(cleanupError) {
+      cleanup = `cleanup failed: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`
+    }
+    const reason = error instanceof Error ? error.message : String(error)
+    throw new CliError(`setup of ${input.name} failed (${objects}); session ${cleanup}: ${reason}`)
   }
   process.stdout.write(formatReport(report))
   if (built) process.stdout.write(`layout ${input.layout}: ${built.created.length} window${built.created.length === 1 ? "" : "s"} created${built.skipped.length > 0 ? `, skipped ${built.skipped.join(", ")}` : ""}.\n`)

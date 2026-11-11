@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { access, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { test } from "vitest"
 import { fileURLToPath } from "node:url"
@@ -34,4 +34,14 @@ test("release preflight rejects wrong tags, stale versions, and a tag on another
   } finally {
     await rm(work, { recursive: true, force: true })
   }
+})
+
+test("the shipped inventory has no retired web, notifier or prune runtime", async() => {
+  for (const path of ["packages/cli/src/web.ts", "packages/cli/src/commands/notify.ts", "packages/cli/src/commands/prune.ts", "packages/webapp"]) {
+    await assert.rejects(access(join(root, path)), (error: { code?: string }) => error.code === "ENOENT", path)
+  }
+  const pkg = JSON.parse(await readFile(join(root, "packages/cli/package.json"), "utf8")) as { bin: Record<string, string> }
+  assert.deepEqual(Object.keys(pkg.bin), ["ttt"], "one public executable")
+  const { USAGE } = await import("../src/main.ts")
+  for (const retired of ["_notify", "ttt prune", "ttt web"]) assert.doesNotMatch(USAGE, new RegExp(retired.replace(/[.*+?^${}()|[\]\\]/g, "\\\\$&")))
 })

@@ -10,6 +10,17 @@ export interface BuildReport {
   skipped: string[]
 }
 
+/** A build stopped after opening some windows; the caller reports exactly those and the cleanup result. */
+export class LayoutBuildError extends Error {
+  readonly created: string[]
+
+  constructor(created: string[], window: string, cause: unknown) {
+    super(`layout window ${JSON.stringify(window)} failed after creating ${created.length === 0 ? "no windows" : created.join(", ")}: ${cause instanceof Error ? cause.message : String(cause)}`)
+    this.name = "LayoutBuildError"
+    this.created = created
+  }
+}
+
 /**
  * Materializes a layout inside an existing session: every window not already present by name
  * is opened with its first pane's command, split once per extra pane, given the saved layout
@@ -26,20 +37,25 @@ export async function buildLayout(tmux: Tmux, session: string, layout: Layout, b
       report.skipped.push(window.name)
       continue
     }
-    await buildWindow(tmux, session, window, root)
+    const [first] = window.panes
+    let opened: Awaited<ReturnType<Tmux["windows"]["open"]>>
+    try {
+      opened = await tmux.windows.open({ session, name: window.name, ...cwdOf(first, root), ...commandOf(first) })
+    } catch(error) {
+      throw new LayoutBuildError([...report.created], window.name, error)
+    }
     report.created.push(window.name)
+    try {
+      await finishWindow(tmux, opened, window, root)
+    } catch(error) {
+      throw new LayoutBuildError([...report.created], window.name, error)
+    }
   }
   return report
 }
 
-async function buildWindow(tmux: Tmux, session: string, window: LayoutWindow, root: string | undefined): Promise<void> {
-  const [first, ...rest] = window.panes
-  const opened = await tmux.windows.open({
-    session,
-    name: window.name,
-    ...cwdOf(first, root),
-    ...commandOf(first),
-  })
+async function finishWindow(tmux: Tmux, opened: Awaited<ReturnType<Tmux["windows"]["open"]>>, window: LayoutWindow, root: string | undefined): Promise<void> {
+  const [, ...rest] = window.panes
   const paneIds = [opened.paneId]
   for (const pane of rest) {
     // Split from the pane created last so pane_index runs 1..N in file order; the saved layout

@@ -83,3 +83,24 @@ test("legacy settings copy publishes supported values once and never replaces co
   assert.match((await copyLegacySettings(overflow)).skipped[0]?.reason ?? "", /coupled pacing group not copied/)
   assert.deepEqual(await readdir(overflow), ["settings.json"])
 })
+
+test("a running daemon reports its retained config revision until restart", { timeout: 120_000 }, async() => {
+  const dir = await home({ "config.jsonc": "{}" })
+  const env: NodeJS.ProcessEnv = { ...process.env, TTT_HOME: dir, PATH: "", TMUX: "", TMUX_PANE: "" }
+  const run = async(...args: string[]): Promise<{ stdout: string; stderr: string }> => exec(process.execPath, [BIN, ...args], { env })
+  const reported = async(): Promise<string> => (JSON.parse((await run("daemon", "status")).stdout) as { configRevision: string }).configRevision
+  try {
+    await run("daemon", "start")
+    const before = await reported()
+    assert.equal(before, (await daemonSettings({ TTT_HOME: dir })).configRevision)
+    await writeFile(join(dir, "config.jsonc"), "{\"notifySeconds\": 21}", "utf8")
+    assert.equal((await resolveSettings({ TTT_HOME: dir })).notifySeconds, 21)
+    const changed = (await daemonSettings({ ...process.env, TTT_HOME: dir })).configRevision
+    assert.notEqual(changed, before)
+    assert.equal(await reported(), before, "the running daemon keeps its validated snapshot")
+    await run("daemon", "restart")
+    assert.equal(await reported(), changed, "restart adopts the edited config")
+  } finally {
+    await run("daemon", "stop").catch(() => undefined)
+  }
+})

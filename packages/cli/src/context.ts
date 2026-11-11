@@ -110,6 +110,11 @@ export async function directory(ctx: Context, refresh = false): Promise<Director
   return result
 }
 
+/** One session's directory for a qualified target; never cached as the caller's own directory. */
+export async function directoryOf(ctx: Context, session: string): Promise<DirectoryDataV1> {
+  return query<DirectoryDataV1>(ctx, { op: "directory", input: { session } })
+}
+
 export async function resolveExplicit(ctx: Context): Promise<ActorRef> {
   const found = await directory(ctx)
   const session = found.sessions.find((item) => item.key === ctx.session.toLowerCase())
@@ -171,26 +176,42 @@ export interface ResolvedTargets {
  * tmux caller) an exact verified seat carried as a claim. A typed name alone creates nothing.
  */
 export async function resolveTargets(ctx: Context, names: string[]): Promise<ResolvedTargets> {
-  const found = await directory(ctx)
-  const session = found.sessions.find((item) => item.key === ctx.session.toLowerCase())
   const refs: ActorRef[] = []
   const claims: { position: number; claim: RegistrationClaimV1 }[] = []
   for (const name of names) {
-    if (name.toLowerCase() === ctx.senderName.toLowerCase()) throw new CliError("refusing to send a message to yourself", 1)
-    const existing = session === undefined ? undefined : found.teammates.find((item) => item.sessionId === session.id && item.key === name.toLowerCase())
+    const { session: qualified, teammate } = splitTarget(name)
+    const targetSession = qualified ?? ctx.session
+    if (targetSession.toLowerCase() === ctx.session.toLowerCase() && teammate.toLowerCase() === ctx.senderName.toLowerCase()) {
+      throw new CliError("refusing to send a message to yourself", 1)
+    }
+    const found = targetSession.toLowerCase() === ctx.session.toLowerCase() ? await directory(ctx) : await directoryOf(ctx, targetSession)
+    const session = found.sessions.find((item) => item.key === targetSession.toLowerCase())
+    const existing = session === undefined ? undefined : found.teammates.find((item) => item.sessionId === session.id && item.key === teammate.toLowerCase())
     if (existing !== undefined) {
       refs.push({ sessionId: existing.sessionId, teammateId: existing.id })
       continue
     }
-    if (ctx.claim === null) throw new CliError(`unknown target: ${name}`, 1)
-    const seat = await tmuxSeat(ctx, name)
+    if (qualified !== null || ctx.claim === null) throw new CliError(`unknown target: ${name}`, 1)
+    const seat = await tmuxSeat(ctx, teammate)
     if (seat === undefined) throw new CliError(`unknown target: ${name}`, 1)
     const evidence = await ctx.tmux.identity.evidence(seat.paneId)
     refs.push(placeholder())
-    claims.push({ position: refs.length - 1, claim: { session: ctx.session, teammate: seat.agent ?? name,
+    claims.push({ position: refs.length - 1, claim: { session: ctx.session, teammate: seat.agent ?? teammate,
       evidence: { version: 1, server: evidence.server, session: { id: evidence.session.id, created: evidence.session.created }, pane: evidence.pane } } })
   }
   return { refs, claims }
+}
+
+/** `TEAMMATE` is the caller's session; `SESSION:TEAMMATE` addresses another durable session. */
+function splitTarget(name: string): { session: string | null; teammate: string } {
+  const at = name.indexOf(":")
+  if (at < 0) return { session: null, teammate: name }
+  const session = name.slice(0, at)
+  const teammate = name.slice(at + 1)
+  if (!session || !teammate || teammate.includes(":") || !/^[A-Za-z0-9_-]+$/.test(session) || !/^[A-Za-z0-9_-]+$/.test(teammate)) {
+    throw new CliError(`invalid target: ${name}`, 2)
+  }
+  return { session, teammate }
 }
 
 async function tmuxSeat(ctx: Context, name: string): Promise<{ paneId: string; agent: string | undefined } | undefined> {
