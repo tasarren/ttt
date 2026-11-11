@@ -101,6 +101,19 @@ test("identity follows PID ancestry; a second pane is its own seat; a gui seat g
   await ttt("B", "read")
 })
 
+test("migrate --dry-run reports without writing", async() => {
+  const empty = await mkdtemp(join(tmpdir(), "ttt-migrate-"))
+  try {
+    await mkdir(join(empty, "boards"))
+    const env: NodeJS.ProcessEnv = { ...process.env, TTT_HOME: empty }
+    delete env["TMUX"]
+    delete env["TMUX_PANE"]
+    const out = await exec(process.execPath, [BIN, "migrate", "--dry-run"], { env })
+    assert.match(out.stdout, /^ttt: dry-run: 0 session\(s\), 0 teammate\(s\) would import; no changes\.$/m)
+    assert.deepEqual(await readdir(empty), ["boards"])
+  } finally { await rm(empty, { recursive: true, force: true }) }
+})
+
 test("retired root aliases and commands exit 2 with their replacement", async() => {
   for (const [name, replacement] of [["create", /ttt tmux create/], ["capture", /ttt tmux capture/], ["windows", /ttt tmux windows/],
     ["panes", /ttt tmux panes/], ["prune", /history is retained/], ["web", /ttt web was removed/], ["_notify", /daemon delivers notices/]] as const) {

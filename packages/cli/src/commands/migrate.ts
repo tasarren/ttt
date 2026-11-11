@@ -1,54 +1,82 @@
-import { readdir } from "node:fs/promises"
+import { existsSync } from "node:fs"
 import { join } from "node:path"
+import { createInterface } from "node:readline/promises"
 
-import { migrateSession } from "@ttt/migrations"
+import { cleanupLegacy, importBoards, planImport, scanBoards } from "@ttt/migrations"
+import type { CleanupConsent, ImportReport } from "@ttt/migrations"
 
 import { parseCommandArgs } from "../args.ts"
 import { CliError, usageError } from "../cli-error.ts"
 import type { Handler } from "../context.ts"
+import { daemonStatus } from "../daemon/start.ts"
+import { copyLegacySettings, resolveSettings } from "../settings.ts"
 
 const MIGRATE_OPTIONS = {
   "dry-run": { type: "boolean", default: false },
-  all: { type: "boolean", default: false },
+  force: { type: "boolean", default: false },
+  cleanup: { type: "boolean", default: false },
+  backup: { type: "boolean", default: false },
 } as const
 
-/** `migrate [--dry-run] [--all]`: runs pending schema migrations for this session (or every session). */
-export const migrate: Handler = async(argv, ctx) => {
+/** `ttt migrate [--dry-run] [--force] [--cleanup] [--backup]`: offline boards import into the application store. */
+export const migrate: Handler = async(argv, _ctx) => {
   const { values, positionals } = parseCommandArgs(argv, MIGRATE_OPTIONS)
-  if (positionals.length > 0) throw usageError("usage: ttt migrate [--dry-run] [--all]")
-  const sessions = values.all ? await sessionNames(ctx.settings.boardRoot) : [ctx.session]
-  if (sessions.length === 0) throw new CliError(`no boards under ${ctx.settings.boardRoot}`)
-  let failures = 0
-  for (const session of sessions) {
-    try {
-      const result = await migrateSession(
-        { sessionRoot: join(ctx.settings.boardRoot, session), lock: ctx.settings.lock },
-        { dryRun: values["dry-run"] },
-      )
-      const dry = result.dryRun ? " (dry-run)" : ""
-      const moved = result.to === result.from
-        ? `already v${result.from}`
-        : `v${result.from} -> v${result.to}`
-      const units = [
-        `${result.threads} thread${result.threads === 1 ? "" : "s"}`,
-        `${result.mailboxes} mailbox${result.mailboxes === 1 ? "" : "es"}`,
-      ].join(", ")
-      const dropped = result.files > 0 ? `, ${result.files} obsolete file${result.files === 1 ? "" : "s"} removed` : ""
-      process.stdout.write(`ttt: session ${session}: ${moved}, ${units} indexed${dropped}${dry}.\n`)
-    } catch(error) {
-      failures += 1
-      process.stderr.write(`ttt: session ${session} failed: ${error instanceof Error ? error.message : String(error)}\n`)
-    }
+  if (positionals.length > 0) {
+    throw usageError("usage: ttt migrate [--dry-run] [--force] [--cleanup] [--backup]")
   }
-  if (failures > 0) throw new CliError(`migrate failed for ${failures} session${failures === 1 ? "" : "s"}`)
+  const settings = await resolveSettings()
+  const home = settings.home
+  const boardsRoot = join(home, "boards")
+  if (!existsSync(boardsRoot)) throw new CliError(`no old boards under ${home}`, 1)
+  const now = new Date().toISOString()
+
+  if (values["dry-run"]) {
+    const scan = scanBoards(boardsRoot)
+    const plan = planImport(scan)
+    if (plan.blocking.length > 0) throw new CliError(`migration blocked:\n${plan.blocking.join("\n")}`, 1)
+    const teammates = plan.teammates.reduce((total, session) => total + session.teammates.length, 0)
+    process.stdout.write(`ttt: dry-run: ${plan.sessions.length} session(s), ${teammates} teammate(s) would import; no changes.\n`)
+    return
+  }
+
+  const status = await daemonStatus(home)
+  if ("state" in status && status.state === "ready") throw new CliError("stop the daemon before migrating: ttt daemon stop", 4)
+
+  let report: ImportReport
+  try {
+    report = importBoards({ boardsRoot, databasePath: join(home, "ttt.sqlite"), now, ...(values.force ? { force: true } : {}) })
+  } catch(error) {
+    throw new CliError(error instanceof Error ? error.message : String(error), 1)
+  }
+  const counts = report.counts
+  process.stdout.write(`ttt: imported ${counts.sessions} session(s), ${counts.teammates} teammate(s), ${counts.messages} message(s) from ${report.sourceDigest}.\n`)
+
+  const config = await copyLegacySettings(home)
+  if (config.published !== null) process.stdout.write(`ttt: config published ${config.published} (${config.copied.join(", ")}).\n`)
+  else if (config.skipped.length > 0) process.stdout.write(`ttt: config left untouched (${config.skipped.map((item) => item.reason).join("; ")}).\n`)
+  if (config.stagingCleanupFailure !== null) process.stderr.write(`ttt: config staging cleanup incomplete: ${config.stagingCleanupFailure}\n`)
+
+  if (!values.backup && !values.cleanup) {
+    process.stdout.write("ttt: old boards and settings kept. Pass --backup to archive them, or --cleanup to remove them.\n")
+    return
+  }
+  const consent = values.cleanup ? "yes" as CleanupConsent : await consentToRemove()
+  try {
+    const outcome = cleanupLegacy(home, { now, backup: values.backup, cleanup: values.cleanup, consent, expectedSourceDigest: report.sourceDigest })
+    if (outcome.backup !== null) process.stdout.write(`ttt: archive ${outcome.backup.path} (${outcome.backup.entries} entries, ${outcome.backup.bytes} bytes).\n`)
+    if (outcome.removed.length > 0) process.stdout.write(`ttt: removed ${outcome.removed.join(", ")}.\n`)
+    else process.stdout.write(`ttt: ${outcome.guidance}.\n`)
+  } catch(error) {
+    throw new CliError(error instanceof Error ? error.message : String(error), 1)
+  }
 }
 
-async function sessionNames(boardRoot: string): Promise<string[]> {
+/** DEC-117: only an interactive terminal is asked; --cleanup itself is the consent. */
+async function consentToRemove(): Promise<CleanupConsent> {
+  if (!process.stdin.isTTY) return "none"
+  const rl = createInterface({ input: process.stdin, output: process.stderr })
   try {
-    const entries = await readdir(boardRoot, { withFileTypes: true })
-    return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort()
-  } catch(error) {
-    if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") return []
-    throw error
-  }
+    const answer = await rl.question("ttt: remove the old boards and settings after this import? [y/N] ")
+    return answer.trim().toLowerCase() === "y" ? "yes" : "no"
+  } finally { rl.close() }
 }

@@ -9,6 +9,12 @@ export { BACKUP_DATABASE, BACKUP_MANIFEST, backupStore, verifyBackup } from "./b
 export type { BackupManifest } from "./backup.ts"
 export { RestorePhase, RestoreStep, restorePath, restoreStore, resumeRestore } from "./restore.ts"
 export type { RestoreRecord, RestoreResult } from "./restore.ts"
+export { scanBoards } from "./legacy/scan.ts"
+export type { LegacyScan, SourceEntry } from "./legacy/scan.ts"
+export { planImport } from "./legacy/plan.ts"
+export type { ImportPlan } from "./legacy/plan.ts"
+export { cleanupLegacy, legacySources } from "./legacy/cleanup.ts"
+export type { CleanupConsent, CleanupOutcome } from "./legacy/cleanup.ts"
 
 export interface MigrateOptions {
   dryRun: boolean
