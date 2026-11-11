@@ -5,23 +5,24 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { sql } from "drizzle-orm"
 import { test } from "vitest"
+import type { TestContext } from "vitest"
 
 import { MailboxOperations, openWriter } from "../src/index.ts"
-import type { ActorRef, BindingNotice, WaitContext } from "../src/index.ts"
+import type { ActorRef, BindingNotice, DeliveryJob, DeliveryResult, WaitContext } from "../src/index.ts"
 
 const NOW = "2026-11-11T12:00:00.000Z"
 const S = "00000000-0000-4000-8000-0000000000a1"
 const [ALICE, BOB, CAROL] = ["b1", "b2", "b3"].map((n) => ({ sessionId: S, teammateId: `00000000-0000-4000-8000-0000000000${n}` })) as [ActorRef, ActorRef, ActorRef]
 const [BA, BB, BS] = ["c1", "c2", "c3"].map((n) => `00000000-0000-4000-8000-0000000000${n}`) as [string, string, string]
 
-test("ACC-26 scoped, receipt-neutral notices across three bindings, two recipients and mixed threads", async(t) => {
+/** Alice and Bob hold active bindings; Carol's binding was replaced, so it is stale. */
+async function scenario(t: TestContext) {
   const scratch = fileURLToPath(new URL("../../../.orchestrator/tmp/", import.meta.url))
   await mkdir(scratch, { recursive: true })
   const home = await mkdtemp(join(scratch, "ttt-notices-"))
   const db = openWriter(join(home, "ttt.sqlite"))
   t.onTestFinished(async() => { db.close(); await rm(home, { recursive: true, force: true }) })
   db.write((tx) => {
-    // Alice and Bob hold active bindings; Carol's binding was replaced, so it is stale.
     for (const [a, name, binding, active] of [[ALICE, "Alice", BA, 1], [BOB, "Bob", BB, 1], [CAROL, "Carol", BS, 0]] as const) {
       tx.run(sql`insert or ignore into sessions values (${S},'S','s',${NOW})`)
       tx.run(sql`insert into teammates values (${a.teammateId},${S},${name},${name.toLowerCase()},'tmux',${NOW})`)
@@ -31,11 +32,17 @@ test("ACC-26 scoped, receipt-neutral notices across three bindings, two recipien
   })
   const mail = new MailboxOperations(db, { configRevision: "a".repeat(64) })
   const uptime = { s: 1000 }
-  const ctx = (socket: string, live: string[] = [socket]): WaitContext => ({ clock: { bootId: "b", uptimeMs: uptime.s * 1000, wallMs: Date.parse(NOW) + 5000 }, socket, live })
+  const wall = { ms: Date.parse(NOW) + 5000 }
+  const ctx = (socket: string, live: string[] = [socket]): WaitContext => ({ clock: { bootId: "b", uptimeMs: uptime.s * 1000, wallMs: wall.ms }, socket, live })
   const head = () => ({ v: 1, inputVersion: 1, resultVersion: 1, requestId: randomUUID(), incarnation: db.incarnation, configRevision: "a".repeat(64), caller: { mode: "explicit" } })
-  const run = (op: string, input: object, c = ctx("x")): Record<string, unknown> => mail.execute({ ...head(), op, input }, NOW, c).result.data
+  const run = (op: string, input: object, c = ctx("x")): Record<string, unknown> => mail.execute({ ...head(), op, input }, new Date(c.clock.wallMs - 5000).toISOString(), c).result.data
   const message = { body: "hi", subject: null, priority: "normal", replyExpected: false, replaceKey: null, ttlSeconds: null, audit: null }
   const send = (actor: ActorRef, targets: ActorRef[], extra: object = {}) => (run("send", { ...message, actor, targets, ...extra })["message"] as { messageId: string }).messageId
+  return { db, mail, uptime, wall, ctx, run, message, send }
+}
+
+test("ACC-26 scoped, receipt-neutral notices across three bindings, two recipients and mixed threads", async(t) => {
+  const { db, mail, uptime, ctx, run, message, send } = await scenario(t)
   const t1 = send(CAROL, [ALICE, BOB])
   const t2 = send(CAROL, [ALICE])
   const t3 = send(BOB, [ALICE])
@@ -77,4 +84,66 @@ test("ACC-26 scoped, receipt-neutral notices across three bindings, two recipien
   const read = run("read", { actor: BOB, max: 10, latest: false, only: null, audit: null }, ctx("x"))
   assert.deepEqual((read["items"] as { message: { messageId: string } }[]).map((item) => item.message.messageId), [t1])
   assert.deepEqual(notices(ctx("x"), [BB])[0], { bindingId: BB, state: "active", actor: b!.actor, eligible: 0, suppressed: 0, threads: [], remainingThreads: 0 })
+})
+
+test("ACC-27 writer-owned delivery work keeps original batch times and completes only exact current attempts", async(t) => {
+  const { db, mail, wall, ctx, run, send } = await scenario(t)
+  const T = Date.parse(NOW)
+  const at = (ms: number) => { wall.ms = T + 5000 + ms }
+  const job = (value: DeliveryJob, live: string[] = []) => mail.delivery(value, ctx("delivery", live))
+  const claim = (live: string[] = []) => job({ op: "claim", windows: { seconds: 60, overrides: { Alice: 10 } }, recipients: 4 }, live) as Extract<DeliveryResult, { op: "claim" }>
+  const rows = () => db.read((tx) => tx.all<{ message_id: string; batch_ms: number; retry_ms: number | null; token: string | null }>(sql`select message_id, batch_ms, retry_ms, token from deliveries where recipient_id=${ALICE.teammateId} order by batch_ms, message_id`))
+  const receipt = (id: string) => db.read((tx) => tx.get<{ state: string; notified_at: string | null }>(sql`select state, notified_at from receipts where message_id=${id} and recipient_id=${ALICE.teammateId}`))
+
+  at(0)
+  const m1 = send(CAROL, [ALICE], { replaceKey: "k" })
+  at(3000)
+  // The replacement joins the batch captured before it superseded m1; urgent work is due at once.
+  const m2 = send(CAROL, [ALICE], { replaceKey: "k" })
+  const u = send(BOB, [ALICE], { priority: "urgent" })
+  const first = claim()
+  assert.deepEqual([first.attempts.map((a) => [a.refs, a.urgent, a.bindingId]), first.nextMs], [[[[u], true, BA]], T + 10_000])
+  assert.deepEqual(rows().map((r) => [r.message_id, r.batch_ms]), [[m2, T], [u, T + 3000]], "superseded m1 work is gone, m2 keeps batch T")
+  assert.ok(!rows().some((r) => r.message_id === m1))
+  const urgent = first.attempts[0]!
+  assert.deepEqual(claim().attempts, [], "one in-flight attempt per recipient")
+
+  // Exact attempt: another binding is a stale no-op; an unclaimed reference refuses; failure keeps batch time.
+  assert.deepEqual(job({ op: "finish", token: urgent.token, bindingId: BB, accepted: [u], rest: "drop" }), { op: "finish", completed: 0, retried: 0, dropped: 0 })
+  assert.throws(() => job({ op: "finish", token: urgent.token, bindingId: BA, accepted: [m2], rest: "drop" }), /INVALID_REQUEST/)
+  job({ op: "finish", token: urgent.token, bindingId: BA, accepted: [], rest: "retry" })
+  assert.deepEqual(rows().map((r) => [r.batch_ms, r.retry_ms, r.token]), [[T, null, null], [T + 3000, T + 8100, null]])
+
+  // A reference read mid-flight is absent-tolerant: its sibling still completes and nothing retries.
+  at(10_000)
+  const second = claim().attempts[0]!
+  assert.deepEqual(second.refs, [u, m2])
+  run("read", { actor: ALICE, max: 10, latest: false, only: [u], audit: null })
+  assert.deepEqual(job({ op: "finish", token: second.token, bindingId: BA, accepted: second.refs, rest: "drop" }), { op: "finish", completed: 2, retried: 0, dropped: 0 })
+  assert.deepEqual([receipt(m2), receipt(u)?.notified_at, rows()], [{ state: "unread", notified_at: new Date(T + 15_000).toISOString() }, null, []], "notified never reads; read work is never notified")
+
+  // A live wait suppresses without moving times; a replaced binding cannot complete its old attempt.
+  const m3 = send(CAROL, [ALICE])
+  run("wait", { actor: ALICE, waitId: randomUUID(), timeoutSeconds: 300, policy: { seconds: 120, maxSeconds: 300, maxIdle: 5 } }, ctx("a"))
+  at(30_000)
+  const covered = claim(["a"])
+  assert.deepEqual([covered.attempts, covered.nextMs], [[], T + 36_000], "covered due work rechecks each second")
+  const third = claim().attempts[0]!
+  assert.deepEqual(third.refs, [m3])
+  db.write((tx) => {
+    tx.run(sql`update runtime_bindings set active=0 where id=${BA}`)
+    tx.run(sql`insert into runtime_bindings (id, teammate_id, kind, descriptor, active, created_at) values ('00000000-0000-4000-8000-0000000000c4',${ALICE.teammateId},'tmux','d2',1,${NOW})`)
+    return { value: undefined, changed: true }
+  })
+  assert.deepEqual(job({ op: "finish", token: third.token, bindingId: BA, accepted: [m3], rest: "drop" }), { op: "finish", completed: 0, retried: 1, dropped: 0 })
+  assert.equal(receipt(m3)?.notified_at, null)
+  at(31_000)
+  const fourth = claim().attempts[0]!
+  assert.deepEqual([fourth.bindingId, fourth.descriptor, fourth.senders, fourth.unreadTotal], ["00000000-0000-4000-8000-0000000000c4", "d2", [{ name: "Carol", count: 1 }], 2])
+
+  // Restart clears abandoned tokens; a receipt that left unread loses its work at the next claim.
+  assert.deepEqual(job({ op: "reset" }), { op: "reset", cleared: 1 })
+  run("read", { actor: ALICE, max: 10, latest: false, only: [m3], audit: null })
+  claim()
+  assert.deepEqual(rows(), [])
 })

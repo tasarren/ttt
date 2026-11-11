@@ -3,7 +3,7 @@ import { and, eq, sql } from "drizzle-orm"
 import type { SQL } from "drizzle-orm"
 import type { BoardDatabase, BoardTransaction } from "../database.ts"
 import { makeMessageId } from "../model.ts"
-import { mailboxSequences, messageRecipients, messages, operationResultBodies, operationResults, receipts, storeMeta, threads } from "../schema.ts"
+import { deliveries, mailboxSequences, messageRecipients, messages, operationResultBodies, operationResults, receipts, storeMeta, threads } from "../schema.ts"
 import {
   BULK_LIMIT, CHUNK_LIMIT, FRAME_UUID, RESULT_LIMIT, OperationCode, OperationError, canonicalJson, digest, fail, messageId, parseClaimedRequest, parseRequest, sequence, stamp, uuid,
 } from "./boundary.ts"
@@ -13,7 +13,8 @@ import { decodeResult } from "./results.ts"
 import { admitRead, admitSendWait, arrived, claimWait, finishWait, openWait, required, sendWait } from "./waits.ts"
 import type { WaitContext } from "./waits.ts"
 import { bodyReferences, bodySlice, fitResult, fitsResult, identity, messageView, receiptView, verifyBody } from "./views.ts"
-import { eligibleReceipt } from "./notices.ts"
+import { delivery, deliveryBatch, eligibleReceipt } from "./notices.ts"
+import type { DeliveryJob, DeliveryResult } from "./notices.ts"
 import { parseQuery, querySnapshot } from "./queries.ts"
 import type { ObservedResultV1 } from "./queries.ts"
 
@@ -153,6 +154,11 @@ export class MailboxOperations {
     return this.db.read((tx) => bodySlice(tx, reference, offset, maxBytes))
   }
 
+  /** Daemon-scheduler work on the writer: claim, finish or reset active-delivery attempts. */
+  delivery(job: DeliveryJob, context: WaitContext): DeliveryResult {
+    return this.db.write((tx) => { const { result, changed } = delivery(tx, job, context); return { value: result, changed } })
+  }
+
   /** Scheduler-owned settlement, separate from observation/consumption and bounded to 100 receipts. */
   settleExpired(now: string = new Date().toISOString()): number {
     const time = stamp(now)
@@ -257,6 +263,9 @@ export class MailboxOperations {
       and r.recipient_id in (${idList(input.targets.map((target) => target.teammateId))}) and r.state='unread'
       and (m.expires_at is null or m.expires_at>${now}) order by m.store_seq,a.position limit ${replacementLimit + 1}`)
     if (replaced.length > replacementLimit) fail(OperationCode.ResultTooLarge)
+    // Active-delivery batches are captured before replacement supersedes an older pending receipt.
+    const nowMs = Date.parse(now)
+    const batches = input.targets.map((target) => input.priority === "urgent" ? nowMs : deliveryBatch(tx, target.teammateId, nowMs))
     for (const old of replaced) tx.update(receipts).set({ state: "superseded", supersededAt: now, supersededBy: id })
       .where(and(eq(receipts.messageId, old.messageId), eq(receipts.recipientId, old.recipientId))).run()
     for (const [position, target] of input.targets.entries()) {
@@ -267,6 +276,7 @@ export class MailboxOperations {
         .onConflictDoUpdate({ target: mailboxSequences.teammateId, set: { nextSeq: seq + 1 } }).run()
       tx.insert(messageRecipients).values({ messageId: id, position, teammateId: target.teammateId }).run()
       tx.insert(receipts).values({ messageId: id, recipientId: target.teammateId, state: "unread", mailboxSeq: seq, enqueuedAt: now }).run()
+      tx.insert(deliveries).values({ messageId: id, recipientId: target.teammateId, priority: input.priority, batchMs: batches[position]!, attempts: 0 }).run()
     }
     const data = { message: messageView(tx, id), receipts: input.targets.map((target) => requiredReceipt(tx, id, target.teammateId)), replaced }
     if (input.wait === undefined) return { result: { resultVersion: 1, op: request.op, kind: "snapshot", data }, after: null }

@@ -5,9 +5,9 @@ import { uptime } from "node:os"
 import { dirname, join } from "node:path"
 import { parentPort, workerData } from "node:worker_threads"
 import { LayoutOperations, MailboxOperations, OperationCode, OperationError, SCHEMA_DIGEST, SCHEMA_VERSION, SavedRecordError, StoreError, bodyReferences, canonicalJson, isErrno, openReader, openWriter, parseRecordsRequest, recordsResult } from "@ttt/board"
-import type { BoardDatabase, BodyReferenceV1, ResolvedRefsV1, WaitContext } from "@ttt/board"
+import type { BoardDatabase, BodyReferenceV1, DeliveryJob, ResolvedRefsV1, WaitContext } from "@ttt/board"
 import { ControlCode, UnavailableCode, WorkerRole, isUuid, parseWorkerInput } from "../protocol.ts"
-import type { JobDone, StreamHeader, StreamPlan, WorkerJob, WorkerMessage } from "../protocol.ts"
+import type { DeliveryCommand, JobDone, StreamHeader, StreamPlan, WorkerJob, WorkerMessage } from "../protocol.ts"
 
 async function present(path: string): Promise<boolean> {
   try { await lstat(path); return true } catch(error) {
@@ -168,6 +168,17 @@ async function run(): Promise<void> {
             else done = { frame: rejection(job.callId, job.value, error), stream: null }
           }
           send({ kind: "done", jobId: job.jobId, ...done })
+          return
+        }
+        if (kind === "delivery") {
+          if (options.role !== WorkerRole.Writer) throw new Error("delivery sent to a reader")
+          const command = value as DeliveryCommand
+          try {
+            send({ kind: "delivered", id: command.id, result: ops.delivery(command.value as DeliveryJob, context(command.stamp)), error: null })
+          } catch(error) {
+            if (!(error instanceof OperationError)) throw error
+            send({ kind: "delivered", id: command.id, result: null, error: error.message })
+          }
           return
         }
         if (kind !== "close" || Object.keys(value as object).length !== 1) throw new Error("invalid worker command")

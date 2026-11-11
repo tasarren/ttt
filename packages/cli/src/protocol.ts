@@ -36,6 +36,7 @@ export type WorkerMessage =
   | { kind: "closed" }
   | { kind: "fatal"; code: string; message: string }
   | JobDone
+  | Delivered
 
 // Application transport (messaging API version 1). Selected starting limits from SPEC's resource table.
 export const API_VERSION = 1
@@ -66,6 +67,9 @@ export type WorkerJob =
   | { kind: "job"; jobId: number; type: "records"; callId: string; value: unknown }
   | { kind: "job"; jobId: number; type: "chunk"; header: StreamHeader; body: BodySummary; offset: number }
 export type JobDone = { kind: "done"; jobId: number; frame: string; stream: StreamPlan | null }
+/** Daemon-internal active-delivery work for the writer; never admitted from a socket. */
+export type DeliveryCommand = { kind: "delivery"; id: number; value: unknown; stamp: SocketStamp }
+export type Delivered = { kind: "delivered"; id: number; result: unknown; error: string | null }
 
 export class ControlError extends Error {
   readonly code: ControlCode
@@ -197,6 +201,11 @@ export function parseWorkerMessage(value: unknown): WorkerMessage {
       // The stream plan comes from our own worker module; its shape is fixed by `StreamPlan`.
       return { kind: "done", jobId: Number(raw["jobId"]), frame: raw["frame"], stream: stream as StreamPlan | null }
     }
+    case "delivered":
+      fields(raw, ["kind", "id", "result", "error"])
+      if (!Number.isSafeInteger(raw["id"]) || raw["error"] !== null && typeof raw["error"] !== "string") throw new ControlError(ControlCode.Invalid)
+      // The result comes from our own writer module; its shape is fixed by `DeliveryResult`.
+      return { kind: "delivered", id: Number(raw["id"]), result: raw["result"], error: raw["error"] }
     case "fatal":
       fields(raw, ["kind", "code", "message"])
       if (typeof raw["code"] !== "string" || typeof raw["message"] !== "string") throw new ControlError(ControlCode.Invalid)

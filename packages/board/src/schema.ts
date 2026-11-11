@@ -318,6 +318,31 @@ export const idleStreaks = sqliteTable("idle_streaks", {
   check("idle_streaks_count", sql`${t.count} >= 0`),
 ])
 
+/**
+ * Pending active (tmux) notice work per unread receipt. `batch_ms` is the original batch start and never
+ * changes: normal due = batch + the recipient's window, urgent due = batch. `retry_ms` spaces failed attempts.
+ * `token`/`binding_id` mark one in-flight attempt. Claim removes rows whose receipt is no longer unread;
+ * completion removes accepted rows.
+ */
+export const deliveries = sqliteTable("deliveries", {
+  messageId: text("message_id").notNull(),
+  recipientId: text("recipient_id").notNull(),
+  priority: text("priority").notNull(),
+  batchMs: integer("batch_ms").notNull(),
+  retryMs: integer("retry_ms"),
+  attempts: integer("attempts").notNull(),
+  token: text("token"),
+  bindingId: text("binding_id").references(() => runtimeBindings.id),
+}, (t) => [
+  primaryKey({ columns: [t.messageId, t.recipientId] }),
+  foreignKey({ name: "deliveries_receipt_fk", columns: [t.messageId, t.recipientId], foreignColumns: [receipts.messageId, receipts.recipientId] }),
+  check("deliveries_priority", oneOf(t.priority, MessagePriority)),
+  check("deliveries_numbers", sql`${t.batchMs} >= 0 and ${t.attempts} >= 0 and (${t.retryMs} is null or ${t.retryMs} >= 0)`),
+  check("deliveries_attempt", pair(t.token, t.bindingId)),
+  index("deliveries_recipient").on(t.recipientId),
+  index("deliveries_token").on(t.token),
+])
+
 /** One completed offline import; exact source evidence remains alongside normalized domain rows. */
 export const importLedger = sqliteTable("import_ledger", {
   id: integer("id").primaryKey(),

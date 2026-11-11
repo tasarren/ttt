@@ -4,12 +4,15 @@ import type { Socket } from "node:net"
 import { join } from "node:path"
 import { Worker } from "node:worker_threads"
 import { isErrno } from "@ttt/board"
+import type { DeliveryJob, DeliveryResult } from "@ttt/board"
 import {
   API_VERSION, CONNECTION_LIMIT, CONTROL_TIMEOUT_MS, STOP_TIMEOUT_MS, ControlCode, DaemonState,
   TransportCode, UnavailableCode, WorkerRole, parseWorkerMessage,
 } from "../protocol.ts"
-import type { ApplicationState, ControlRequest, ControlResponse, WorkerInput } from "../protocol.ts"
+import type { ApplicationState, ControlRequest, ControlResponse, DeliveryCommand, WorkerInput } from "../protocol.ts"
+import { daemonSettings, resolveSettings } from "../settings.ts"
 import { TTT_VERSION } from "../version.ts"
+import { DeliveryScheduler } from "./delivery.ts"
 import { Dispatcher } from "./dispatch.ts"
 
 type ServeOptions = {
@@ -17,6 +20,20 @@ type ServeOptions = {
   onPrepared: () => void; releaseOwnership: () => void
 }
 type WorkerHandle = { worker: Worker; ready: Promise<ApplicationState>; exit: Promise<void>; exited: boolean; closing: boolean; closed: boolean; refused: boolean }
+
+/**
+ * Active delivery needs the same settings the daemon was started with; a changed file disables it until
+ * restart. ponytail: settings and revision are two reads, so an edit between them can pair the wrong pair.
+ */
+async function deliveryScheduler(revision: string, post: (job: DeliveryJob) => Promise<DeliveryResult>): Promise<DeliveryScheduler | null> {
+  const settings = await resolveSettings()
+  if ((await daemonSettings()).configRevision !== revision) {
+    process.stderr.write("ttt: config changed since daemon start; active delivery is off until restart\n")
+    return null
+  }
+  if (!settings.tmux.enabled) return null
+  return new DeliveryScheduler({ post, tmux: settings.tmux, windows: { seconds: settings.notifySeconds, overrides: settings.notifyOverrides } })
+}
 
 /** Owns sockets and worker lifetimes; bootstrap's ownership connection outlives every resource here. */
 export async function serve(options: ServeOptions): Promise<void> {
@@ -38,6 +55,9 @@ export async function serve(options: ServeOptions): Promise<void> {
     finish()
   }
   const workers: WorkerHandle[] = []
+  const deliveries = new Map<number, { resolve: (result: DeliveryResult) => void; reject: (error: Error) => void }>()
+  let nextDelivery = 1
+  let scheduler: DeliveryScheduler | null = null
   const sockets = new Map<Socket, Promise<void>>()
 
   const spawn = (role: WorkerRole): WorkerHandle => {
@@ -69,6 +89,14 @@ export async function serve(options: ServeOptions): Promise<void> {
           case "done":
             dispatcher.done(worker, message)
             break
+          case "delivered": {
+            const waiter = deliveries.get(message.id)
+            if (role !== WorkerRole.Writer || waiter === undefined) throw new Error("unexpected delivery result")
+            deliveries.delete(message.id)
+            if (message.error === null) waiter.resolve(message.result as DeliveryResult)
+            else waiter.reject(new Error(message.error))
+            break
+          }
           case "fatal": {
             const expected = Object.values(UnavailableCode).find((code) => code !== UnavailableCode.Starting && code === message.code)
             if (!readyDone && expected !== undefined) {
@@ -94,6 +122,7 @@ export async function serve(options: ServeOptions): Promise<void> {
     })
     worker.once("exit", (code) => {
       handle.exited = true
+      if (role === WorkerRole.Writer) for (const waiter of deliveries.values()) waiter.reject(new Error("writer exited"))
       resolveExit()
       if (!readyDone) rejectReady(new Error(`daemon ${role} worker exited before ready (${code})`))
       if (!handle.closing || !handle.closed && !handle.refused || code !== 0) requestStop(new Error(`daemon ${role} worker exited unexpectedly (${code})`))
@@ -112,7 +141,7 @@ export async function serve(options: ServeOptions): Promise<void> {
   }
   // Admit application work only after the guardian grant, with a verified store.
   const unavailable = (): TransportCode | null => state === DaemonState.Ready ? null : TransportCode.Unavailable
-  const dispatcher = new Dispatcher({ instanceId: options.instanceId, control, unavailable })
+  const dispatcher = new Dispatcher({ instanceId: options.instanceId, control, unavailable, changed: () => { scheduler?.kick() } })
   const server = createServer((socket) => {
     if (lifecycle.stopping || sockets.size >= CONNECTION_LIMIT) { socket.destroy(); return }
     let resolveClose!: () => void
@@ -150,6 +179,13 @@ export async function serve(options: ServeOptions): Promise<void> {
             if (reader.kind !== "ready" || reader.incarnation !== ready.incarnation || reader.schemaVersion !== ready.schemaVersion || reader.schemaDigest !== ready.schemaDigest) throw new Error("reader metadata differs from writer")
           }
           dispatcher.attach(writer.worker, readers.map((handle) => handle.worker))
+          scheduler = await deliveryScheduler(options.configRevision, (job) => new Promise<DeliveryResult>((resolve, reject) => {
+            const id = nextDelivery++
+            deliveries.set(id, { resolve, reject })
+            const command: DeliveryCommand = { kind: "delivery", id, value: job, stamp: { socket: `${options.instanceId}:delivery`, live: dispatcher.live() } }
+            writer.worker.postMessage(command)
+          }))
+          await scheduler?.start()
         }
       } else await Promise.race([writer.exit, stopped])
       if (!stopping()) {
@@ -168,6 +204,8 @@ export async function serve(options: ServeOptions): Promise<void> {
     const watchdog = setTimeout(() => { process.stderr.write("daemon shutdown exceeded its deadline\n"); process.exit(1) }, STOP_TIMEOUT_MS)
     watchdog.unref()
     try {
+      // Attempts end (aborted, retry recorded) before the writer can close.
+      await scheduler?.stop()
       const listenerClosed = lifecycle.listening ? new Promise<void>((resolve, reject) => {
         server.close((error) => { if (error) reject(error); else resolve() })
       }) : Promise.resolve()

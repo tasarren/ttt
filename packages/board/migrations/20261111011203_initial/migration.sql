@@ -1,3 +1,20 @@
+CREATE TABLE `deliveries` (
+	`message_id` text NOT NULL,
+	`recipient_id` text NOT NULL,
+	`priority` text NOT NULL,
+	`batch_ms` integer NOT NULL,
+	`retry_ms` integer,
+	`attempts` integer NOT NULL,
+	`token` text,
+	`binding_id` text,
+	CONSTRAINT `deliveries_pk` PRIMARY KEY(`message_id`, `recipient_id`),
+	CONSTRAINT `fk_deliveries_binding_id_runtime_bindings_id_fk` FOREIGN KEY (`binding_id`) REFERENCES `runtime_bindings`(`id`),
+	CONSTRAINT `deliveries_receipt_fk` FOREIGN KEY (`message_id`,`recipient_id`) REFERENCES `receipts`(`message_id`,`recipient_id`),
+	CONSTRAINT "deliveries_priority" CHECK("priority" in ('normal', 'urgent')),
+	CONSTRAINT "deliveries_numbers" CHECK("batch_ms" >= 0 and "attempts" >= 0 and ("retry_ms" is null or "retry_ms" >= 0)),
+	CONSTRAINT "deliveries_attempt" CHECK(("token" is null) = ("binding_id" is null))
+);
+--> statement-breakpoint
 CREATE TABLE `idle_streaks` (
 	`teammate_id` text PRIMARY KEY,
 	`count` integer NOT NULL,
@@ -291,6 +308,8 @@ CREATE TABLE `waits` (
 	CONSTRAINT "waits_numbers" CHECK("duration_ms" > 0 and "generation" >= 0)
 );
 --> statement-breakpoint
+CREATE INDEX `deliveries_recipient` ON `deliveries` (`recipient_id`);--> statement-breakpoint
+CREATE INDEX `deliveries_token` ON `deliveries` (`token`);--> statement-breakpoint
 CREATE INDEX `messages_thread_order` ON `messages` (`thread_id`,`created_at`,`id`);--> statement-breakpoint
 CREATE INDEX `messages_replacement` ON `messages` (`sender_id`,`replace_key`,`store_seq`) WHERE "messages"."replace_key" is not null;--> statement-breakpoint
 CREATE INDEX `messages_expiry` ON `messages` (`expires_at`) WHERE "messages"."expires_at" is not null;--> statement-breakpoint

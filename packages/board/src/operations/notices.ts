@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { sql } from "drizzle-orm"
 import type { SQL } from "drizzle-orm"
 import type { BoardTransaction } from "../database.ts"
@@ -62,6 +63,14 @@ export function decodeNotices(value: unknown, input: NoticesInput): NoticesData 
   return { bindings }
 }
 
+/** Messages (alias `m`) a live, unexpired wait of `actor` can return: any-mail covers all, a thread wait its thread. */
+function coverage(tx: BoardTransaction, actor: string, context: WaitContext): SQL {
+  const live = tx.select().from(waits).where(sql`${waits.actorId}=${actor} and ${waits.state}='active'`).all()
+    .filter((row) => covers(row, context))
+  return live.some((row) => row.kind === "any") ? sql`1`
+    : live.length === 0 ? sql`0` : sql`m.thread_id in (select value from json_each(${JSON.stringify(live.map((row) => row.threadId))}))`
+}
+
 /**
  * Receipt-neutral lookup in the caller's read transaction. Scope (recipient, expiry, live-wait cover)
  * applies before `max`; omitted threads are counted, so a partial page is never complete.
@@ -74,10 +83,7 @@ export function notices(tx: BoardTransaction, input: NoticesInput, now: string, 
       join teammates t on t.id=b.teammate_id where b.id=${bindingId} and b.active=1`)
     if (bound === undefined) return { bindingId, state: "stale" }
     const actor = identity(tx, { sessionId: bound.session_id, teammateId: bound.teammate_id })
-    const live = tx.select().from(waits).where(sql`${waits.actorId}=${actor.teammateId} and ${waits.state}='active'`).all()
-      .filter((row) => covers(row, context))
-    const covered = live.some((row) => row.kind === "any") ? sql`1`
-      : live.length === 0 ? sql`0` : sql`m.thread_id in (select value from json_each(${JSON.stringify(live.map((row) => row.threadId))}))`
+    const covered = coverage(tx, actor.teammateId, context)
     const source = sql`from receipts r join messages m on m.id=r.message_id where ${eligibleReceipt(actor.teammateId, now)}`
     const totals = tx.get<{ all: number; hidden: number | null }>(sql`select count(*) as "all", sum(${covered}) as hidden ${source}`)!
     const suppressed = totals.hidden ?? 0
@@ -88,4 +94,130 @@ export function notices(tx: BoardTransaction, input: NoticesInput, now: string, 
     const threads = groups.slice(0, input.max).map((g) => ({ threadId: g.thread_id, unread: g.unread, firstMessageId: g.first }))
     return { bindingId, state: "active", actor, eligible: totals.all - suppressed, suppressed, threads, remainingThreads: groups.length - threads.length }
   }) }
+}
+
+export const DELIVERY_RECIPIENT_LIMIT = 4
+export const DELIVERY_REF_LIMIT = 100
+const RETRY_BASE_MS = 100
+const RETRY_CAP_MS = 2000
+
+/** Batch windows from the daemon's validated settings; a teammate name override wins over the default. */
+export type DeliveryWindows = { seconds: number; overrides: Record<string, number> }
+export type DeliveryJob =
+  | { op: "claim"; windows: DeliveryWindows; recipients: number }
+  | { op: "finish"; token: string; bindingId: string; accepted: string[]; rest: "retry" | "drop" }
+  | { op: "reset" }
+/** One claimed attempt: exact seat descriptor, referenced message IDs and the summary to paste. */
+export type DeliveryAttempt = {
+  token: string; bindingId: string; descriptor: string; recipient: string; urgent: boolean
+  refs: string[]; senders: { name: string; count: number }[]; unreadTotal: number
+}
+export type DeliveryResult =
+  | { op: "claim"; attempts: DeliveryAttempt[]; nextMs: number | null }
+  | { op: "finish"; completed: number; retried: number; dropped: number }
+  | { op: "reset"; cleared: number }
+
+/**
+ * The batch a new normal receipt joins: the recipient's earliest pending normal batch, else `nowMs`.
+ * Callers capture it before a replacement supersedes the older receipt.
+ */
+export function deliveryBatch(tx: BoardTransaction, recipientId: string, nowMs: number): number {
+  return tx.get<{ b: number | null }>(sql`select min(d.batch_ms) as b from deliveries d join receipts r
+    on r.message_id=d.message_id and r.recipient_id=d.recipient_id where d.recipient_id=${recipientId}
+    and d.priority='normal' and r.state='unread'`)?.b ?? nowMs
+}
+
+/**
+ * Writer-owned active-delivery work (FND-150). Original batch times never change; retries only move
+ * `retry_ms`. Completion matches the exact token and current binding, so a late or replaced attempt
+ * cannot clear newer work. External acceptance and this commit are not atomic: a crash between them
+ * repeats one notice per accepted reference.
+ */
+export function delivery(tx: BoardTransaction, job: DeliveryJob, context: WaitContext): { result: DeliveryResult; changed: boolean } {
+  const nowMs = context.clock.wallMs
+  const now = new Date(nowMs).toISOString()
+  switch (job.op) {
+    case "reset": {
+      const cleared = tx.all(sql`update deliveries set token=null, binding_id=null where token is not null returning 1`).length
+      return { result: { op: "reset", cleared }, changed: cleared > 0 }
+    }
+    case "finish": return finish(tx, job, now, nowMs)
+    case "claim": return claim(tx, job, context, now, nowMs)
+  }
+}
+
+function claim(tx: BoardTransaction, job: Extract<DeliveryJob, { op: "claim" }>, context: WaitContext, now: string, nowMs: number): { result: DeliveryResult; changed: boolean } {
+  // Work for receipts that left `unread` is obsolete. Overdue stored-unread work stays dormant until settled.
+  const removed = tx.all(sql`delete from deliveries where token is null and not exists (select 1 from receipts r
+    where r.message_id=deliveries.message_id and r.recipient_id=deliveries.recipient_id and r.state='unread') returning 1`).length
+  const busy = tx.get<{ n: number }>(sql`select count(distinct recipient_id) as n from deliveries where token is not null`)?.n ?? 0
+  let free = Math.min(job.recipients, DELIVERY_RECIPIENT_LIMIT) - busy
+  const candidates = tx.all<{ recipient_id: string; name: string; binding_id: string; descriptor: string }>(sql`select distinct d.recipient_id,
+    t.name, b.id as binding_id, b.descriptor from deliveries d join teammates t on t.id=d.recipient_id
+    join runtime_bindings b on b.teammate_id=d.recipient_id and b.active=1 and b.kind='tmux'
+    where d.recipient_id not in (select recipient_id from deliveries where token is not null)`)
+  const attempts: DeliveryAttempt[] = []
+  let nextMs: number | null = null
+  for (const c of candidates) {
+    const windowMs = (job.windows.overrides[c.name] ?? job.windows.seconds) * 1000
+    // Due = original batch (+ window for normal work); a pending retry time also has to pass.
+    const ready = sql`max(d.batch_ms + case d.priority when 'urgent' then 0 else ${windowMs} end, coalesce(d.retry_ms, 0))`
+    const rows = tx.all<{ id: string; urgent: number; sender: string; ready: number; covered: number }>(sql`select m.id,
+      d.priority='urgent' as urgent, s.name as sender, ${ready} as ready, ${coverage(tx, c.recipient_id, context)} as covered
+      from deliveries d join receipts r on r.message_id=d.message_id and r.recipient_id=d.recipient_id
+      join messages m on m.id=d.message_id join teammates s on s.id=m.sender_id
+      where d.recipient_id=${c.recipient_id} and ${eligibleReceipt(c.recipient_id, now)}
+      order by d.priority='urgent' desc, m.created_at, m.id`)
+    // Covered work keeps its times. Wait expiry has no event, so due covered work rechecks each second.
+    const due = rows.filter((row) => row.ready <= nowMs && row.covered === 0).slice(0, DELIVERY_REF_LIMIT)
+    for (const row of rows) {
+      const at = row.ready > nowMs ? row.ready : row.covered === 1 ? nowMs + 1000 : null
+      if (at !== null) nextMs = Math.min(nextMs ?? at, at)
+    }
+    // Full capacity: the next finished attempt claims again.
+    if (due.length === 0 || free <= 0) continue
+    free--
+    const token = randomUUID()
+    tx.run(sql`update deliveries set token=${token}, binding_id=${c.binding_id} where recipient_id=${c.recipient_id}
+      and message_id in (select value from json_each(${JSON.stringify(due.map((row) => row.id))}))`)
+    const senders = new Map<string, number>()
+    for (const row of due) senders.set(row.sender, (senders.get(row.sender) ?? 0) + 1)
+    const unreadTotal = tx.get<{ n: number }>(sql`select count(*) as n from receipts r join messages m on m.id=r.message_id
+      where ${eligibleReceipt(c.recipient_id, now)}`)?.n ?? 0
+    attempts.push({ token, bindingId: c.binding_id, descriptor: c.descriptor, recipient: c.name, urgent: due.some((row) => row.urgent === 1),
+      refs: due.map((row) => row.id), senders: [...senders].map(([name, count]) => ({ name, count })), unreadTotal })
+  }
+  return { result: { op: "claim", attempts, nextMs }, changed: removed > 0 || attempts.length > 0 }
+}
+
+function finish(tx: BoardTransaction, job: Extract<DeliveryJob, { op: "finish" }>, now: string, nowMs: number): { result: DeliveryResult; changed: boolean } {
+  const rows = tx.all<{ message_id: string; recipient_id: string; attempts: number }>(sql`select message_id, recipient_id, attempts
+    from deliveries where token=${job.token} and binding_id=${job.bindingId}`)
+  // A token with no rows is a stale attempt: it changes nothing. A token never claiming a ref refuses.
+  if (rows.length === 0) return { result: { op: "finish", completed: 0, retried: 0, dropped: 0 }, changed: false }
+  const claimed = new Set(rows.map((row) => row.message_id))
+  if (job.accepted.some((id) => !claimed.has(id))) fail(OperationCode.InvalidRequest, "accepted reference was not claimed by this attempt")
+  // A replaced binding cannot complete: its accepted work retries for the current seat.
+  const current = tx.get(sql`select 1 from runtime_bindings where id=${job.bindingId} and active=1`) !== undefined
+  const accepted = new Set(current ? job.accepted : [])
+  let completed = 0
+  let retried = 0
+  let dropped = 0
+  for (const row of rows) {
+    const key = sql`message_id=${row.message_id} and recipient_id=${row.recipient_id}`
+    if (accepted.has(row.message_id)) {
+      completed++
+      tx.run(sql`update receipts set notified_at=${now} where ${key} and state='unread' and exists (select 1 from messages m
+        where m.id=receipts.message_id and (m.expires_at is null or m.expires_at>${now}))`)
+      tx.run(sql`delete from deliveries where ${key}`)
+    } else if (job.rest === "drop" && current) {
+      dropped++
+      tx.run(sql`delete from deliveries where ${key}`)
+    } else {
+      retried++
+      const retry = nowMs + Math.min(RETRY_BASE_MS * 2 ** row.attempts, RETRY_CAP_MS)
+      tx.run(sql`update deliveries set token=null, binding_id=null, attempts=attempts+1, retry_ms=${retry} where ${key}`)
+    }
+  }
+  return { result: { op: "finish", completed, retried, dropped }, changed: true }
 }

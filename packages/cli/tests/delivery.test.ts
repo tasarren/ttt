@@ -5,12 +5,14 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { randomUUID } from "node:crypto"
+import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { setTimeout as sleep } from "node:timers/promises"
 import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
 
+import { canonicalJson } from "@ttt/board"
 import { DEFAULT_TMUX_OPTIONS, Tmux, TmuxError, TmuxFailure, createRunner } from "@ttt/tmux"
 import type { TmuxOptions } from "@ttt/tmux"
 import { Delivery, DeliveryKind, DeliveryStaleError } from "../src/daemon/delivery.ts"
@@ -150,5 +152,35 @@ test("ACC-26 through the daemon: a parked thread wait suppresses its notice unti
     await sleep(100)
     assert.deepEqual(await notice(observer), [1, 0], "disconnect exposes the mail at the next lookup")
     for (const s of [bob, observer]) s.end()
+  } finally { await dispose(home) }
+})
+
+test("ACC-27/ACC-23 through the daemon: a due batch pastes once into the bound seat; a lost seat retries without starving it", async() => {
+  const { home, incarnation } = await seededHome()
+  const { socket, tmux, a } = await twinServer("daemon")
+  try {
+    await writeFile(join(home, "config.json"), JSON.stringify({ notifySeconds: 1, tmux: { inputSettleMs: 0, postPasteMs: 10, enterPresses: 1, postSendMs: 10 } }))
+    const { server, session, pane } = await tmux.identity.evidence(a)
+    const seat = canonicalJson({ version: 1, kind: "tmux", server, session: { id: session.id, created: session.created }, pane })
+    const db = new DatabaseSync(join(home, "ttt.sqlite"))
+    // Alice is bound to pane A; Bob's binding names a pane that no longer exists.
+    db.exec(`insert into runtime_bindings (id,teammate_id,kind,descriptor,active,created_at) values ('${randomUUID()}','${ALICE.teammateId}','tmux','${seat}',1,'2026-11-11T00:00:00.000Z'),
+      ('${randomUUID()}','${BOB.teammateId}','tmux','${seat.replace(`"${pane.id}"`, "\"%999\"")}',1,'2026-11-11T00:00:00.000Z')`)
+    const store = { incarnation, configRevision: status(await ttt(home, "daemon", "start")).configRevision }
+    const peer = connect(home)
+    peer.send({ ...send(store, ""), callId: randomUUID(), input: { ...send(store, "").input, actor: BOB, targets: [ALICE], body: "q" } })
+    peer.send({ ...send(store, "to bob"), callId: randomUUID() })
+    for (let n = 0; n < 2; n++) assert.equal((await peer.next())["outcome"], "committed")
+    peer.end()
+    const row = (to: string) => ({ ...db.prepare(`select state, notified_at as notified, (select attempts from deliveries d where d.message_id=r.message_id and d.recipient_id=r.recipient_id) as attempts
+      from receipts r where recipient_id=? `).get(to) }) as { state: string; notified: string | null; attempts: number | null }
+    for (const deadline = Date.now() + 10_000; row(ALICE.teammateId).notified === null && Date.now() < deadline;) await sleep(100)
+    assert.match(await screenOf(socket, a), /ttt: 1 new from Bob\(1\); 1 unread\. Run: ttt read/)
+    assert.deepEqual(row(ALICE.teammateId), { state: "unread", notified: row(ALICE.teammateId).notified, attempts: null }, "notified, never read")
+    for (const deadline = Date.now() + 5000; (row(BOB.teammateId).attempts ?? 0) < 2 && Date.now() < deadline;) await sleep(100)
+    assert.deepEqual([row(BOB.teammateId).notified, row(BOB.teammateId).attempts! >= 2], [null, true], "the lost seat retries with backoff")
+    await sleep(1500)
+    assert.equal((await screenOf(socket, a)).match(/1 new from Bob/g)?.length, 1, "the completed batch is never pasted again")
+    db.close()
   } finally { await dispose(home) }
 })

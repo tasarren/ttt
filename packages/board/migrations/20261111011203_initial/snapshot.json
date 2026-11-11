@@ -1,11 +1,15 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "0556f2f8-0501-4035-9f6d-9356e4c6cb1b",
+  "id": "45d88798-44db-40a0-8087-4ae056792dbc",
   "prevIds": [
     "00000000-0000-0000-0000-000000000000"
   ],
   "ddl": [
+    {
+      "name": "deliveries",
+      "entityType": "tables"
+    },
     {
       "name": "idle_streaks",
       "entityType": "tables"
@@ -73,6 +77,86 @@
     {
       "name": "waits",
       "entityType": "tables"
+    },
+    {
+      "table": "deliveries",
+      "name": "message_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "deliveries",
+      "name": "recipient_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "deliveries",
+      "name": "priority",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "deliveries",
+      "name": "batch_ms",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "deliveries",
+      "name": "retry_ms",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "deliveries",
+      "name": "attempts",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "deliveries",
+      "name": "token",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "deliveries",
+      "name": "binding_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
     },
     {
       "table": "idle_streaks",
@@ -1365,6 +1449,34 @@
       "entityType": "columns"
     },
     {
+      "table": "deliveries",
+      "name": "deliveries_recipient",
+      "columns": [
+        {
+          "value": "recipient_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "deliveries",
+      "name": "deliveries_token",
+      "columns": [
+        {
+          "value": "token",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
       "table": "messages",
       "name": "messages_thread_order",
       "columns": [
@@ -1545,6 +1657,38 @@
       "where": null,
       "origin": "manual",
       "entityType": "indexes"
+    },
+    {
+      "table": "deliveries",
+      "name": "fk_deliveries_binding_id_runtime_bindings_id_fk",
+      "columns": [
+        "binding_id"
+      ],
+      "tableTo": "runtime_bindings",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "deliveries",
+      "name": "deliveries_receipt_fk",
+      "columns": [
+        "message_id",
+        "recipient_id"
+      ],
+      "tableTo": "receipts",
+      "columnsTo": [
+        "message_id",
+        "recipient_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": true,
+      "entityType": "fks"
     },
     {
       "table": "idle_streaks",
@@ -1834,6 +1978,16 @@
       "entityType": "fks"
     },
     {
+      "table": "deliveries",
+      "name": "deliveries_pk",
+      "columns": [
+        "message_id",
+        "recipient_id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
       "table": "message_recipients",
       "name": "message_recipients_pk",
       "columns": [
@@ -2044,6 +2198,24 @@
       ],
       "nameExplicit": false,
       "entityType": "uniques"
+    },
+    {
+      "table": "deliveries",
+      "name": "deliveries_priority",
+      "value": "\"priority\" in ('normal', 'urgent')",
+      "entityType": "checks"
+    },
+    {
+      "table": "deliveries",
+      "name": "deliveries_numbers",
+      "value": "\"batch_ms\" >= 0 and \"attempts\" >= 0 and (\"retry_ms\" is null or \"retry_ms\" >= 0)",
+      "entityType": "checks"
+    },
+    {
+      "table": "deliveries",
+      "name": "deliveries_attempt",
+      "value": "(\"token\" is null) = (\"binding_id\" is null)",
+      "entityType": "checks"
     },
     {
       "table": "idle_streaks",

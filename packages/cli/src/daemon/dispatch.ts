@@ -29,7 +29,11 @@ type Work =
   | { type: "end"; plan: StreamPlan }
 type Job = { call: Call; reserved: number; work: Work }
 type Lane = { queues: Map<Connection, Job[]>; idle: Worker[] }
-type DispatchOptions = { instanceId: string; control: (request: ControlRequest) => ControlResponse; unavailable: () => TransportCode | null }
+type DispatchOptions = {
+  instanceId: string; control: (request: ControlRequest) => ControlResponse; unavailable: () => TransportCode | null
+  /** A writer job finished or a socket closed: active-delivery eligibility may have changed. */
+  changed?: () => void
+}
 
 /** Node's socket read size; the largest piece one `data` event delivers. */
 const READ_LIMIT = 64 * 1024
@@ -102,6 +106,11 @@ export class Dispatcher {
     socket.once("close", () => { this.disconnect(conn) })
   }
 
+  /** Daemon-assigned IDs of open sockets; live wait claims must name one of them. */
+  live(): string[] {
+    return [...this.connections].filter((conn) => !conn.closed).map((conn) => conn.id)
+  }
+
   /** Route a worker completion. Throws on an unknown job so the owner stops instead of misdelivering. */
   done(worker: Worker, message: JobDone): void {
     const entry = this.running.get(message.jobId)
@@ -112,6 +121,7 @@ export class Dispatcher {
     // Any finished mutation is a hint: parked watches wake, and the client's next read decides.
     // A connection's own mutations never wake it, so an empty linked read cannot spin.
     if (entry.lane === this.writer) for (const conn of this.connections) if (conn !== job.call.conn) this.wake(conn, WakeReason.Commit)
+    if (entry.lane === this.writer) this.options.changed?.()
     this.releaseInput(job.call)
     this.write(job.call.conn, message.frame, job.reserved)
     if (job.work.type === "chunk") {
@@ -335,8 +345,7 @@ export class Dispatcher {
       message = { kind: "job", jobId, type: "chunk", header: plan.header, body: plan.bodies[body]!, offset }
     } else if (job.work.type === "end") throw new Error("stream end has no worker job")
     else if (job.work.type === "execute" || job.work.type === "query") {
-      const live = [...this.connections].filter((conn) => !conn.closed).map((conn) => conn.id)
-      message = { kind: "job", jobId, type: job.work.type, callId: job.call.callId, value: job.work.value, stamp: { socket: job.call.conn.id, live } }
+      message = { kind: "job", jobId, type: job.work.type, callId: job.call.callId, value: job.work.value, stamp: { socket: job.call.conn.id, live: this.live() } }
     } else message = { kind: "job", jobId, type: job.work.type, callId: job.call.callId, value: job.work.value }
     worker.postMessage(message)
   }
@@ -445,6 +454,7 @@ export class Dispatcher {
     // Queries, chunks and stream ends have no effects and are dropped. Queued mutations stay admitted and run.
     for (const job of this.readers.queues.get(conn) ?? []) this.drop(job)
     this.readers.queues.delete(conn)
+    this.options.changed?.()
     this.settle()
   }
 }
