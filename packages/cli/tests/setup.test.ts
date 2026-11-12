@@ -1,0 +1,163 @@
+import assert from "node:assert/strict"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { dirname, join, resolve } from "node:path"
+import { afterAll, test } from "vitest"
+
+import { CliError } from "../src/cli-error.ts"
+import { setup } from "../src/commands/setup.ts"
+import { setupPaths } from "../src/settings.ts"
+import type { SetupPaths } from "../src/settings.ts"
+
+const ROOTS: string[] = []
+afterAll(async() => { for (const root of ROOTS) await rm(root, { recursive: true, force: true }) })
+
+const CLAUDE = `{
+  "env": { "KEEP": "1" },
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "echo hi", "timeout": 5 }] }
+    ]
+  }
+}
+`
+const CODEX = `{
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "echo hi", "timeout": 5 }] }
+    ]
+  }
+}
+`
+const OPENCODE = `{
+  // keep this comment
+  "share": "disabled",
+  "plugins": [
+    { "package": "/other/plugin" }, // keep the other plugin
+  ]
+}
+`
+const CONFIG_TOML = "model = \"kept\"\n\n[[unrelated]]\nname = \"nearby\"\n"
+
+interface Scratch {
+  paths: SetupPaths
+  user: Record<"claude" | "codex" | "opencode", string>
+  project: Record<"claude" | "codex" | "opencode", string>
+}
+
+async function scratch(): Promise<Scratch> {
+  const root = await mkdtemp(join(tmpdir(), "ttt-setup-"))
+  ROOTS.push(root)
+  const home = join(root, "home")
+  const project = join(root, "project")
+  const user = {
+    claude: join(home, ".claude", "settings.json"),
+    codex: join(home, ".codex", "hooks.json"),
+    opencode: join(home, ".config", "opencode", "opencode.jsonc"),
+  }
+  const projectFiles = {
+    claude: join(project, ".claude", "settings.json"),
+    codex: join(project, ".codex", "hooks.json"),
+    opencode: join(project, "opencode.jsonc"),
+  }
+  for (const [file, text] of [[user.claude, CLAUDE], [user.codex, CODEX], [user.opencode, OPENCODE],
+    [projectFiles.claude, CLAUDE], [projectFiles.codex, CODEX], [projectFiles.opencode, OPENCODE]] as const) {
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(file, text)
+  }
+  await writeFile(join(home, ".codex", "config.toml"), CONFIG_TOML)
+  return {
+    paths: { home, cwd: project, codexHome: join(home, ".codex"), xdgConfigHome: join(home, ".config") },
+    user,
+    project: projectFiles,
+  }
+}
+
+async function run(paths: SetupPaths, ...args: string[]): Promise<{ code: number; out: string }> {
+  const chunks: string[] = []
+  const write = process.stdout.write.bind(process.stdout)
+  process.stdout.write = (chunk: string | Uint8Array) => { chunks.push(String(chunk)); return true }
+  try {
+    await setup(args, paths)
+    return { code: 0, out: chunks.join("") }
+  } catch(error) {
+    if (!(error instanceof CliError)) throw error
+    return { code: error.exitCode, out: chunks.join("") }
+  } finally {
+    process.stdout.write = write
+  }
+}
+
+async function installedEquals(paths: SetupPaths, harness: "claude" | "codex" | "opencode", file: string, project = false): Promise<void> {
+  const before = await readFile(file, "utf8")
+  const args = project ? [harness, "--project"] : [harness]
+  const first = await run(paths, ...args)
+  assert.equal(first.code, 0)
+  assert.ok(first.out.includes(`updated ${file}`), first.out)
+  const installed = await readFile(file, "utf8")
+  assert.notEqual(installed, before)
+  if (harness === "opencode") assert.match(installed, /opencode-plugin/)
+  else {
+    assert.match(installed, new RegExp(`ttt hook ${harness}`))
+    const data = JSON.parse(installed) as unknown as { hooks: { UserPromptSubmit: { hooks: { command: string }[] }[] } }
+    assert.equal(data.hooks.UserPromptSubmit.at(-1)?.hooks[0]?.command, `ttt hook ${harness}`)
+  }
+  assert.deepEqual(await run(paths, ...args), { code: 0, out: "unchanged\n" })
+  assert.equal((await run(paths, ...args, "--remove")).code, 0)
+  assert.equal(await readFile(file, "utf8"), before)
+  assert.deepEqual(await run(paths, ...args, "--remove"), { code: 0, out: "unchanged\n" })
+}
+
+test("ACC-52 setup installs once, removes byte-exactly and leaves unrelated files alone", async() => {
+  const { paths, user } = await scratch()
+  for (const harness of ["claude", "codex", "opencode"] as const) await installedEquals(paths, harness, user[harness])
+  assert.equal(await readFile(join(paths.home, ".codex", "config.toml"), "utf8"), CONFIG_TOML)
+  assert.match((await run(paths, "codex")).out, /run \/hooks in Codex once to trust the TTT hook/)
+  assert.equal((await run(paths, "codex", "--remove")).code, 0)
+})
+
+test("ACC-52 project scope changes only the project file and removes byte-exactly", async() => {
+  const { paths, user, project } = await scratch()
+  for (const harness of ["claude", "codex", "opencode"] as const) {
+    const before = await readFile(user[harness], "utf8")
+    await installedEquals(paths, harness, project[harness], true)
+    assert.equal(await readFile(user[harness], "utf8"), before)
+  }
+})
+
+test("ACC-52 unparsable files are refused unchanged with exit 2", async() => {
+  const { paths, user } = await scratch()
+  for (const [file, text] of [[user.claude, "{ \"hooks\": "], [user.opencode, "{ // open\n \"plugins\": [, }\n"]] as const) {
+    await writeFile(file, text)
+    assert.deepEqual(await run(paths, file.endsWith(".jsonc") ? "opencode" : "claude"), { code: 2, out: "" })
+    assert.equal(await readFile(file, "utf8"), text)
+  }
+})
+
+test("setup paths read the harness environment and prefer the existing OpenCode file", async() => {
+  const root = await mkdtemp(join(tmpdir(), "ttt-setup-env-"))
+  ROOTS.push(root)
+  const home = join(root, "home")
+  const project = join(root, "project")
+  const xdg = join(root, "xdg")
+  const directory = join(xdg, "opencode")
+  await mkdir(directory, { recursive: true })
+  const json = join(directory, "opencode.json")
+  const jsonc = join(directory, "opencode.jsonc")
+  const explicit = join(root, "explicit.jsonc")
+  await writeFile(json, "{}\n")
+  await writeFile(explicit, "{}\n")
+  const paths = setupPaths({ HOME: home, CODEX_HOME: join(root, "codex"), XDG_CONFIG_HOME: xdg }, project)
+  assert.deepEqual(paths, { home: resolve(home), cwd: resolve(project), codexHome: resolve(join(root, "codex")), xdgConfigHome: resolve(xdg) })
+  assert.equal((await run(paths, "opencode")).code, 0)
+  assert.match(await readFile(json, "utf8"), /opencode-plugin/)
+  assert.equal((await run(paths, "opencode", "--remove")).code, 0)
+  await writeFile(jsonc, "{}\n")
+  assert.equal((await run(paths, "opencode")).code, 0)
+  assert.match(await readFile(jsonc, "utf8"), /opencode-plugin/)
+  assert.doesNotMatch(await readFile(json, "utf8"), /opencode-plugin/)
+  const configured = setupPaths({ HOME: home, XDG_CONFIG_HOME: xdg, OPENCODE_CONFIG: explicit }, project)
+  assert.equal(configured.opencodeConfig, resolve(explicit))
+  assert.equal((await run(configured, "opencode")).code, 0)
+  assert.match(await readFile(explicit, "utf8"), /opencode-plugin/)
+})

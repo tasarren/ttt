@@ -6,6 +6,7 @@ import { CliError } from "./cli-error.ts"
 import { config } from "./commands/config.ts"
 import { db } from "./commands/db.ts"
 import { recover } from "./commands/recover.ts"
+import { setup } from "./commands/setup.ts"
 import { candidate, guardian } from "./daemon/guardian.ts"
 import { daemonStatus, restartDaemon, startDaemon, stopDaemon } from "./daemon/start.ts"
 import { main } from "./main.ts"
@@ -25,6 +26,7 @@ async function run(argv: string[], binPath: string): Promise<void> {
     return
   }
   if (command === "db") { await db(args); return }
+  if (command === "setup") { await setup(args); return }
   if (command === "--ttt-guardian" || command === "--ttt-candidate") {
     const [home, instanceId, configRevision] = args
     if (args.length !== 3 || !home?.startsWith("/") || !isUuid(instanceId)

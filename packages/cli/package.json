@@ -17,6 +17,7 @@
   "files": [
     "dist",
     "migrations",
+    "opencode-plugin",
     "skills",
     "README.md",
     "LICENSE"

@@ -1,0 +1,309 @@
+import { existsSync } from "node:fs"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+
+import { isErrno } from "@ttt/board"
+import { findNodeAtLocation, parseTree, printParseErrorCode } from "jsonc-parser"
+import type { Node, ParseError } from "jsonc-parser"
+
+import { parseCommandArgs } from "../args.ts"
+import { CliError, usageError } from "../cli-error.ts"
+import { setupPaths } from "../settings.ts"
+import type { SetupPaths } from "../settings.ts"
+
+const HARNESSES = ["claude", "codex", "opencode"] as const
+type Harness = (typeof HARNESSES)[number]
+
+const USAGE = "usage: ttt setup claude|codex|opencode [--project] [--remove]"
+const HOOK_TIMEOUT = 20
+
+interface Target {
+  path: string
+  /** OpenCode reads JSONC; Claude and Codex hook files are strict JSON. */
+  jsonc: boolean
+}
+
+/** `ttt setup HARNESS [--project] [--remove]`: add or remove only the TTT entry in a harness file. */
+export async function setup(argv: string[], paths: SetupPaths = setupPaths()): Promise<void> {
+  if (argv.includes("--help") || argv.includes("-h")) {
+    process.stdout.write(`${USAGE}\n`)
+    return
+  }
+  const { values, positionals } = parseCommandArgs(argv, {
+    project: { type: "boolean", default: false },
+    remove: { type: "boolean", default: false },
+  })
+  const [name, ...extra] = positionals
+  if (name === undefined || extra.length > 0 || !isHarness(name)) throw usageError(USAGE)
+
+  const target = targetFor(name, values.project, paths)
+  const changed = name === "opencode"
+    ? await editOpenCode(target, values.remove)
+    : await editHooks(target, name, values.remove)
+
+  if (!changed) {
+    process.stdout.write("unchanged\n")
+    return
+  }
+  process.stdout.write(`updated ${target.path}\n`)
+  if (name === "codex" && !values.remove) process.stdout.write("run /hooks in Codex once to trust the TTT hook\n")
+}
+
+function isHarness(value: string): value is Harness {
+  return (HARNESSES as readonly string[]).includes(value)
+}
+
+function targetFor(harness: Harness, project: boolean, paths: SetupPaths): Target {
+  if (harness === "claude") {
+    return { path: join(project ? paths.cwd : paths.home, ".claude", "settings.json"), jsonc: false }
+  }
+  if (harness === "codex") {
+    return { path: join(project ? join(paths.cwd, ".codex") : paths.codexHome, "hooks.json"), jsonc: false }
+  }
+  if (!project && paths.opencodeConfig !== undefined) return { path: paths.opencodeConfig, jsonc: true }
+  const directory = project ? paths.cwd : join(paths.xdgConfigHome, "opencode")
+  return { path: opencodeFile(directory), jsonc: true }
+}
+
+/** OpenCode loads both names; its own updater writes `.jsonc` when neither exists and prefers it when both do. */
+function opencodeFile(directory: string): string {
+  const jsonc = join(directory, "opencode.jsonc")
+  const json = join(directory, "opencode.json")
+  if (existsSync(jsonc)) return jsonc
+  return existsSync(json) ? json : jsonc
+}
+
+async function editHooks(target: Target, harness: "claude" | "codex", remove: boolean): Promise<boolean> {
+  const { text } = await read(target.path)
+  const command = `ttt hook ${harness}`
+  const next = remove ? removeHook(text, target, command) : addHook(text, target, command)
+  if (next === text) return false
+  await write(target.path, next)
+  return true
+}
+
+async function editOpenCode(target: Target, remove: boolean): Promise<boolean> {
+  const plugin = pluginDirectory()
+  const { text } = await read(target.path)
+  const next = remove ? removePlugin(text, target, plugin) : addPlugin(text, target, plugin)
+  if (next === text) return false
+  await write(target.path, next)
+  return true
+}
+
+/** The plugin directory ships beside the package's dist or src directory, whichever this module runs from. */
+function pluginDirectory(): string {
+  let directory = dirname(fileURLToPath(import.meta.url))
+  for (;;) {
+    if (existsSync(join(directory, "opencode-plugin"))) return join(directory, "opencode-plugin")
+    const parent = dirname(directory)
+    if (parent === directory) throw new CliError("cannot locate the shipped OpenCode plugin; not changed", 2)
+    directory = parent
+  }
+}
+
+async function read(path: string): Promise<{ text: string }> {
+  try {
+    return { text: await readFile(path, "utf8") }
+  } catch(error) {
+    if (isErrno(error, "ENOENT")) return { text: "{}\n" }
+    throw new CliError(`cannot read ${path}: ${message(error)}`, 2)
+  }
+}
+
+async function write(path: string, text: string): Promise<void> {
+  try {
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, text, "utf8")
+  } catch(error) {
+    throw new CliError(`cannot write ${path}: ${message(error)}`, 2)
+  }
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function parseDocument(text: string, target: Target): Node {
+  if (!target.jsonc) {
+    try {
+      JSON.parse(text)
+    } catch(error) {
+      throw invalid(target, message(error))
+    }
+  }
+  const errors: ParseError[] = []
+  const tree = parseTree(text, errors, { allowTrailingComma: target.jsonc })
+  if (tree === undefined || errors[0] !== undefined) {
+    const detail = errors[0] === undefined ? "empty document" : `${printParseErrorCode(errors[0].error)} at offset ${errors[0].offset}`
+    throw invalid(target, detail)
+  }
+  return tree
+}
+
+function invalid(target: Target, detail: string): CliError {
+  return new CliError(`${target.path}: ${detail}; not changed`, 2)
+}
+
+function shape(target: Target, detail: string): CliError {
+  return new CliError(`${target.path}: ${detail}; not changed`, 2)
+}
+
+function addHook(text: string, target: Target, command: string): string {
+  const tree = parseDocument(text, target)
+  if (tree.type !== "object") throw shape(target, "expected a JSON object")
+  const entry = JSON.stringify({ hooks: [{ type: "command", command, timeout: HOOK_TIMEOUT }] })
+  if (findHook(tree, command) !== undefined) return text
+
+  const hooks = findNodeAtLocation(tree, ["hooks"])
+  if (hooks === undefined) return insertProperty(text, tree, "hooks", `{"UserPromptSubmit": [${entry}]}`)
+  if (hooks.type !== "object") throw shape(target, "hooks must be an object")
+  const list = findNodeAtLocation(tree, ["hooks", "UserPromptSubmit"])
+  if (list === undefined) return insertProperty(text, hooks, "UserPromptSubmit", `[${entry}]`)
+  if (list.type !== "array") throw shape(target, "hooks.UserPromptSubmit must be an array")
+  return insertChild(text, list, entry)
+}
+
+function removeHook(text: string, target: Target, command: string): string {
+  let current = text
+  for (;;) {
+    const tree = parseDocument(current, target)
+    const list = findNodeAtLocation(tree, ["hooks", "UserPromptSubmit"])
+    if (list === undefined || list.type !== "array") break
+    const matcher = list.children?.find((item) =>
+      findNodeAtLocation(item, ["hooks"])?.children?.some((hook) => findNodeAtLocation(hook, ["command"])?.value === command),
+    )
+    if (matcher === undefined) break
+    const hooks = findNodeAtLocation(matcher, ["hooks"])
+    const hook = hooks?.children?.find((item) => findNodeAtLocation(item, ["command"])?.value === command)
+    if (hooks !== undefined && hook !== undefined && (hooks.children?.length ?? 0) > 1) current = removeChild(current, hooks, hook)
+    else current = removeChild(current, list, matcher)
+  }
+
+  let tree = parseDocument(current, target)
+  const list = findNodeAtLocation(tree, ["hooks", "UserPromptSubmit"])
+  if (list !== undefined && isEmpty(list)) {
+    const hooks = findNodeAtLocation(tree, ["hooks"])
+    if (hooks !== undefined) current = removeProperty(current, hooks, "UserPromptSubmit")
+    tree = parseDocument(current, target)
+    const after = findNodeAtLocation(tree, ["hooks"])
+    if (after !== undefined && isEmpty(after)) current = removeProperty(current, tree, "hooks")
+  }
+  return current
+}
+
+function findHook(tree: Node, command: string): Node | undefined {
+  const list = findNodeAtLocation(tree, ["hooks", "UserPromptSubmit"])
+  if (list?.type !== "array") return undefined
+  for (const matcher of list.children ?? []) {
+    for (const hook of findNodeAtLocation(matcher, ["hooks"])?.children ?? []) {
+      if (findNodeAtLocation(hook, ["command"])?.value === command) return hook
+    }
+  }
+  return undefined
+}
+
+function addPlugin(text: string, target: Target, plugin: string): string {
+  const tree = parseDocument(text, target)
+  if (tree.type !== "object") throw shape(target, "expected a JSON object")
+  const entry = JSON.stringify({ package: plugin })
+  const list = findNodeAtLocation(tree, ["plugins"])
+  if (list === undefined) return insertProperty(text, tree, "plugins", JSON.stringify([{ package: plugin }]))
+  if (list.type !== "array") throw shape(target, "plugins must be an array")
+  if ((list.children ?? []).some((item) => pluginEntry(item) === plugin)) return text
+  return insertChild(text, list, entry)
+}
+
+function removePlugin(text: string, target: Target, plugin: string): string {
+  let current = text
+  for (;;) {
+    const tree = parseDocument(current, target)
+    const list = findNodeAtLocation(tree, ["plugins"])
+    if (list === undefined || list.type !== "array") break
+    const entry = (list.children ?? []).find((item) => pluginEntry(item) === plugin)
+    if (entry === undefined) break
+    current = removeChild(current, list, entry)
+  }
+
+  const tree = parseDocument(current, target)
+  const list = findNodeAtLocation(tree, ["plugins"])
+  if (list !== undefined && isEmpty(list)) current = removeProperty(current, tree, "plugins")
+  return current
+}
+
+function pluginEntry(node: Node): string | undefined {
+  const value = node.type === "string" ? node.value : findNodeAtLocation(node, ["package"])?.value
+  return typeof value === "string" ? value : undefined
+}
+
+function isEmpty(node: Node): boolean {
+  return (node.children ?? []).length === 0
+}
+
+/** Insert one child before the closing brace or bracket, preserving every existing byte. */
+function insertChild(text: string, parent: Node, value: string): string {
+  const close = parent.offset + parent.length - 1
+  const children = parent.children ?? []
+  if (children.length === 0) return text.slice(0, parent.offset + 1) + value + text.slice(close)
+  const last = children[children.length - 1]!
+  const end = last.offset + last.length
+  return text.slice(0, end) + "," + insertionPrefix(text, last) + value + text.slice(end)
+}
+
+function insertionPrefix(text: string, last: Node): string {
+  const lineStart = text.lastIndexOf("\n", last.offset - 1) + 1
+  const lead = text.slice(lineStart, last.offset)
+  return lead.length > 0 && /^\s*$/.test(lead) ? `\n${lead}` : " "
+}
+
+function insertProperty(text: string, object: Node, key: string, value: string): string {
+  return insertChild(text, object, `${JSON.stringify(key)}: ${value}`)
+}
+
+function removeProperty(text: string, object: Node, key: string): string {
+  const property = (object.children ?? []).find((item) => item.children?.[0]?.value === key)
+  return property === undefined ? text : removeChild(text, object, property)
+}
+
+/** Remove one child and the comma that joins it, leaving comments and every other byte. */
+function removeChild(text: string, parent: Node, child: Node): string {
+  const children = parent.children ?? []
+  const index = children.findIndex((item) => item.offset === child.offset)
+  const next = children[index + 1]
+  const previous = children[index - 1]
+  const end = child.offset + child.length
+  if (next !== undefined) {
+    const comma = skipTrivia(text, end, next.offset)
+    return text.slice(0, child.offset) + text.slice(text[comma] === "," ? comma + 1 : end)
+  }
+  if (previous !== undefined) {
+    const previousEnd = previous.offset + previous.length
+    const comma = text.lastIndexOf(",", child.offset - 1)
+    return text.slice(0, comma >= previousEnd ? comma : child.offset) + text.slice(end)
+  }
+  return text.slice(0, child.offset) + text.slice(end)
+}
+
+/** Skip whitespace and comments so a comma check never lands inside either. */
+function skipTrivia(text: string, at: number, end: number): number {
+  while (at < end) {
+    const char = text[at]
+    if (char !== undefined && /\s/.test(char)) {
+      at += 1
+      continue
+    }
+    if (char === "/" && text[at + 1] === "/") {
+      const newline = text.indexOf("\n", at + 2)
+      at = newline < 0 ? end : newline + 1
+      continue
+    }
+    if (char === "/" && text[at + 1] === "*") {
+      const close = text.indexOf("*/", at + 2)
+      at = close < 0 ? end : close + 2
+      continue
+    }
+    break
+  }
+  return at
+}

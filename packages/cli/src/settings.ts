@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { lstatSync } from "node:fs"
 import { link, open, readFile, unlink } from "node:fs/promises"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 
 import { parse, printParseErrorCode } from "jsonc-parser"
 import type { ParseError } from "jsonc-parser"
@@ -41,6 +41,29 @@ export interface Settings {
   currentPane: string | undefined
   /** `$PATH`, for doctor's harness binary lookup. */
   path: string | undefined
+}
+
+/** Installer targets for `ttt setup`. Read here so setup receives paths, not the environment. */
+export interface SetupPaths {
+  home: string
+  cwd: string
+  codexHome: string
+  xdgConfigHome: string
+  opencodeConfig?: string
+}
+
+export function setupPaths(env: NodeJS.ProcessEnv = process.env, cwd = process.cwd()): SetupPaths {
+  const home = resolve(env["HOME"]?.trim() || homedir())
+  const codexHome = env["CODEX_HOME"]?.trim()
+  const xdgConfigHome = env["XDG_CONFIG_HOME"]?.trim()
+  const opencodeConfig = env["OPENCODE_CONFIG"]?.trim()
+  return {
+    home,
+    cwd: resolve(cwd),
+    codexHome: resolve(codexHome || join(home, ".codex")),
+    xdgConfigHome: resolve(xdgConfigHome || join(home, ".config")),
+    ...(opencodeConfig ? { opencodeConfig: resolve(opencodeConfig) } : {}),
+  }
 }
 
 /** Highest priority first. Old `settings.json(c)` is migration input only, never read here. */
