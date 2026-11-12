@@ -187,7 +187,10 @@ export const ack: Handler = async(argv, ctx) => {
   await dispatch(ctx, "ack", { actor: await actorInput(ctx), messageId, note, audit: auditOf(ctx) }, registrationOf(ctx)).catch((error: unknown) => {
     if (owed === null) throw error
     const reason = error instanceof Error ? error.message : String(error)
-    throw new CliError(`your note was sent as the reply to ${messageId}, but the ack failed: ${reason}. Run ttt ack ${messageId} again; it will not resend the reply.`)
+    const code = error instanceof CliError ? error.exitCode : 1
+    // Exit 3: the ack may have committed; its retained envelope resolves through `ttt recover`.
+    if (code === 3) throw new CliError(`your note was sent as the reply to ${messageId}; the ack outcome is unknown: ${reason}`, 3)
+    throw new CliError(`your note was sent as the reply to ${messageId}, but the ack failed: ${reason}. Run ttt ack ${messageId} again; it will not resend the reply.`, code)
   }).then(async(executed) => {
     if (wasUnread) process.stderr.write("ttt: acked without read; the body was never marked read.\n")
     process.stdout.write(`acked ${messageId}\n`)
