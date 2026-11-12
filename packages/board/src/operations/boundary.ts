@@ -112,8 +112,8 @@ type ResultData =
   | { op: "thread-update"; data: { thread: ThreadSummaryV1; changed: boolean } }
   | { op: "read"; data: { actor: IdentityViewV1; items: { message: MessageViewV1; receipt: ReceiptViewV1 }[]; empty: boolean; remaining: number; cancelled: number; selection: "oldest" | "latest" } }
   | { op: "ack"; data: { receipt: ReceiptViewV1 } }
-  /** `skipped`: reply-expected messages the actor has not answered; ack them by replying first. */
-  | { op: "ack-all"; data: { actor: IdentityViewV1; receipts: ReceiptViewV1[]; skipped: string[]; cursor: BulkCursorV1<number> | null } }
+  /** `skipped`: reply-expected messages the actor has not answered; ack them by replying first. Absent in results retained before v0.2.3. */
+  | { op: "ack-all"; data: { actor: IdentityViewV1; receipts: ReceiptViewV1[]; skipped?: string[]; cursor: BulkCursorV1<number> | null } }
   | { op: "cancel"; data: { actor: IdentityViewV1; items: { messageId: string; recipientId: string; state: "cancelled" | "read" | "acked" | "superseded" | "missing"; changed: boolean }[]; cursor: BulkCursorV1<{ storeSeq: number; position: number }> | null } }
 export type RetainedResultV1 = ResultData & { resultVersion: 1; kind: "snapshot" | "body-refs" }
 export type OperationReply = { outcome: "committed" | "replay"; result: RetainedResultV1; resultText: string; nextRequestId: string | null; resolved: ResolvedRefsV1 | null }

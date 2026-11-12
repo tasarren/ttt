@@ -15,7 +15,7 @@ import type { WaitContext } from "./waits.ts"
 import { bodyReferences, bodySlice, fitResult, fitsResult, identity, messageView, receiptView, verifyBody } from "./views.ts"
 import { delivery, deliveryBatch, eligibleReceipt, settleExpired } from "./notices.ts"
 import type { DeliveryJob, DeliveryResult } from "./notices.ts"
-import { parseQuery, querySnapshot } from "./queries.ts"
+import { ackable, owesReply, parseQuery, querySnapshot } from "./queries.ts"
 import type { ObservedResultV1 } from "./queries.ts"
 import { assertReplyThreadOpen, reopenForReply, updateThread } from "./threads.ts"
 
@@ -398,11 +398,9 @@ export class MailboxOperations {
     if (request.op === "ack-all") {
       if (typeof after !== "number") fail(OperationCode.InvalidContinuation)
       // A reply-expected message the actor has not answered is skipped, never acked: ack is not an answer.
-      const rows = tx.all<{ id: string; seq: number; owed: number }>(sql`select m.id,m.store_seq as seq,
-        (m.reply_expected=1 and not exists(select 1 from messages x where x.in_reply_to=m.id and x.sender_id=${actor.teammateId})) as owed
+      const rows = tx.all<{ id: string; seq: number; owed: number }>(sql`select m.id,m.store_seq as seq, ${owesReply(actor.teammateId)} as owed
         from receipts r join messages m on m.id=r.message_id
-        where r.recipient_id=${actor.teammateId} and m.store_seq<=${upper} and m.store_seq>${after}
-        and (r.state='read' or (r.state='unread' and (m.expires_at is null or m.expires_at>${now})))
+        where r.recipient_id=${actor.teammateId} and m.store_seq<=${upper} and m.store_seq>${after} and ${ackable(now)}
         order by m.store_seq limit ${BULK_LIMIT + 1}`)
       const selected: ReceiptViewV1[] = []
       const skipped: string[] = []

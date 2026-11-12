@@ -126,6 +126,36 @@ test("ACK-all 99/100/101 receipts chains into a successor only when work remains
   }
 })
 
+test("ack-all results retained before skipped existed replay byte-exact and continue; ack-check is exact and receipt-scoped", async(t) => {
+  const { db, mail } = await fixture(t)
+  for (let index = 0; index < 101; index++) mail.execute(send(db, `old ${index}`, [BOB], { replyExpected: false }), NOW)
+  const request: RequestV1 = { ...common(db), op: "ack-all", input: { actor: BOB, note: null, audit: null, previousRequestId: null } }
+  mail.execute(request, NOW)
+  db.write((tx) => { tx.run(sql`update operation_results set result = json_remove(result, '$.data.skipped') where request_id = ${request.requestId}`); return { value: undefined, changed: true } })
+  const stored = db.read((tx) => tx.get<{ result: string }>(sql`select result from operation_results where request_id = ${request.requestId}`))!.result
+  assert.ok(!stored.includes("skipped"))
+  assert.equal(mail.execute(request, NOW).resultText, stored, "replay keeps the pre-change bytes")
+  assert.equal(mail.lookup(request.requestId, db.incarnation)?.resultText, stored)
+  const next = mail.execute({ ...request, requestId: randomUUID(), input: { ...request.input, previousRequestId: request.requestId } }, NOW)
+  assert.ok(next.result.op === "ack-all")
+  assert.deepEqual([next.result.data.receipts.length, next.result.data.cursor], [1, null], "successor continues from the old cursor")
+
+  const check = (actor: ActorRef, id: string) => {
+    const result = mail.query({ v: 1, queryVersion: 1, callId: randomUUID(), incarnation: db.incarnation, op: "ack-check", input: { actor, messageId: id } }, NOW)
+    assert.ok(result.op === "ack-check")
+    return result.data.owed
+  }
+  const ask = sent(mail.execute(send(db, "ask", [BOB, CAROL]), NOW))
+  assert.deepEqual([check(BOB, ask), check(CAROL, ask), check(ALICE, ask)], [true, true, false], "the sender holds no receipt")
+  mail.execute({ ...common(db), op: "cancel", input: { actor: ALICE, selection: { kind: "ids", messageIds: [ask] }, audit: null, previousRequestId: null } }, NOW)
+  assert.deepEqual([check(BOB, ask), check(CAROL, ask)], [false, false], "terminal receipts are not ackable")
+  const long = sent(mail.execute(send(db, "long thread", [BOB]), NOW))
+  for (let index = 0; index < 1000; index++) mail.execute(reply(db, CAROL, long), NOW)
+  assert.equal(check(BOB, long), true)
+  mail.execute(reply(db, BOB, long), NOW)
+  assert.equal(check(BOB, long), false, "a reply after 1000 thread messages still counts")
+})
+
 test("ACC-12/13/14 identity, send/reply/replace and receipt states change only selected receipts (DEC-121)", async(t) => {
   const { db, mail } = await fixture(t)
   refuses(db, "UNKNOWN_TARGET", () => mail.execute(send(db, "bad", [BOB, { ...CAROL, teammateId: randomUUID() }]), NOW))

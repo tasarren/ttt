@@ -163,9 +163,10 @@ function decode(value: unknown): RetainedResultV1 {
       const d = parseObject(o["data"], ["actor", "receipts", ...optional(o["data"], "skipped"), "cursor"])
       const actor = identityView(d["actor"])
       const list = unique(array(d["receipts"], receipt), (r) => r.messageId)
-      const skipped = d["skipped"] === undefined ? [] : unique(array(d["skipped"], messageId), (id) => id)
-      if (list.length > BULK_LIMIT || skipped.length > BULK_LIMIT || list.some((r) => r.recipientId !== actor.teammateId || r.state !== "acked")) fail(OperationCode.InvalidRequest)
-      return { resultVersion: 1, op, kind, data: { actor, receipts: list, skipped, cursor: cursor(d["cursor"], false) } }
+      // An absent list stays absent so a retained result re-encodes to its stored bytes.
+      const skipped = d["skipped"] === undefined ? {} : { skipped: unique(array(d["skipped"], messageId), (id) => id) }
+      if (list.length > BULK_LIMIT || (skipped.skipped?.length ?? 0) > BULK_LIMIT || list.some((r) => r.recipientId !== actor.teammateId || r.state !== "acked")) fail(OperationCode.InvalidRequest)
+      return { resultVersion: 1, op, kind, data: { actor, receipts: list, ...skipped, cursor: cursor(d["cursor"], false) } }
     }
     case "cancel": {
       const d = parseObject(o["data"], ["actor", "items", "cursor"])

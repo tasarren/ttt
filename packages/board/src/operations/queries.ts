@@ -16,7 +16,7 @@ import { required } from "./waits.ts"
 import type { WaitContext } from "./waits.ts"
 import { bodyReferences, fitResult, fitsResult, identity, messageView, receiptView as storedReceipt } from "./views.ts"
 
-export const QueryName = { Peek: "peek", Inbox: "inbox", Status: "status", Thread: "thread", Threads: "threads", Notices: "notices", Directory: "directory" } as const
+export const QueryName = { Peek: "peek", Inbox: "inbox", Status: "status", Thread: "thread", Threads: "threads", Notices: "notices", Directory: "directory", AckCheck: "ack-check" } as const
 export type QueryName = (typeof QueryName)[keyof typeof QueryName]
 /** Receipt-neutral identity directory: names and IDs only, never a body or a receipt transition. */
 export type DirectorySessionV1 = { id: string; name: string; key: string }
@@ -36,6 +36,7 @@ type QueryInput =
   | { op: "threads"; input: { actor: ActorRef; session: string; state: ThreadFilterState | null; participant: string | null; poster: string | null; max: number; staleMinutes: number } }
   | { op: "notices"; input: NoticesInput }
   | { op: "directory"; input: { session: string | null } }
+  | { op: "ack-check"; input: { actor: ActorRef; messageId: string } }
 export type QueryV1 = QueryInput & { v: 1; queryVersion: 1; callId: string; incarnation: string }
 type PeekItem = { message: MessageViewV1 | MessageHeaderV1; receipt: ReceiptViewV1 }
 type StatusItem = { position: number; recipient: IdentityViewV1; receipt: ReceiptViewV1 | null }
@@ -47,6 +48,8 @@ type ObservedData =
   | { op: "threads"; data: ThreadsDataV1 }
   | { op: "notices"; data: NoticesData }
   | { op: "directory"; data: DirectoryDataV1 }
+  /** `owed`: the actor holds an ackable receipt for a reply-expected message it has not answered. */
+  | { op: "ack-check"; data: { actor: IdentityViewV1; messageId: string; sender: IdentityViewV1; owed: boolean } }
 export type ObservedResultV1 = ObservedData & { queryVersion: 1; kind: "snapshot" | "body-refs" }
 type OrderedMessage = { id: string; created_at: string; seq: number; body_bytes: number }
 
@@ -113,6 +116,11 @@ export function parseQuery(value: unknown): QueryV1 {
         return name
       })
       query = { ...common, op, input: { session } }
+      break
+    }
+    case QueryName.AckCheck: {
+      const i = parseObject(o["input"], ["actor", "messageId"])
+      query = { ...common, op, input: { actor: actorRef(i["actor"]), messageId: messageId(i["messageId"]) } }
       break
     }
   }
@@ -262,6 +270,13 @@ export function decodeObserved(value: unknown, query: QueryV1): ObservedResultV1
       result = { queryVersion: 1, op: query.op, kind, data: { sessions, teammates, bindings, unread } }
       break
     }
+    case QueryName.AckCheck: {
+      const d = parseObject(o["data"], ["actor", "messageId", "sender", "owed"])
+      if (messageId(d["messageId"]) !== query.input.messageId) fail(OperationCode.InvalidRequest, "result message differs from query")
+      result = { queryVersion: 1, op: query.op, kind, data: { actor: actorOf(d["actor"], query.input.actor), messageId: query.input.messageId,
+        sender: identityView(d["sender"]), owed: boolean(d["owed"]) } }
+      break
+    }
   }
   const references = bodyReferences(result)
   if (kind === "body-refs" ? references.length === 0 : references.length !== 0) fail(OperationCode.InvalidRequest, "kind differs from body references")
@@ -292,7 +307,32 @@ export function querySnapshot(tx: BoardTransaction, query: QueryV1, now: string,
       return output
     }
     case QueryName.Directory: return directory(tx, query, now)
+    case QueryName.AckCheck: return ackCheck(tx, query, now)
   }
+}
+
+/** Receipts that `ack` and `ack --all` may still change: read, or unread and not expired. */
+export function ackable(now: string): SQL {
+  return sql`(r.state='read' or (r.state='unread' and (m.expires_at is null or m.expires_at>${now})))`
+}
+
+/** A reply-expected message that `actorId` has not answered; an ack never answers it. */
+export function owesReply(actorId: string): SQL {
+  return sql`(m.reply_expected=1 and not exists(select 1 from messages x where x.in_reply_to=m.id and x.sender_id=${actorId}))`
+}
+
+function ackCheck(tx: BoardTransaction, query: Extract<QueryV1, { op: "ack-check" }>, now: string): ObservedResultV1 {
+  const input = query.input
+  const actor = identity(tx, input.actor)
+  const sender = tx.get<{ teammate_id: string; session_id: string }>(sql`select t.id as teammate_id, t.session_id from messages m
+    join teammates t on t.id = m.sender_id where m.id = ${input.messageId}`)
+  if (sender === undefined) fail(OperationCode.UnknownMessage)
+  const owed = tx.get(sql`select 1 from receipts r join messages m on m.id = r.message_id
+    where m.id = ${input.messageId} and r.recipient_id = ${actor.teammateId} and ${ackable(now)} and ${owesReply(actor.teammateId)}`) !== undefined
+  const output: ObservedResultV1 = { queryVersion: 1, op: QueryName.AckCheck, kind: "snapshot", data: {
+    actor, messageId: input.messageId, sender: identity(tx, { sessionId: sender.session_id, teammateId: sender.teammate_id }), owed } }
+  fitResult(output, query.incarnation, null)
+  return output
 }
 
 function count(tx: BoardTransaction, query: SQL): number {

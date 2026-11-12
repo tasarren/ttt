@@ -78,6 +78,14 @@ test("mail flow: batched notice, badge, read, ack, reply, urgent, cancel and ref
   assert.match(noted.stdout, new RegExp(`^queued ttt-\\S+ -> A \\(thread ${owed}\\)\\nacked ${owed}\\n$`))
   assert.match(noted.stderr, new RegExp(`${owed} expected a reply; your note was sent as a reply\\. Next time use: ttt reply ${owed}`))
   assert.match(await ttt("A", "thread", owed), /\(2 messages\)[^]*my answer/)
+  const before = await ttt("A", "inbox")
+  await assert.rejects(call("B", ["ack", "ttt-20260101-000000-0000dead", "--", "lost"]), /UNKNOWN_MESSAGE|unknown message/i, "a failed check stops before any reply")
+  const dropped = sent(await ttt("A", "send", "B", "--", "dropped ask"))
+  await ttt("A", "cancel", dropped)
+  await assert.rejects(call("B", ["ack", dropped, "--", "late"]), "a terminal receipt gets no reply")
+  await assert.rejects(call("A", ["ack", dropped, "--", "mine"]), "a non-recipient gets no reply")
+  assert.match(await ttt("A", "thread", dropped), /\(1 message\)/)
+  assert.equal(await ttt("A", "inbox"), before)
   const fyi = sent(await ttt("A", "send", "B", "--no-reply", "--", "fyi"))
   const ask = sent(await ttt("A", "send", "B", "--", "ask"))
   await assert.rejects(call("B", ["ack", "--all"]), (error: { code: number; stdout: string; stderr: string }) => error.code === 1
@@ -86,7 +94,7 @@ test("mail flow: batched notice, badge, read, ack, reply, urgent, cancel and ref
   assert.equal(await ttt("B", "ack", "--all"), `acked ${ask}`, "ack --all after the reply")
   const retract = sent(await ttt("A", "send", "B", "--no-reply", "--", "please ignore"))
   assert.equal(await ttt("A", "cancel", retract), `cancelled ${retract} -> B`)
-  assert.equal(await ttt("B", "read"), "ttt: no unread messages (1 cancelled).")
+  assert.equal(await ttt("B", "read"), "ttt: no unread messages (2 cancelled).")
   assert.match(await ttt("A", "status", retract), /^B: cancelled\b[^]*\bby A\b/m)
   await assert.rejects(ttt("A", "send", "A", "--", "me"), /refusing to send a message to yourself/)
   await assert.rejects(ttt("A", "send", "ZZZ", "--", "x"), /unknown target: ZZZ/)
@@ -94,8 +102,12 @@ test("mail flow: batched notice, badge, read, ack, reply, urgent, cancel and ref
 })
 
 test("identity follows PID ancestry; a second pane is its own seat; a gui seat gets no paste", async() => {
-  await tmux("send-keys", "-t", panes["B"]!, `TTT_HOME=${home} TMUX_PANE=%99999 "${process.execPath}" "${BIN}" whoami`, "Enter")
-  assert.match(await shows(panes["B"]!, "pane: "), /^name: B *$/m)
+  // A late notice paste can land on the typed line and turn it into a comment; type again until it runs.
+  await until(async() => {
+    await tmux("send-keys", "-t", panes["B"]!, `TTT_HOME=${home} TMUX_PANE=%99999 "${process.execPath}" "${BIN}" whoami`, "Enter")
+    await sleep(1500)
+    return tmux("capture-pane", "-p", "-J", "-t", panes["B"]!)
+  }, (text) => /^name: B *$/m.test(text))
   const second = await tmux("split-window", "-t", "work:A", "-P", "-F", "#{pane_id}", "sh")
   await tmux("send-keys", "-t", second, `TTT_HOME=${home} "${process.execPath}" "${BIN}" send B --no-reply -- pane probe`, "Enter")
   await until(async() => option(second, "@ttt_agent"), (name) => name === "A-2")
