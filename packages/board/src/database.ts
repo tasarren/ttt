@@ -257,8 +257,9 @@ export function openWriter(path: string): BoardDatabase {
     const mode = orm.get<{ journal_mode: string }>(sql`pragma journal_mode = WAL`)
     if (mode?.journal_mode !== "wal") throw new Error(`journal_mode stayed ${String(mode?.journal_mode)}`)
     orm.run(sql`pragma synchronous = FULL`)
-    // A table rebuild drops a referenced table; SQLite allows that only with foreign keys off, and the
-    // pragma is a no-op inside a transaction. `foreign_key_check` below proves the result instead.
+    // A table rebuild drops a referenced table; SQLite allows that only with foreign keys off. The pragma is a
+    // no-op inside a transaction, so it must stay here, before `orm.transaction` opens: the migration's own
+    // `PRAGMA foreign_keys=OFF` lines run inside it and do nothing. `foreign_key_check` below proves the result.
     orm.run(sql`pragma foreign_keys = OFF`)
     const incarnation = orm.transaction((tx) => {
       const found = classifyAny(tx)
@@ -603,7 +604,8 @@ export function rebuildImportedStore(path: string, seed: ImportSeed): void {
       if (mode?.journal_mode !== "wal") throw new Error("import store did not enter WAL mode")
     }
     orm.run(sql`pragma synchronous = FULL`)
-    // Foreign keys off for an older store's table rebuild, as in `openWriter`; checked before commit.
+    // Foreign keys off for an older store's table rebuild, as in `openWriter`: outside the transaction, or the
+    // pragma is ignored. Checked before commit.
     orm.run(sql`pragma foreign_keys = OFF`)
     orm.transaction((tx) => {
       let fresh: boolean
