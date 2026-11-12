@@ -4,7 +4,7 @@ import { and, eq, sql } from "drizzle-orm"
 import type { BoardDatabase, BoardTransaction } from "../database.ts"
 import { RuntimeBindingKind, runtimeBindings, sessions, teammates, tmuxSessionBindings } from "../schema.ts"
 import { OperationCode, canonicalJson, fail, stamp } from "./boundary.ts"
-import type { ActorRef, RegistrationClaimV1, RegistrationV1, RequestV1, ResolvedRefsV1, TmuxEvidenceV1, TmuxServerEvidenceV1 } from "./boundary.ts"
+import type { ActorRef, NativeHarness, RegistrationClaimV1, RegistrationV1, RequestV1, ResolvedRefsV1, TmuxEvidenceV1, TmuxServerEvidenceV1 } from "./boundary.ts"
 
 // Durable registration: .orchestrator/plans/v0.2.1/SPEC.md#initial-schema and identity.md#caller-and-registration-operations.
 // A claim is resolved or created inside the caller's writer transaction, so a refusal leaves no identity.
@@ -240,6 +240,37 @@ export function applyRegistration(tx: BoardTransaction, request: RequestV1, regi
     || refs.some((ref) => ref.teammateId === actor.actor.teammateId)) fail(OperationCode.InvalidRequest, "empty or self audience")
   const concrete = { ...request, input: { ...request.input, actor: actor.actor, targets: refs } } as RequestV1
   return { request: concrete, resolved: { actor: actor.actor, targets: refs }, created }
+}
+
+/**
+ * Binds one native harness chat to `session:teammate`, creating either when missing (DEC-141). A repeat
+ * from the same chat returns its binding unchanged; a join from another chat of any native harness
+ * replaces the old binding (last join wins, mail stays). A teammate held by an active tmux pane, a name
+ * another teammate keeps as its previous name, or a chat already joined as someone else is a conflict.
+ */
+export function joinNative(tx: BoardTransaction, input: { session: string; teammate: string; harness: NativeHarness; chat: string }, now: string): { actor: ActorRef; bindingId: string; changed: boolean } {
+  let session = tx.select().from(sessions).where(eq(sessions.nameKey, input.session.toLowerCase())).get()
+  if (session === undefined) {
+    session = { id: randomUUID(), name: input.session, nameKey: input.session.toLowerCase(), createdAt: now }
+    tx.insert(sessions).values(session).run()
+  }
+  let teammate = tx.select().from(teammates).where(and(eq(teammates.sessionId, session.id), eq(teammates.nameKey, input.teammate.toLowerCase()))).get()
+  if (teammate === undefined) {
+    if (takenNames(tx, session.id).has(input.teammate.toLowerCase())) fail(OperationCode.IdentityConflict, `${input.teammate} is reserved as a previous name`)
+    teammate = { id: randomUUID(), sessionId: session.id, name: input.teammate, nameKey: input.teammate.toLowerCase(), origin: "native", createdAt: now,
+      previousName: null, previousNameKey: null }
+    tx.insert(teammates).values(teammate).run()
+  }
+  const actor = { sessionId: session.id, teammateId: teammate.id }
+  const chat = tx.select().from(runtimeBindings).where(and(eq(runtimeBindings.kind, input.harness), eq(runtimeBindings.descriptor, input.chat), eq(runtimeBindings.active, true))).get()
+  if (chat !== undefined && chat.teammateId !== teammate.id) fail(OperationCode.IdentityConflict, "this chat already joined as another teammate")
+  if (chat !== undefined) return { actor, bindingId: chat.id, changed: false }
+  const held = tx.select().from(runtimeBindings).where(and(eq(runtimeBindings.teammateId, teammate.id), eq(runtimeBindings.active, true))).get()
+  if (held?.kind === RuntimeBindingKind.Tmux) fail(OperationCode.IdentityConflict, `${teammate.name} is held by a tmux pane`)
+  if (held !== undefined) tx.update(runtimeBindings).set({ active: false }).where(eq(runtimeBindings.id, held.id)).run()
+  const bindingId = randomUUID()
+  tx.insert(runtimeBindings).values({ id: bindingId, teammateId: teammate.id, kind: input.harness, descriptor: input.chat, active: true, createdAt: now }).run()
+  return { actor, bindingId, changed: true }
 }
 
 /** Standalone registration for callers that do not yet run a mailbox operation (tests and daemon setup). */

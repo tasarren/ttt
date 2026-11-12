@@ -89,9 +89,15 @@ export const teammates = sqliteTable("teammates", {
   index("teammates_previous_name").on(t.sessionId, t.previousNameKey).where(sql`${t.previousNameKey} is not null`),
 ])
 
-/** Pane-level runtime binding: one immutable row per verified live seat, beside the durable teammate. */
+/**
+ * Runtime binding: one immutable row per verified live seat, beside the durable teammate. A tmux
+ * descriptor is canonical seat JSON; a native harness descriptor is that harness's plain session ID.
+ */
 export const RuntimeBindingKind = {
   Tmux: "tmux",
+  Claude: "claude",
+  Codex: "codex",
+  OpenCode: "opencode",
 } as const
 export type RuntimeBindingKind = (typeof RuntimeBindingKind)[keyof typeof RuntimeBindingKind]
 

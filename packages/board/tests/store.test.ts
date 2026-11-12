@@ -9,7 +9,7 @@ import { sql } from "drizzle-orm"
 import { readMigrationFiles } from "drizzle-orm/migrator"
 import { afterAll, test, vi } from "vitest"
 
-import { ForceRefusedError, ImportStoreError, SCHEMA_DIGEST, StoreError, StoreErrorCode, canonicalJson, createImportedStore, inspectStore, openReader, openWriter, rebuildImportedStore, replaceIncarnation, settleStore, snapshotStore } from "../src/index.ts"
+import { ForceRefusedError, ImportStoreError, SCHEMA_DIGEST, SCHEMA_VERSION, StoreError, StoreErrorCode, canonicalJson, createImportedStore, inspectStore, openReader, openWriter, rebuildImportedStore, replaceIncarnation, settleStore, snapshotStore } from "../src/index.ts"
 import type { BoardDatabase, ImportSeed } from "../src/index.ts"
 
 const STAMP = "2026-10-23T12:00:00.000Z"
@@ -69,7 +69,7 @@ test("ACC-11 store init, reopen, query-only readers, committed write_count and u
   const pragma = (name: string) => db.read((tx) => Object.values(tx.get(sql.raw(`pragma ${name}`)) ?? {})[0])
   assert.deepEqual(["journal_mode", "synchronous", "foreign_keys", "busy_timeout", "query_only"].map(pragma), ["wal", 2, 1, 5000, 1])
   assert.deepEqual(db.read((tx) => tx.get(sql`select id, schema_version, min_reader_version, schema_digest, write_count from store_meta`)),
-    { id: 1, schema_version: 2, min_reader_version: 2, schema_digest: SCHEMA_DIGEST, write_count: 0 })
+    { id: 1, schema_version: SCHEMA_VERSION, min_reader_version: SCHEMA_VERSION, schema_digest: SCHEMA_DIGEST, write_count: 0 })
   db.write((tx) => {
     tx.run(sql`insert into sessions values (${SESSION}, 'Demo', 'demo', ${STAMP})`)
     return { value: undefined, changed: true }
@@ -87,8 +87,8 @@ test("ACC-11 store init, reopen, query-only readers, committed write_count and u
     assert.throws(() => { reader.write(() => ({ value: undefined, changed: false })) }, /reader connection cannot write/)
     assert.throws(() => reader.read((tx) => tx.run(sql`delete from sessions`)))
   } finally { reader.close() }
-  for (const [statement, code] of [["update store_meta set schema_version = 3", StoreErrorCode.Newer],
-    [`update store_meta set schema_version = 2, schema_digest = '${"0".repeat(64)}'`, StoreErrorCode.Unknown]] as const) {
+  for (const [statement, code] of [[`update store_meta set schema_version = ${SCHEMA_VERSION + 1}`, StoreErrorCode.Newer],
+    [`update store_meta set schema_version = ${SCHEMA_VERSION}, schema_digest = '${"0".repeat(64)}'`, StoreErrorCode.Unknown]] as const) {
     raw(path, statement)
     const before = await files(dir)
     assert.throws(() => openWriter(path), coded(code))
@@ -118,7 +118,7 @@ test("TASK-27/28 producers: inspect, import rebuild guard, snapshot, settle and 
   const plain = join(dir, "plain.sqlite")
   openWriter(plain).close()
   const plainBefore = await files(dir)
-  assert.deepEqual({ ...inspectStore(plain), incarnation: "" }, { incarnation: "", schemaVersion: 2, writeCount: 0, importedAt: null, sourceDigest: null })
+  assert.deepEqual({ ...inspectStore(plain), incarnation: "" }, { incarnation: "", schemaVersion: SCHEMA_VERSION, writeCount: 0, importedAt: null, sourceDigest: null })
   assert.throws(() => { rebuildImportedStore(plain, importSeed(STAMP)) }, (e: unknown) => e instanceof ForceRefusedError && /not created by an import/.test(e.message))
   assert.deepEqual(await files(dir), plainBefore)
   const path = join(dir, "ttt.sqlite")

@@ -88,7 +88,7 @@ function decode(value: unknown): RetainedResultV1 {
   const o = parseObject(parseJson(value), ["resultVersion", "op", "kind", "data"])
   if (o["resultVersion"] !== 1) fail(OperationCode.UnsupportedVersion)
   const kind = choice(o["kind"], ["snapshot", "body-refs"])
-  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "wait", "wait-claim", "wait-finish", "register", "rename", "thread-update"])
+  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "wait", "wait-claim", "wait-finish", "register", "join", "rename", "thread-update"])
   switch (op) {
     case "thread-update": {
       const d = parseObject(o["data"], ["thread", "changed"])
@@ -97,6 +97,10 @@ function decode(value: unknown): RetainedResultV1 {
     case "register": {
       const d = parseObject(o["data"], ["actor"])
       return { resultVersion: 1, op, kind, data: { actor: identityView(d["actor"]) } }
+    }
+    case "join": {
+      const d = parseObject(o["data"], ["actor", "bindingId", "changed"])
+      return { resultVersion: 1, op, kind, data: { actor: identityView(d["actor"]), bindingId: uuid(d["bindingId"]), changed: boolean(d["changed"]) } }
     }
     case "rename": {
       const d = parseObject(o["data"], ["actor", "previousName", "changed"])
@@ -247,6 +251,10 @@ export function decodeResult(value: unknown, request: RequestV1, committedAt: st
       }
       case "register":
         if (!sameActor(result.data.actor)) fail(OperationCode.InvalidRequest)
+        break
+      case "join":
+        if (request.op !== "join" || result.data.actor.session.toLowerCase() !== request.input.session.toLowerCase()
+          || result.data.actor.teammate.toLowerCase() !== request.input.teammate.toLowerCase()) fail(OperationCode.InvalidRequest)
         break
       case "thread-update":
         if (request.op !== "thread-update" || result.data.thread.threadId !== request.input.threadId

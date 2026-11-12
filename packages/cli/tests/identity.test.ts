@@ -20,7 +20,7 @@ import { sql } from "drizzle-orm"
 import type { LivePane } from "@ttt/tmux"
 import { DaemonConnection } from "../src/client/connection.ts"
 import { executeWithAbsenceProof } from "../src/client/identity.ts"
-import { dispose, seededHome, status, ttt, tttEnv } from "./fixtures/daemon.ts"
+import { dispose, seededHome, status, tempHome, ttt, tttEnv } from "./fixtures/daemon.ts"
 
 const exec = promisify(execFile)
 const CONFIG = "a".repeat(64)
@@ -425,6 +425,50 @@ test("ACC-41 whoami twice binds an unbound pane once and writes no message, canc
     db.close()
     assert.deepEqual(rows, { runtime_bindings: 1, messages: 0, receipts: 0, operation_results: 0 })
     assert.equal((await raw(socket, "show-options", "-pqv", "-t", pane, "@ttt_agent")).trim(), "A")
+  } finally { await dispose(home) }
+})
+
+test("ACC-48/51 ttt join binds harness chats outside tmux; a registered pane still wins", async() => {
+  const home = await tempHome()
+  const { socket } = await server("join")
+  const pane = await paneOf(socket, "A:A")
+  const path = (await raw(socket, "display-message", "-p", "#{socket_path}")).trim()
+  const chat = (claude: string): NodeJS.ProcessEnv => ({ TMUX: "", TMUX_PANE: "", CODEX_THREAD_ID: "", OPENCODE_SESSION_ID: "", CLAUDE_CODE_SESSION_ID: claude })
+  const inPane = (claude: string): NodeJS.ProcessEnv => ({ ...chat(claude), TMUX: `${path},0,0`, TMUX_PANE: pane })
+  const rows = (): unknown => { const db = openReader(join(home, "ttt.sqlite")); try { return db.read((tx) => [
+    tx.all(sql`select s.name as session, t.name, t.origin from teammates t join sessions s on s.id = t.session_id order by s.name, t.name`),
+    tx.all(sql`select t.name, b.kind, b.descriptor, b.active from runtime_bindings b join teammates t on t.id = b.teammate_id where b.kind <> 'tmux' order by b.created_at, b.active`),
+  ]) } finally { db.close() } }
+  const run = async(env: NodeJS.ProcessEnv, ...args: string[]): Promise<string> => { const done = await tttEnv(home, env, ...args); assert.equal(done.code, 0, done.stderr); return done.stdout }
+  try {
+    assert.match(await run(chat("s1"), "join", "Demo:Ann"), /^joined as Demo:Ann .* from claude chat s1/)
+    const first = rows()
+    assert.deepEqual(first, [[{ session: "Demo", name: "Ann", origin: "native" }], [{ name: "Ann", kind: "claude", descriptor: "s1", active: 1 }]])
+    // The same chat again, and a retry after a lost response, return the same binding unchanged.
+    for (let i = 0; i < 2; i += 1) assert.match(await run(chat("s1"), "join", "Demo:Ann"), /^already joined as Demo:Ann/)
+    assert.deepEqual(rows(), first)
+    // Last join wins: chat s2 takes Ann over; s1's binding stays as an inactive row.
+    await run(chat("s2"), "join", "Demo:Ann")
+    assert.deepEqual(rows(), [first[0], [{ name: "Ann", kind: "claude", descriptor: "s1", active: 0 }, { name: "Ann", kind: "claude", descriptor: "s2", active: 1 }]])
+    const conflict = await tttEnv(home, chat("s2"), "join", "Demo:Bob")
+    assert.deepEqual([conflict.code, conflict.stderr.trim()], [1, "ttt: IDENTITY_CONFLICT"])
+    await run(inPane(""), "whoami")
+    const held = await tttEnv(home, chat("s3"), "join", "A:A")
+    assert.deepEqual([held.code, held.stderr.trim()], [1, "ttt: IDENTITY_CONFLICT"])
+    const before = rows()
+    assert.match(await run(inPane("s3"), "join", "Demo:Ann"), /this tmux pane already identifies A:A; nothing changed/)
+    assert.deepEqual(rows(), before)
+    // ACC-51: chat s2 reads Ann's mail outside tmux; inside pane A the pane wins over the same chat ID.
+    await run(inPane(""), "send", "Demo:Ann", "--", "for-ann")
+    await run(chat("s2"), "send", "A:A", "--", "for-a")
+    assert.match(await run(chat("s2"), "read"), /for-ann/)
+    const paneRead = await run(inPane("s2"), "read")
+    assert.ok(paneRead.includes("for-a") && !paneRead.includes("for-ann"), paneRead)
+    const db = openReader(join(home, "ttt.sqlite"))
+    try {
+      assert.deepEqual(db.read((tx) => tx.all(sql`select m.body, t.name as recipient, r.state from receipts r join messages m on m.id = r.message_id
+        join teammates t on t.id = r.recipient_id order by m.body`)), [{ body: "for-a", recipient: "A", state: "read" }, { body: "for-ann", recipient: "Ann", state: "read" }])
+    } finally { db.close() }
   } finally { await dispose(home) }
 })
 

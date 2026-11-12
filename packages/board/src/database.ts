@@ -12,12 +12,16 @@ import { NAME_RE } from "./model.ts"
 
 // Store initialization and version authority: .orchestrator/plans/v0.2.1/SPEC.md#exact-m01-declarations.
 
-export const SCHEMA_VERSION = 2
-export const READER_VERSION = 2
+export const SCHEMA_VERSION = 3
+export const READER_VERSION = 3
 /** SHA-256 of the newest packaged migration.sql. Schema version N has applied migrations 1..N in order. */
-export const SCHEMA_DIGEST = "dd11731393006b695381d1d522240b1cac5b3e3144dda9cc273c754d8b138f29"
+export const SCHEMA_DIGEST = "12aed110abbb5773fad2d27969f900252892e3bd069284a0921f71653f49569d"
 /** Per schema version, the SHA-256 of the migration that produced it. Never edit a released migration. */
-const MIGRATION_DIGESTS = ["2af4615e859cce8422fcd6bd228543f1f0e670042f500660705c2a7d086683c7", SCHEMA_DIGEST] as const
+const MIGRATION_DIGESTS = [
+  "2af4615e859cce8422fcd6bd228543f1f0e670042f500660705c2a7d086683c7",
+  "dd11731393006b695381d1d522240b1cac5b3e3144dda9cc273c754d8b138f29",
+  SCHEMA_DIGEST,
+] as const
 const BUSY_TIMEOUT_MS = 5000
 
 export const StoreErrorCode = {
@@ -253,6 +257,9 @@ export function openWriter(path: string): BoardDatabase {
     const mode = orm.get<{ journal_mode: string }>(sql`pragma journal_mode = WAL`)
     if (mode?.journal_mode !== "wal") throw new Error(`journal_mode stayed ${String(mode?.journal_mode)}`)
     orm.run(sql`pragma synchronous = FULL`)
+    // A table rebuild drops a referenced table; SQLite allows that only with foreign keys off, and the
+    // pragma is a no-op inside a transaction. `foreign_key_check` below proves the result instead.
+    orm.run(sql`pragma foreign_keys = OFF`)
     const incarnation = orm.transaction((tx) => {
       const found = classifyAny(tx)
       if (!found.fresh) {
@@ -277,6 +284,7 @@ export function openWriter(path: string): BoardDatabase {
       }).run()
       return created
     }, { behavior: "immediate" })
+    orm.run(sql`pragma foreign_keys = ON`)
     return new BoardDatabase(client, orm, incarnation, true)
   } catch(error) {
     client.close()
@@ -355,6 +363,7 @@ export function createImportedStore(path: string, seed: ImportSeed): void {
       if (!classify(tx).fresh) throw new Error("import destination changed after reservation")
       for (const statement of statements) tx.run(sql.raw(statement))
       insertSeed(tx, seed)
+      if (tx.all(sql`pragma foreign_key_check`).length > 0) throw new Error("import broke a foreign key")
     }, { behavior: "immediate" })
     committed = true
     client.close()
@@ -594,6 +603,8 @@ export function rebuildImportedStore(path: string, seed: ImportSeed): void {
       if (mode?.journal_mode !== "wal") throw new Error("import store did not enter WAL mode")
     }
     orm.run(sql`pragma synchronous = FULL`)
+    // Foreign keys off for an older store's table rebuild, as in `openWriter`; checked before commit.
+    orm.run(sql`pragma foreign_keys = OFF`)
     orm.transaction((tx) => {
       let fresh: boolean
       try {
@@ -623,6 +634,7 @@ export function rebuildImportedStore(path: string, seed: ImportSeed): void {
         tx.run(sql`delete from sqlite_sequence where name = 'messages'`)
       }
       insertSeed(tx, seed)
+      if (tx.all(sql`pragma foreign_key_check`).length > 0) throw new Error("import broke a foreign key")
     }, { behavior: "immediate" })
     committed = true
     const mode = orm.get<{ journal_mode: string }>(sql`pragma journal_mode = WAL`)

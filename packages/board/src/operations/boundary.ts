@@ -1,4 +1,5 @@
 import { MessageKind, MessagePriority, NAME_RE, ReceiptState } from "../model.ts"
+import { RuntimeBindingKind } from "../schema.ts"
 
 export const OperationCode = {
   UnsupportedVersion: "UNSUPPORTED_VERSION", UnknownField: "UNKNOWN_FIELD", InvalidRequest: "INVALID_REQUEST",
@@ -84,6 +85,8 @@ type RequestInput =
   | { op: "wait"; input: { actor: ActorRef; waitId: string; timeoutSeconds: number | null; policy: WaitPolicyV1 } }
   | { op: "wait-claim"; input: { actor: ActorRef; waitId: string } }
   | { op: "register"; input: { actor: ActorRef } }
+  /** `actor` is an unused placeholder: the joined teammate is named by session and teammate. */
+  | { op: "join"; input: { actor: ActorRef; session: string; teammate: string; harness: NativeHarness; chat: string } }
   | { op: "rename"; input: { actor: ActorRef; name: string } }
   | { op: "thread-update"; input: { actor: ActorRef; threadId: string; action: "title" | "close" | "reopen"; title: string | null } }
   | { op: "wait-finish"; input: { actor: ActorRef; waitId: string; outcome: "timed-out" | "interrupted" } }
@@ -104,6 +107,7 @@ type ResultData =
   | { op: "wait"; data: { actor: IdentityViewV1; waitId: string; outcome: "waiting" | "idle-exit"; policy: "default" | "explicit"; durationMs: number; deadline: WaitDeadlineV1 | null; emptyStreak: number } }
   | { op: "wait-claim" | "wait-finish"; data: WaitViewV1 }
   | { op: "register"; data: { actor: IdentityViewV1 } }
+  | { op: "join"; data: { actor: IdentityViewV1; bindingId: string; changed: boolean } }
   | { op: "rename"; data: { actor: IdentityViewV1; previousName: string | null; changed: boolean } }
   | { op: "thread-update"; data: { thread: ThreadSummaryV1; changed: boolean } }
   | { op: "read"; data: { actor: IdentityViewV1; items: { message: MessageViewV1; receipt: ReceiptViewV1 }[]; empty: boolean; remaining: number; cancelled: number; selection: "oldest" | "latest" } }
@@ -226,6 +230,10 @@ function normalized(value: unknown, mode: "body" | "trim" | "key"): string {
   return result
 }
 
+/** Harnesses whose own chat session ID can bind a teammate outside tmux. */
+export const NATIVE_HARNESSES = [RuntimeBindingKind.Claude, RuntimeBindingKind.Codex, RuntimeBindingKind.OpenCode] as const
+export type NativeHarness = (typeof NATIVE_HARNESSES)[number]
+
 /** One wait may last at most a day; a longer one is a configuration error, not a wait. */
 export const WAIT_SECONDS_LIMIT = 86_400
 
@@ -242,7 +250,7 @@ export function parseRequest(value: unknown): RequestV1 {
   const caller = parseObject(o["caller"], ["mode"])
   if (caller["mode"] !== "explicit") fail(OperationCode.InvalidRequest, "unsupported caller")
   const common = { v: 1, inputVersion: 1, resultVersion: 1, requestId: uuid(o["requestId"]), incarnation: uuid(o["incarnation"]), configRevision: digest(o["configRevision"]), caller: { mode: "explicit" } } as const
-  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "wait", "wait-claim", "wait-finish", "register", "rename", "thread-update"])
+  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "wait", "wait-claim", "wait-finish", "register", "join", "rename", "thread-update"])
   let request: RequestV1
   switch (op) {
     case "send": case "reply": case "broadcast": {
@@ -290,6 +298,12 @@ export function parseRequest(value: unknown): RequestV1 {
     case "register": {
       const i = parseObject(o["input"], ["actor"])
       request = { ...common, op, input: { actor: actorRef(i["actor"]) } }
+      break
+    }
+    case "join": {
+      const i = parseObject(o["input"], ["actor", "session", "teammate", "harness", "chat"])
+      request = { ...common, op, input: { actor: actorRef(i["actor"]), session: nameText(i["session"]), teammate: nameText(i["teammate"]),
+        harness: choice(i["harness"], NATIVE_HARNESSES), chat: normalized(i["chat"], "key") } }
       break
     }
     case "rename": {

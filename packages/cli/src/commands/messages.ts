@@ -1,13 +1,13 @@
 import { setTimeout as sleep } from "node:timers/promises"
 
-import { BOARD_VERSION, canonicalJson } from "@ttt/board"
+import { BOARD_VERSION } from "@ttt/board"
 import type {
   ActorRef, AuditV1, BoardMessage, MessageHeaderV1, MessageReceipt, MessageViewV1, ReceiptViewV1, RegistrationV1, RequestV1, WaitDeadlineV1, WaitPolicyV1,
 } from "@ttt/board"
 
 import { CliError } from "../cli-error.ts"
 import type { Context, Executed } from "../context.ts"
-import { actorOf, adoptClaims, directory, execute, openApi, placeholder, registrationOf, requestOf, resolveExplicit } from "../context.ts"
+import { actorOf, adoptClaims, boundTeammate, directory, execute, openApi, placeholder, registrationOf, requestOf, resolveExplicit } from "../context.ts"
 
 /** The body text of a view: inline text, or the streamed bytes the daemon sent for its reference. */
 export function bodyOf(view: MessageViewV1 | MessageHeaderV1, bodies: Map<string, string>): string {
@@ -68,10 +68,7 @@ export function auditOf(ctx: Context): AuditV1 {
  */
 export async function ensureRegistered(ctx: Context): Promise<void> {
   if (ctx.claim === null) return
-  const found = await directory(ctx)
-  const wanted = canonicalJson({ version: 1, kind: "tmux", server: ctx.claim.evidence.server, session: ctx.claim.evidence.session, pane: ctx.claim.evidence.pane })
-  const bound = found.bindings.find((binding) => binding.descriptor === wanted)
-  const teammate = found.teammates.find((item) => item.id === bound?.teammateId)
+  const teammate = boundTeammate(ctx.claim, await directory(ctx))
   if (teammate !== undefined) {
     ctx.actor = { sessionId: teammate.sessionId, teammateId: teammate.id }
     ctx.senderName = teammate.name

@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto"
+import { existsSync } from "node:fs"
+import { join } from "node:path"
 
 import { canonicalJson } from "@ttt/board"
 import type { ActorRef, DirectoryDataV1, QueryV1, RegistrationClaimV1, RegistrationV1, RequestV1 } from "@ttt/board"
@@ -31,8 +33,8 @@ export interface Context {
   senderName: string
   windowName: string
   senderPane: string
-  via: DetectionSource | "explicit"
-  /** Verified seat claim; null for `--as`. */
+  via: DetectionSource | "explicit" | "native"
+  /** Verified seat claim; null for `--as` and a joined harness chat. */
   claim: RegistrationClaimV1 | null
   /** Concrete actor for `--as`, or the registered one after a committed claim. */
   actor: ActorRef | null
@@ -64,15 +66,61 @@ export function parseAddress(value: string): { session: string; teammate: string
 export async function createContext(overrides: GlobalOverrides, binPath: string): Promise<Context> {
   const settings = await resolveSettings()
   const tmux = new Tmux(settings.tmux)
-  if (overrides.as !== undefined) {
-    const address = parseAddress(overrides.as)
-    return { settings, tmux, binPath, session: address.session, senderName: address.teammate, windowName: address.teammate,
-      senderPane: "", via: "explicit", claim: null, actor: null, api: null, directory: null, claimed: false }
+  if (overrides.as !== undefined) return explicitContext(settings, tmux, binPath, parseAddress(overrides.as))
+  // Caller order (DEC-141): --as, a registered tmux pane, a joined harness chat, else an unbound tmux pane.
+  // A home without a store holds no join; never start the daemon just to learn that.
+  const joined = async(): Promise<Context | null> => settings.chats.length === 0 || !existsSync(join(settings.home, "ttt.sqlite")) ? null
+    : nativeContext(explicitContext(settings, tmux, binPath, { session: "", teammate: "" }))
+  if (!settings.tmux.enabled) {
+    const native = await joined()
+    if (native !== null) return native
+    throw new CliError("tmux is disabled by tmux.enabled: false; pass --as SESSION:TEAMMATE to act as an existing teammate", 2)
   }
-  if (!settings.tmux.enabled) throw new CliError("tmux is disabled by tmux.enabled: false; pass --as SESSION:TEAMMATE to act as an existing teammate", 2)
-  const detected = await detectCaller(tmux, settings)
+  let detected: Awaited<ReturnType<Tmux["identity"]["detect"]>>
+  try {
+    detected = await tmux.identity.detect(settings.currentPane)
+  } catch(error) {
+    const native = await joined()
+    if (native !== null) return native
+    const reason = error instanceof Error ? error.message : String(error)
+    throw new CliError(`ttt must run inside tmux, or pass --as SESSION:TEAMMATE, or run ttt join SESSION:TEAMMATE in a harness chat (${reason})`, 2)
+  }
   const stamped = await tmux.options.get({ scope: "pane", target: detected.paneId, key: UserOption.Agent }).catch(() => undefined)
-  return seatContext(settings, tmux, binPath, detected, stamped ?? await defaultName(tmux, detected.session, detected.windowName))
+  const seat = await seatContext(settings, tmux, binPath, detected, stamped ?? await defaultName(tmux, detected.session, detected.windowName))
+  if (settings.chats.length === 0 || boundTeammate(seat.claim!, await directory(seat)) !== undefined) return seat
+  return await nativeContext(seat) ?? seat
+}
+
+/** The `--as` caller: an existing teammate by address, with no binding change. */
+export function explicitContext(settings: Settings, tmux: Tmux, binPath: string, address: { session: string; teammate: string }): Context {
+  return { settings, tmux, binPath, session: address.session, senderName: address.teammate, windowName: address.teammate,
+    senderPane: "", via: "explicit", claim: null, actor: null, api: null, directory: null, claimed: false }
+}
+
+/**
+ * The teammate one of this process's harness chats joined, or null. `base` lends its daemon connection.
+ * ponytail: nested harnesses export several chat IDs; the first joined one in CHAT_ENV order wins.
+ */
+async function nativeContext(base: Context): Promise<Context | null> {
+  const found = await query<DirectoryDataV1>(base, { op: "directory", input: { session: null } })
+  for (const { harness, chat } of base.settings.chats) {
+    const binding = found.bindings.find((item) => item.kind === harness && item.descriptor === chat)
+    const teammate = found.teammates.find((item) => item.id === binding?.teammateId)
+    const session = found.sessions.find((item) => item.id === teammate?.sessionId)
+    if (teammate === undefined || session === undefined) continue
+    return { ...base, session: session.name, senderName: teammate.name, windowName: teammate.name, senderPane: "", via: "native",
+      claim: null, actor: { sessionId: session.id, teammateId: teammate.id }, directory: null, claimed: false }
+  }
+  closeContext(base)
+  base.api = null
+  return null
+}
+
+/** The teammate an active tmux binding of exactly this verified pane names, if any. */
+export function boundTeammate(claim: RegistrationClaimV1, found: DirectoryDataV1): DirectoryDataV1["teammates"][number] | undefined {
+  const wanted = canonicalJson({ version: 1, kind: "tmux", server: claim.evidence.server, session: claim.evidence.session, pane: claim.evidence.pane })
+  const binding = found.bindings.find((item) => item.kind === "tmux" && item.descriptor === wanted)
+  return found.teammates.find((item) => item.id === binding?.teammateId)
 }
 
 /**
@@ -98,15 +146,6 @@ async function defaultName(tmux: Tmux, session: string, windowName: string): Pro
   const taken = new Set((await tmux.inventory.listAllPanes().catch(() => [])).filter((pane) => pane.session === session)
     .flatMap((pane) => (pane.agent === undefined ? [] : [pane.agent])))
   return taken.has(windowName) ? generateSeatName(windowName, taken) : windowName
-}
-
-async function detectCaller(tmux: Tmux, settings: Settings): Promise<{ session: string; windowName: string; paneId: string; via: DetectionSource }> {
-  try {
-    return await tmux.identity.detect(settings.currentPane)
-  } catch(error) {
-    const reason = error instanceof Error ? error.message : String(error)
-    throw new CliError(`ttt must run inside tmux, or pass --as SESSION:TEAMMATE (${reason})`, 2)
-  }
 }
 
 export async function openApi(ctx: Context): Promise<Api> {
@@ -169,11 +208,7 @@ export async function actorOf(ctx: Context): Promise<ActorRef> {
 /** Re-read the directory after a claimed commit and adopt its resolved actor and targets. */
 export async function adoptClaims(ctx: Context): Promise<void> {
   if (ctx.claim === null) return
-  const found = await directory(ctx, true)
-  const wanted = canonicalJson({ version: 1, kind: "tmux", ...claimDescriptor(ctx.claim) })
-  const actorId = found.bindings.find((binding) => binding.descriptor === wanted)?.teammateId
-  if (actorId === undefined) return
-  const teammate = found.teammates.find((item) => item.id === actorId)
+  const teammate = boundTeammate(ctx.claim, await directory(ctx, true))
   if (teammate === undefined) return
   ctx.actor = { sessionId: teammate.sessionId, teammateId: teammate.id }
   ctx.senderName = teammate.name
@@ -182,10 +217,6 @@ export async function adoptClaims(ctx: Context): Promise<void> {
     const live = await ctx.tmux.inventory.listAllPanes().catch(() => [])
     await ctx.tmux.panes.stamp(ctx.senderPane, live, { agent: teammate.name }).catch(() => undefined)
   }
-}
-
-function claimDescriptor(claim: RegistrationClaimV1): { server: unknown; session: unknown; pane: unknown } {
-  return { server: claim.evidence.server, session: claim.evidence.session, pane: claim.evidence.pane }
 }
 
 export interface ResolvedTargets {

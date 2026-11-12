@@ -9,6 +9,7 @@ import type { ParseError } from "jsonc-parser"
 import { DEFAULT_TMUX_OPTIONS } from "@ttt/tmux"
 import type { TmuxOptions } from "@ttt/tmux"
 import { assertName, canonicalJson, isErrno } from "@ttt/board"
+import type { NativeHarness } from "@ttt/board"
 
 import { CliError } from "./cli-error.ts"
 import { parseHarnesses, shippedHarnesses } from "./harnesses.ts"
@@ -41,7 +42,12 @@ export interface Settings {
   currentPane: string | undefined
   /** `$PATH`, for doctor's harness binary lookup. */
   path: string | undefined
+  /** Harness chat session IDs this process runs under; `ttt join` binds one, later commands resolve it. */
+  chats: { harness: NativeHarness; chat: string }[]
 }
+
+/** The tool environment each native harness gives the commands its agent runs. */
+const CHAT_ENV: Record<NativeHarness, string> = { claude: "CLAUDE_CODE_SESSION_ID", codex: "CODEX_THREAD_ID", opencode: "OPENCODE_SESSION_ID" }
 
 /** Installer targets for `ttt setup`. Read here so setup receives paths, not the environment. */
 export interface SetupPaths {
@@ -98,16 +104,24 @@ export function defaultSettings(home: string): Settings {
     harnesses: shippedHarnesses(),
     currentPane: undefined,
     path: undefined,
+    chats: [],
   }
 }
 
-/** The only place ttt reads `process.env`: `TTT_HOME` picks the home, `TMUX_PANE` names the caller's pane. */
+/**
+ * The only place ttt reads `process.env`: `TTT_HOME` picks the home, `TMUX_PANE` names the caller's pane,
+ * and `CHAT_ENV` names its harness chats.
+ */
 export async function resolveSettings(env: NodeJS.ProcessEnv = process.env): Promise<Settings> {
   const home = env["TTT_HOME"] ?? join(homedir(), ".ttt")
   const defaults = defaultSettings(home)
   const found = await readConfigFile(home)
   const settings = found ? applySettings(defaults, found.file, found.text) : defaults
-  return { ...settings, currentPane: env["TMUX_PANE"], path: env["PATH"] }
+  const chats = Object.entries(CHAT_ENV).flatMap(([harness, name]) => {
+    const chat = env[name]?.trim()
+    return chat === undefined || chat === "" ? [] : [{ harness: harness as NativeHarness, chat }]
+  })
+  return { ...settings, currentPane: env["TMUX_PANE"], path: env["PATH"], chats }
 }
 
 /** The first existing config file; a malformed one fails in `applySettings` rather than falling through. */
@@ -173,6 +187,7 @@ export function applySettings(defaults: Settings, file: string, text: string): S
     harnesses: parseHarnesses(root["harnesses"], file),
     currentPane: defaults.currentPane,
     path: defaults.path,
+    chats: defaults.chats,
   }
 }
 

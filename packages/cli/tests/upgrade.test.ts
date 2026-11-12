@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises"
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "vitest"
@@ -10,7 +10,7 @@ import { promisify } from "node:util"
 import { DatabaseSync } from "node:sqlite"
 import { sql } from "drizzle-orm"
 import { readMigrationFiles } from "drizzle-orm/migrator"
-import { SCHEMA_DIGEST, SCHEMA_VERSION, openReader } from "@ttt/board"
+import { SCHEMA_DIGEST, SCHEMA_VERSION, openReader, openWriter } from "@ttt/board"
 import { backupStore } from "@ttt/migrations"
 
 import { RecoveryStore } from "../src/client/recovery.ts"
@@ -31,17 +31,21 @@ const run = async(bin: string, args: string[], env: NodeJS.ProcessEnv, cwd: stri
   }
 }
 
-/** ACC-40 body, run against the source bin here and the packed bin in the release test. */
-async function upgradesV1Store(bin: string): Promise<void> {
+/**
+ * ACC-40/48 body: a v0.2.1 (schema 1) or v0.2.2 (schema 2) store and its backup upgrade on daemon start.
+ * Runs against the source bin here and the packed bin in the release test.
+ */
+async function upgradesStore(bin: string, version: 1 | 2): Promise<void> {
   const home = await mkdtemp(join(tmpdir(), "ttt-acc40-"))
   const path = join(home, "ttt.sqlite")
-  const [initial] = readMigrationFiles({ migrationsFolder: fileURLToPath(new URL("../../board/migrations/", import.meta.url)) })
-  assert.ok(initial !== undefined)
+  const [initial, lifecycle] = readMigrationFiles({ migrationsFolder: fileURLToPath(new URL("../../board/migrations/", import.meta.url)) })
+  assert.ok(initial !== undefined && lifecycle !== undefined)
   const at = "2026-11-01T12:00:00.000Z"
   const id = (n: string): string => `00000000-0000-4000-8000-00000000000${n}`
   const [session, alice, bob] = [id("1"), id("2"), id("3")] as const
   const [root, reply, orphan] = ["ttt-20261101-120000-0000000a", "ttt-20261101-120000-0000000b", "ttt-20261101-120000-0000000c"] as const
   const pruned = "ttt-20261101-115900-0000000d"
+  const binding = randomUUID()
   const message = (id: string, thread: string, sender: string, kind: string, body: string): string =>
     `insert into messages (id,thread_id,sender_id,created_at,kind,priority,reply_expected,in_reply_to,body,body_bytes,body_sha256)
       values ('${id}','${thread}','${sender}','${at}','${kind}','normal',0,${kind === "reply" ? `'${thread}'` : "null"},'${body}',${body.length},'${createHash("sha256").update(body).digest("hex")}');`
@@ -56,14 +60,28 @@ async function upgradesV1Store(bin: string): Promise<void> {
     insert into receipts (message_id,recipient_id,state,mailbox_seq,enqueued_at,read_at) values ('${root}','${bob}','read',1,'${at}','${at}'),
       ('${reply}','${alice}','unread',1,'${at}',null), ('${orphan}','${bob}','unread',2,'${at}',null);
     insert into mailbox_sequences values ('${alice}',2), ('${bob}',3);
-    insert into runtime_bindings values ('${randomUUID()}','${alice}','tmux','{"pane":"%1"}',1,'${at}');`)
+    insert into runtime_bindings values ('${binding}','${alice}','tmux','{"pane":"%1"}',1,'${at}');
+    insert into deliveries values ('${reply}','${alice}','normal',0,null,1,'t1','${binding}');`)
+  if (version === 2) v1.exec(`${lifecycle.sql.join("\n")}; update store_meta set schema_version = 2, min_reader_version = 2, schema_digest = '${lifecycle.hash}'`)
   v1.close()
-  const tables = ["sessions", "messages", "message_recipients", "receipts", "mailbox_sequences", "runtime_bindings", "operation_results"]
+  const tables = ["sessions", "messages", "message_recipients", "receipts", "mailbox_sequences", "runtime_bindings", "deliveries", "operation_results"]
   const fingerprint = (db: DatabaseSync): string => createHash("sha256").update(JSON.stringify([...tables.map((table) => db.prepare(`select * from ${table} order by 1, 2`).all()),
     db.prepare("select id, session_id, name, origin from teammates order by id").all(), db.prepare("select id, creator_session_id, subject, created_at from threads order by id").all()])).digest("hex")
   const read = <T>(query: (db: DatabaseSync) => T): T => { const db = new DatabaseSync(path, { readOnly: true }); try { return JSON.parse(JSON.stringify(query(db))) as T } finally { db.close() } }
+  // The runtime_bindings rebuild keeps the binding a delivery attempt references; checked on a copy, since
+  // the daemon below resets and retries that attempt on start.
+  const direct = join(home, "direct.sqlite")
+  await copyFile(path, direct)
+  const old = (file: string): string => { const db = new DatabaseSync(file, { readOnly: true }); try { return fingerprint(db) } finally { db.close() } }
+  const kept = old(direct)
+  openWriter(direct).close()
+  assert.equal(old(direct), kept, "the rebuild keeps every binding and delivery row")
+  await rm(direct)
+  const v = new DatabaseSync(path)
+  v.exec("delete from deliveries")
+  v.close()
   const before = read(fingerprint)
-  const backup = join(home, "v1-backup")
+  const backup = join(home, "old-backup")
   backupStore({ databasePath: path, target: backup, now: at })
   const meta = (): unknown => read((db) => db.prepare("select schema_version, schema_digest, write_count from store_meta").get())
   const upgraded = { schema_version: SCHEMA_VERSION, schema_digest: SCHEMA_DIGEST, write_count: 4 }
@@ -80,16 +98,19 @@ async function upgradesV1Store(bin: string): Promise<void> {
       [{ id: pruned, state: "open", root_sender_id: null }, { id: root, state: "open", root_sender_id: alice }])
     await start()
     assert.deepEqual([meta(), read(fingerprint)], [upgraded, before], "the migration applies once")
-    // A v1 backup stays restorable and upgrades on the next open.
+    // An older backup stays restorable and upgrades on the next open.
     await run(bin, ["db", "restore", backup], { ...process.env, TTT_HOME: home }, home)
-    assert.equal(read((db) => db.prepare("select schema_version from store_meta").get())?.["schema_version"], 1)
+    assert.equal(read((db) => db.prepare("select schema_version from store_meta").get())?.["schema_version"], version)
     await start()
     assert.deepEqual([read(fingerprint), read((db) => db.prepare("select count(*) as n from threads where root_sender_id is not null").get())],
       [before, { n: 1 }])
   } finally { await rm(home, { recursive: true, force: true }) }
 }
 
-test("ACC-40 a v0.2.1 store and its backup upgrade once on daemon start and keep every row", () => upgradesV1Store(BIN))
+test("ACC-40 v0.2.1 and v0.2.2 stores and their backups upgrade once on daemon start and keep every row", async() => {
+  await upgradesStore(BIN, 1)
+  await upgradesStore(BIN, 2)
+})
 
 test("a packed v0.2.0 home upgrades offline, keeps receipts and survives backup and restore", { timeout: 300_000 }, async() => {
   const oldInput = process.env["TTT_V020_TARBALL"]
@@ -114,12 +135,14 @@ test("a packed v0.2.0 home upgrades offline, keeps receipts and survives backup 
       assert.ok(entries.includes(asset), asset)
     }
     assert.deepEqual(entries.filter((entry) => entry.endsWith("/migration.sql")).sort(),
-      ["package/migrations/20261111011203_initial/migration.sql", "package/migrations/20261111205429_thread_lifecycle/migration.sql"])
+      ["package/migrations/20261111011203_initial/migration.sql", "package/migrations/20261111205429_thread_lifecycle/migration.sql",
+        "package/migrations/20261111235800_native_bindings/migration.sql"])
     await exec("tar", ["-xzf", join(pack, tarball), "-C", candidate])
     const oldBin = join(old, "package", "dist", "ttt.mjs")
     const newBin = join(candidate, "package", "dist", "ttt.mjs")
     assert.match((await run(newBin, ["--help"], { ...process.env, TTT_HOME: home }, work)).stdout, /ttt tmux/)
-    await upgradesV1Store(newBin)
+    await upgradesStore(newBin, 1)
+    await upgradesStore(newBin, 2)
 
     await tmux("-f", "/dev/null", "new-session", "-d", "-s", "work", "-n", "A", "-x", "120", "-y", "40", "sh")
     await tmux("new-window", "-t", "work", "-n", "B", "sh")
