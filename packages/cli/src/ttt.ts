@@ -5,6 +5,7 @@ import { resolve } from "node:path"
 import { CliError } from "./cli-error.ts"
 import { config } from "./commands/config.ts"
 import { db } from "./commands/db.ts"
+import { hook } from "./commands/hook.ts"
 import { join } from "./commands/join.ts"
 import { recover } from "./commands/recover.ts"
 import { setup } from "./commands/setup.ts"
@@ -27,6 +28,7 @@ async function run(argv: string[], binPath: string): Promise<void> {
     return
   }
   if (command === "db") { await db(args); return }
+  if (command === "hook") { await hook(args, binPath); return }
   if (command === "join") { await join(args, binPath); return }
   if (command === "setup") { await setup(args); return }
   if (command === "--ttt-guardian" || command === "--ttt-candidate") {

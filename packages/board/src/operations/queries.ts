@@ -21,7 +21,7 @@ export type QueryName = (typeof QueryName)[keyof typeof QueryName]
 /** Receipt-neutral identity directory: names and IDs only, never a body or a receipt transition. */
 export type DirectorySessionV1 = { id: string; name: string; key: string }
 export type DirectoryTeammateV1 = { id: string; sessionId: string; name: string; key: string; origin: string; previousName: string | null }
-export type DirectoryBindingV1 = { teammateId: string; kind: string; descriptor: string }
+export type DirectoryBindingV1 = { id: string; teammateId: string; kind: string; descriptor: string }
 export type DirectoryDataV1 = {
   sessions: DirectorySessionV1[]
   teammates: DirectoryTeammateV1[]
@@ -248,10 +248,10 @@ export function decodeObserved(value: unknown, query: QueryV1): ObservedResultV1
       }), (item) => item.id)
       if (query.input.session !== null && sessions.some((session) => session.key !== session.name.toLowerCase())) fail(OperationCode.InvalidRequest, "directory key")
       const bindings = unique(array(d["bindings"], (value) => {
-        const item = parseObject(value, ["teammateId", "kind", "descriptor"])
+        const item = parseObject(value, ["id", "teammateId", "kind", "descriptor"])
         const teammateId = uuid(item["teammateId"])
         if (!teammateIds.has(teammateId)) fail(OperationCode.InvalidRequest, "binding outside the directory")
-        return { teammateId, kind: text(item["kind"]), descriptor: text(item["descriptor"]) }
+        return { id: uuid(item["id"]), teammateId, kind: text(item["kind"]), descriptor: text(item["descriptor"]) }
       }), (item) => item.teammateId)
       const unread = unique(array(d["unread"], (value) => {
         const item = parseObject(value, ["teammateId", "count"])
@@ -386,8 +386,8 @@ function directory(tx: BoardTransaction, query: Extract<QueryV1, { op: "director
     : sql`select t.id, t.session_id, t.name, t.name_key, t.origin, t.previous_name from teammates t join sessions s on s.id = t.session_id
       where s.name_key = ${key} order by t.name_key`)
   const allowed = new Set(teammates.map((teammate) => teammate.id))
-  const bindings = tx.all<{ teammate_id: string; kind: string; descriptor: string }>(
-    sql`select teammate_id, kind, descriptor from runtime_bindings where active = 1 order by teammate_id`,
+  const bindings = tx.all<{ id: string; teammate_id: string; kind: string; descriptor: string }>(
+    sql`select id, teammate_id, kind, descriptor from runtime_bindings where active = 1 order by teammate_id`,
   ).filter((binding) => allowed.has(binding.teammate_id))
   // Same eligibility rule as eligibleReceipt(): keep in step with it so a future change cannot miss this aggregate.
   const unread = tx.all<{ recipient_id: string; total: number }>(
@@ -397,7 +397,7 @@ function directory(tx: BoardTransaction, query: Extract<QueryV1, { op: "director
   const output: ObservedResultV1 = { queryVersion: 1, op: QueryName.Directory, kind: "snapshot", data: {
     sessions: sessions.map((session) => ({ id: session.id, name: session.name, key: session.name_key })),
     teammates: teammates.map((teammate) => ({ id: teammate.id, sessionId: teammate.session_id, name: teammate.name, key: teammate.name_key, origin: teammate.origin, previousName: teammate.previous_name })),
-    bindings: bindings.map((binding) => ({ teammateId: binding.teammate_id, kind: binding.kind, descriptor: binding.descriptor })),
+    bindings: bindings.map((binding) => ({ id: binding.id, teammateId: binding.teammate_id, kind: binding.kind, descriptor: binding.descriptor })),
     unread: unread.map((row) => ({ teammateId: row.recipient_id, count: sequence(row.total) })),
   } }
   fitResult(output, query.incarnation, null)
