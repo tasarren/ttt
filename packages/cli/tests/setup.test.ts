@@ -96,11 +96,17 @@ async function installedEquals(paths: SetupPaths, harness: "claude" | "codex" | 
   assert.ok(first.out.includes(`updated ${file}`), first.out)
   const installed = await readFile(file, "utf8")
   assert.notEqual(installed, before)
-  if (harness === "opencode") assert.match(installed, /opencode-plugin/)
-  else {
+  if (harness === "opencode") {
+    assert.match(installed, /opencode-plugin/)
+    assert.match(installed, /\/\/ keep this comment/)
+    assert.match(installed, /\/\/ keep the other plugin/)
+  } else {
     assert.match(installed, new RegExp(`ttt hook ${harness}`))
-    const data = JSON.parse(installed) as unknown as { hooks: { UserPromptSubmit: { hooks: { command: string }[] }[] } }
-    assert.equal(data.hooks.UserPromptSubmit.at(-1)?.hooks[0]?.command, `ttt hook ${harness}`)
+    const data = JSON.parse(installed) as unknown as { hooks: { UserPromptSubmit: { hooks: { command: string; timeout: number }[] }[] } }
+    const entry = data.hooks.UserPromptSubmit.at(-1)?.hooks[0]
+    assert.ok(entry)
+    assert.equal(entry.command, `ttt hook ${harness}`)
+    assert.equal(entry.timeout, 20)
   }
   assert.deepEqual(await run(paths, ...args), { code: 0, out: "unchanged\n" })
   assert.equal((await run(paths, ...args, "--remove")).code, 0)
