@@ -397,25 +397,31 @@ export class MailboxOperations {
     }
     if (request.op === "ack-all") {
       if (typeof after !== "number") fail(OperationCode.InvalidContinuation)
-      const rows = tx.all<{ id: string; seq: number }>(sql`select m.id,m.store_seq as seq from receipts r join messages m on m.id=r.message_id
+      // A reply-expected message the actor has not answered is skipped, never acked: ack is not an answer.
+      const rows = tx.all<{ id: string; seq: number; owed: number }>(sql`select m.id,m.store_seq as seq,
+        (m.reply_expected=1 and not exists(select 1 from messages x where x.in_reply_to=m.id and x.sender_id=${actor.teammateId})) as owed
+        from receipts r join messages m on m.id=r.message_id
         where r.recipient_id=${actor.teammateId} and m.store_seq<=${upper} and m.store_seq>${after}
         and (r.state='read' or (r.state='unread' and (m.expires_at is null or m.expires_at>${now})))
         order by m.store_seq limit ${BULK_LIMIT + 1}`)
       const selected: ReceiptViewV1[] = []
+      const skipped: string[] = []
       let cursor: BulkCursorV1<number> | null = null
       for (let i = 0; i < Math.min(rows.length, BULK_LIMIT); i++) {
         const row = rows[i]!
-        const receipt = acknowledge(requiredReceipt(tx, row.id, actor.teammateId), now, request.input.note, request.input.audit)
+        const receipt = row.owed === 1 ? null : acknowledge(requiredReceipt(tx, row.id, actor.teammateId), now, request.input.note, request.input.audit)
         const next = i + 1 < rows.length ? { rootRequestId: root, upper, after: sequence(row.seq, 1, upper) } : null
-        const candidate: AckAllResult = { resultVersion: 1, op: "ack-all", kind: "snapshot", data: { actor, receipts: [...selected, receipt], cursor: next } }
+        const candidate: AckAllResult = { resultVersion: 1, op: "ack-all", kind: "snapshot",
+          data: { actor, receipts: receipt === null ? selected : [...selected, receipt], skipped: receipt === null ? [...skipped, row.id] : skipped, cursor: next } }
         if (!fitsResult(candidate, request.incarnation, request.requestId, true)) {
-          if (selected.length === 0) fail(OperationCode.ResultTooLarge)
+          if (selected.length + skipped.length === 0) fail(OperationCode.ResultTooLarge)
           break
         }
-        selected.push(receipt)
+        if (receipt === null) skipped.push(row.id)
+        else selected.push(receipt)
         cursor = next
       }
-      const result: AckAllResult = { resultVersion: 1, op: "ack-all", kind: "snapshot", data: { actor, receipts: selected, cursor } }
+      const result: AckAllResult = { resultVersion: 1, op: "ack-all", kind: "snapshot", data: { actor, receipts: selected, skipped, cursor } }
       fitResult(result, request.incarnation, request.requestId, true)
       for (const receipt of selected) saveAck(tx, receipt)
       return result

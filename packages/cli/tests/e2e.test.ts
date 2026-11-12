@@ -55,15 +55,15 @@ afterAll(async() => {
 
 test("mail flow: batched notice, badge, read, ack, reply, urgent, cancel and refusals", async() => {
   const id = sent(await ttt("A", "send", "B", "--", "hello from A"))
-  assert.match(await ttt("A", "B", "--", "second, via shorthand"), /^queued ttt-/)
+  assert.match(await ttt("A", "B", "--no-reply", "--", "second, via shorthand"), /^queued ttt-/)
   await shows(panes["B"]!, "ttt: 2 new from A(2); 2 unread. Run: ttt read")
   assert.equal(await option("work:B", "@ttt_unread"), "2")
   assert.match(await ttt("B", "read"), /^ttt: 2 messages[^]*hello from A[^]*second, via shorthand[^]*0 unread messages remain\.$/)
   assert.equal(await option("work:B", "@ttt_unread"), "")
-  assert.equal(await ttt("B", "ack", id, "--", "handled"), `acked ${id}`)
-  assert.match(await ttt("A", "status", id), /^B: acked .*note "handled"/m)
   assert.match(await ttt("B", "reply", id, "--", "on it"), new RegExp(`-> A \\(thread ${id}\\)$`))
   assert.match(await ttt("A", "thread", id), /\(2 messages\)[^]*on it/)
+  assert.deepEqual(await call("B", ["ack", id, "--", "handled"]), { stdout: `acked ${id}\n`, stderr: "" }, "answered: plain ack")
+  assert.match(await ttt("A", "status", id), /^B: acked .*note "handled"/m)
   const body = "urgent-body: keep \"quotes\", $(cmd) and `ticks`\n\nline two"
   const urgent = sent(await ttt("A", "send", "B", "--urgent", "--no-reply", "--", body))
   assert.doesNotMatch(await shows(panes["B"]!, `ttt: URGENT from A(1) [${urgent}]. Run: ttt read`), /urgent-body/)
@@ -72,7 +72,18 @@ test("mail flow: batched notice, badge, read, ack, reply, urgent, cancel and ref
   assert.match(await ttt("B", "read", "--headers-only"), /\(headers; still unread\)[^]*\(no-reply\)/)
   assert.ok((await ttt("B", "read")).includes(body))
   const owed = sent(await ttt("A", "send", "B", "--", "answer me"))
-  assert.match((await call("B", ["ack", owed, "--", "my answer"])).stderr, new RegExp(`${owed} from A expects a reply; an ACK note is not sent`))
+  await assert.rejects(call("B", ["ack", owed]), (error: { code: number; stderr: string }) => error.code === 1 && error.stderr.includes(`${owed} from A expects a reply; ack does not answer it. Use: ttt reply ${owed}`))
+  assert.match(await ttt("A", "status", owed), /^B: unread /m, "refused ack leaves the receipt")
+  const noted = await call("B", ["ack", owed, "--", "my answer"])
+  assert.match(noted.stdout, new RegExp(`^queued ttt-\\S+ -> A \\(thread ${owed}\\)\\nacked ${owed}\\n$`))
+  assert.match(noted.stderr, new RegExp(`${owed} expected a reply; your note was sent as a reply\\. Next time use: ttt reply ${owed}`))
+  assert.match(await ttt("A", "thread", owed), /\(2 messages\)[^]*my answer/)
+  const fyi = sent(await ttt("A", "send", "B", "--no-reply", "--", "fyi"))
+  const ask = sent(await ttt("A", "send", "B", "--", "ask"))
+  await assert.rejects(call("B", ["ack", "--all"]), (error: { code: number; stdout: string; stderr: string }) => error.code === 1
+    && error.stdout.endsWith(`acked ${urgent}\nacked ${fyi}\n`) && error.stderr.includes(`skipped ${ask}: it expects a reply. Use: ttt reply ${ask}`))
+  await ttt("B", "reply", ask, "--", "done")
+  assert.equal(await ttt("B", "ack", "--all"), `acked ${ask}`, "ack --all after the reply")
   const retract = sent(await ttt("A", "send", "B", "--no-reply", "--", "please ignore"))
   assert.equal(await ttt("A", "cancel", retract), `cancelled ${retract} -> B`)
   assert.equal(await ttt("B", "read"), "ttt: no unread messages (1 cancelled).")
@@ -121,7 +132,7 @@ test("identity follows PID ancestry; a second pane is its own seat; a gui seat g
 })
 
 test("a waiter gets its reply directly, never pasted; empty waits time out honestly", async() => {
-  await ttt("A", "ack", "--all")
+  await ttt("A", "read")
   const asking = ttt("A", "send", "B", "--wait", "--timeout", "20", "--", "what is the answer?")
   await sleep(1_000)
   const question = sent(await ttt("B", "read"))

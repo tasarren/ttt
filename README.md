@@ -249,9 +249,12 @@ A window named like a command (`send`, `read`, `inbox`, `status`, `thread`, `thr
 `reply`, `whoami`, `rename`, `join`, `hook`, `setup`, `migrate`, `tmux`) needs the explicit `ttt send` form. The
 shorthand `ttt NAME -- MESSAGE` resolves the command first.
 
-Acking without a prior `ttt read` warns on stderr. The receipt is still marked acked. An ACK note is
-never delivered: acking with a note a message that expected a reply also warns on stderr and points at
-`ttt reply`, because the note stays in the acker's own mailbox.
+Acking without a prior `ttt read` warns on stderr. The receipt is still marked acked. Ack is for
+messages marked `reply: none needed`; its note normally stays in your own mailbox. For a message that
+expects a reply you have not sent, `ttt ack ID -- NOTE` sends NOTE as an in-thread reply to the sender
+first, then acks and warns to use `ttt reply` next time. `ttt ack ID` without a note is refused (exit 1,
+receipt unchanged). `ttt ack --all` never sends replies: it skips those messages, lists each with its
+`ttt reply` command on stderr, and exits 1.
 
 ## Commands
 
@@ -287,8 +290,8 @@ Ways to catch up. Reading marks messages read; triage does not:
 | `ttt read --gui` | Stamp this pane as a GUI seat (`@ttt_gui`): notification pastes are suppressed here and mail waits for a background `ttt read`. |
 | `ttt inbox [--count]` | Counts by state (unread/read/acked/superseded/cancelled). `--count` prints only the unread number. |
 | `ttt inbox --detail [--max N] [--from NAME]` | Headers + previews for the oldest unread. `--from` filters by sender. |
-| `ttt ack MESSAGE_ID [NOTE]` | Mark a message handled. The note needs no `--`. Board state only; nothing is sent. A note on a reply-expected message warns to use `ttt reply` instead. |
-| `ttt ack --all [-- NOTE]` | Ack every unacked message in your mailbox at once. |
+| `ttt ack MESSAGE_ID [NOTE]` | Mark a message handled. The note needs no `--`. Board state only, except for an unanswered reply-expected message: the note is sent as the reply first (warning on stderr), and without a note the ack is refused (exit 1). |
+| `ttt ack --all [-- NOTE]` | Ack every unacked message in your mailbox at once. Unanswered reply-expected messages are skipped and listed with their `ttt reply` command; exit 1 when any were skipped. |
 
 Ways to check what happened to something you sent, or to look at another agent's screen:
 

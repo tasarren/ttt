@@ -40,8 +40,8 @@ async function fixture(t: TestContext) {
   return { ...f, open }
 }
 const common = (db: BoardDatabase) => ({ v: 1, inputVersion: 1, resultVersion: 1, requestId: randomUUID(), incarnation: db.incarnation, configRevision: CONFIG, caller: { mode: "explicit" } } as const)
-function send(db: BoardDatabase, body: string, targets: ActorRef[] = [BOB], extra: { replaceKey?: string; ttlSeconds?: number } = {}): Extract<RequestV1, { op: "send" }> {
-  return { ...common(db), op: "send", input: { actor: ALICE, targets, body, subject: null, priority: "normal", replyExpected: true, replaceKey: extra.replaceKey ?? null, ttlSeconds: extra.ttlSeconds ?? null, audit: null } }
+function send(db: BoardDatabase, body: string, targets: ActorRef[] = [BOB], extra: { replaceKey?: string; ttlSeconds?: number; replyExpected?: boolean } = {}): Extract<RequestV1, { op: "send" }> {
+  return { ...common(db), op: "send", input: { actor: ALICE, targets, body, subject: null, priority: "normal", replyExpected: extra.replyExpected ?? true, replaceKey: extra.replaceKey ?? null, ttlSeconds: extra.ttlSeconds ?? null, audit: null } }
 }
 const read = (db: BoardDatabase, only: string[] | null = null): Extract<RequestV1, { op: "read" }> =>
   ({ ...common(db), op: "read", input: { actor: BOB, max: 10, latest: false, only, audit: { session: "Beta", window: "Bob" } } })
@@ -107,7 +107,7 @@ test("ACC-43/44 thread lifecycle: participation, closed replies, reopen-and-repl
 test("ACK-all 99/100/101 receipts chains into a successor only when work remains", async(t) => {
   for (const count of [99, 100, 101]) {
     const { db, mail } = await fixture(t)
-    for (let index = 0; index < count; index++) mail.execute(send(db, `bulk ${index}`))
+    for (let index = 0; index < count; index++) mail.execute(send(db, `bulk ${index}`, [BOB], { replyExpected: index % 2 === 0 }))
     let previousRequestId: string | null = null
     let requests = 0
     let acked = 0
@@ -115,14 +115,14 @@ test("ACK-all 99/100/101 receipts chains into a successor only when work remains
       const request: RequestV1 = { ...common(db), op: "ack-all", input: { actor: BOB, note: null, audit: null, previousRequestId } }
       const reply = mail.execute(request)
       requests++
-      const data = (reply.result as { data: { receipts: { messageId: string }[]; cursor: unknown } }).data
-      acked += data.receipts.length
+      const data = (reply.result as { data: { receipts: { messageId: string }[]; skipped: string[]; cursor: unknown } }).data
+      acked += data.receipts.length + data.skipped.length
       if (data.cursor === null) break
       previousRequestId = request.requestId
     }
-    assert.equal(acked, count, `every receipt is ACKed at ${count}`)
+    assert.equal(acked, count, `every receipt is ACKed or skipped (unanswered reply-expected) at ${count}`)
     assert.equal(requests, count <= 100 ? 1 : 2, `batch boundary at ${count}`)
-    assert.equal(db.read((tx) => tx.get<{ n: number }>(sql`select count(*) as n from receipts where recipient_id = ${BOB.teammateId} and state = 'acked'`)?.n), count)
+    assert.equal(db.read((tx) => tx.get<{ n: number }>(sql`select count(*) as n from receipts where recipient_id = ${BOB.teammateId} and state = 'acked'`)?.n), Math.floor(count / 2))
   }
 })
 

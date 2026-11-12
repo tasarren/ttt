@@ -62,7 +62,7 @@ test("ACC-28/29/30 through ttt migrate: dry run, import, refusals, interruption,
     // Imported identities use the daemon; imported receipt states survive.
     const states = rows(home, "select m.body, r.state from receipts r join messages m on m.id = r.message_id order by m.body")
     assert.deepEqual(states, [{ body: "already read", state: "acked" }, { body: "still unread", state: "unread" }])
-    const sent = await ttt(home, "--as", "Work:A", "send", "B", "--", "after import")
+    const sent = await ttt(home, "--as", "Work:A", "send", "B", "--no-reply", "--", "after import")
     assert.equal(sent.code, 0, sent.stderr)
     const read = await ttt(home, "--as", "Work:B", "read")
     assert.match(read.stdout, /still unread[\s\S]*after import/)

@@ -19,6 +19,10 @@ the `0.2.2` date records local release preparation, pending publication.
 
 - The daemon upgrades a v0.2.2 store in place on start: runtime bindings accept `claude`, `codex` and
   `opencode` kinds. Every row is kept, and v0.2.2 backups still restore.
+- `ttt ack` no longer drops an answer: on an unanswered reply-expected message, `ttt ack ID -- NOTE`
+  sends NOTE as the in-thread reply, then acks and warns to use `ttt reply`; without a note it exits 1
+  and leaves the receipt unchanged. `ttt ack --all` skips such messages, lists each with its
+  `ttt reply` command, and exits 1.
 
 ## [0.2.2] - 2026-11-11
 

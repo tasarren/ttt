@@ -40,7 +40,7 @@ creation never adopts or restarts a running window. Use `ttt tmux create --help`
 
 1. A line starting with `ttt:` appears in your input → run `ttt read` **once**.
 2. Handle every message in the batch.
-3. `ttt ack MESSAGE_ID -- 'short note'` for each one you handled. Never skip the ack. An ack is board state only: the note stays in your own mailbox and reaches nobody, so never put an answer in it.
+3. `ttt ack MESSAGE_ID -- 'short note'` for each one you handled. Never skip the ack. Ack is for messages marked `reply: none needed`; the note stays in your own mailbox. Acking an unanswered `needs reply` message sends the note as the reply with a warning, refuses without a note, and `ack --all` skips such messages (exit 1).
 4. Reply in-thread when an answer is owed: `ttt reply MESSAGE_ID -- 'your answer'`. Triage tags it: `(needs reply)` means open the batch and answer, `(no-reply)` means ack and move on. Reply first, then ack the original — the ack note is not the reply.
    Never start a new thread for an answer.
 

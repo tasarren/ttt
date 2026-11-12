@@ -1,7 +1,7 @@
 import { MessageKind, MessagePriority, ReceiptState } from "../model.ts"
 import {
   BULK_LIMIT, OperationCode, OperationError, actorRef, array, audit, boolean, canonicalJson, choice, digest, fail,
-  messageId, nullable, parseJson, parseObject, sequence, stamp, text, unique, uuid,
+  messageId, nullable, optional, parseJson, parseObject, sequence, stamp, text, unique, uuid,
 } from "./boundary.ts"
 import type { BodyV1, BulkCursorV1, IdentityViewV1, MessageHeaderV1, MessageViewV1, PageKeyV1, ReceiptViewV1, RequestV1, RetainedResultV1, ThreadSummaryV1, WaitDeadlineV1 } from "./boundary.ts"
 import { bodyReferences } from "./views.ts"
@@ -159,11 +159,13 @@ function decode(value: unknown): RetainedResultV1 {
       return { resultVersion: 1, op, kind, data: { receipt: r } }
     }
     case "ack-all": {
-      const d = parseObject(o["data"], ["actor", "receipts", "cursor"])
+      // Results retained before v0.2.3 have no `skipped` list.
+      const d = parseObject(o["data"], ["actor", "receipts", ...optional(o["data"], "skipped"), "cursor"])
       const actor = identityView(d["actor"])
       const list = unique(array(d["receipts"], receipt), (r) => r.messageId)
-      if (list.length > BULK_LIMIT || list.some((r) => r.recipientId !== actor.teammateId || r.state !== "acked")) fail(OperationCode.InvalidRequest)
-      return { resultVersion: 1, op, kind, data: { actor, receipts: list, cursor: cursor(d["cursor"], false) } }
+      const skipped = d["skipped"] === undefined ? [] : unique(array(d["skipped"], messageId), (id) => id)
+      if (list.length > BULK_LIMIT || skipped.length > BULK_LIMIT || list.some((r) => r.recipientId !== actor.teammateId || r.state !== "acked")) fail(OperationCode.InvalidRequest)
+      return { resultVersion: 1, op, kind, data: { actor, receipts: list, skipped, cursor: cursor(d["cursor"], false) } }
     }
     case "cancel": {
       const d = parseObject(o["data"], ["actor", "items", "cursor"])

@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto"
 
-import type { MessageHeaderV1, MessageViewV1, ReceiptViewV1, ThreadSummaryV1, WaitPolicyV1 } from "@ttt/board"
+import type { MessageHeaderV1, MessageViewV1, ReceiptViewV1, RetainedResultV1, ThreadSummaryV1, WaitPolicyV1 } from "@ttt/board"
 import { OptionScope, UserOption } from "@ttt/tmux"
 
 import { boundedInt, parseCommandArgs, splitAtTerminator } from "../args.ts"
-import { usageError } from "../cli-error.ts"
+import { CliError, usageError } from "../cli-error.ts"
 import type { Context, Handler } from "../context.ts"
 import { actorOf, actorOfOptional, query, registrationOf } from "../context.ts"
 import { actorInput, auditOf, claimWait, dispatch, ensureRegistered, finishWait, openWait, toBoardMessage, toReceipt, waitForArrival } from "./messages.ts"
+import { reply } from "./send.ts"
 
 interface PeekData {
   actor: { sessionId: string; teammateId: string; session: string; teammate: string }
@@ -174,33 +175,50 @@ export const ack: Handler = async(argv, ctx) => {
   const note = [...bareNote, ...(body ?? [])].join(" ") || null
   const prior = await receiptFor(ctx, messageId).catch(() => undefined)
   const wasUnread = prior?.state === "unread"
+  // Ack is for messages that need no reply. An unanswered one gets the note as its reply, sent first so a
+  // failed ack never loses the answer; without a note there is nothing to send.
+  const owed = await unanswered(ctx, messageId)
+  if (owed !== null) {
+    if (note === null) throw new CliError(`${messageId} from ${owed} expects a reply; ack does not answer it. Use: ttt reply ${messageId} -- 'MESSAGE'`)
+    await reply([messageId, "--", note], ctx)
+  }
   await dispatch(ctx, "ack", { actor: await actorInput(ctx), messageId, note, audit: auditOf(ctx) }, registrationOf(ctx)).then(async(executed) => {
     if (wasUnread) process.stderr.write("ttt: acked without read; the body was never marked read.\n")
-    const status = await queryStatus(ctx, messageId).catch(() => undefined)
-    if (note !== null && status?.message.replyExpected) process.stderr.write(replyLostInAck(status.message.sender.teammate, messageId))
     process.stdout.write(`acked ${messageId}\n`)
+    if (owed !== null) process.stderr.write(`ttt: ${messageId} expected a reply; your note was sent as a reply. Next time use: ttt reply ${messageId} -- 'MESSAGE' (ack is for messages marked reply: none needed).\n`)
     await executed.complete()
   })
+}
+
+/** The sender's name when `messageId` expects a reply that the caller has not sent yet, else null. */
+async function unanswered(ctx: Context, messageId: string): Promise<string | null> {
+  const status = await queryStatus(ctx, messageId).catch(() => undefined)
+  if (status?.message.replyExpected !== true) return null
+  const actor = await actorOf(ctx)
+  if (status.message.sender.teammateId === actor.teammateId) return null
+  // ponytail: thread query reads at most 1000 messages; a reply beyond that counts as missing (the note is then sent as one more reply).
+  const thread = await queryThread(ctx, messageId, true)
+  return thread.messages.some((item) => item.inReplyTo === messageId && item.sender.teammateId === actor.teammateId) ? null : status.message.sender.teammate
 }
 
 async function ackAll(ctx: Context, note: string | undefined): Promise<void> {
   let previousRequestId: string | null = null
   let any = false
+  let skipped = 0
   for (;;) {
     const input = { actor: await actorInput(ctx), note: note ?? null, audit: auditOf(ctx), previousRequestId }
     const { outcome, request, complete } = await dispatch(ctx, "ack-all", input, registrationOf(ctx))
-    const data = (outcome.result as { data: { receipts: { messageId: string }[]; cursor: unknown } }).data
+    const data = (outcome.result as Extract<RetainedResultV1, { op: "ack-all" }>).data
     for (const receipt of data.receipts) process.stdout.write(`acked ${receipt.messageId}\n`)
+    for (const id of data.skipped) process.stderr.write(`ttt: skipped ${id}: it expects a reply. Use: ttt reply ${id} -- 'MESSAGE'\n`)
     await complete()
     any ||= data.receipts.length > 0
+    skipped += data.skipped.length
     if (data.cursor === null) break
     previousRequestId = request.requestId
   }
-  if (!any) process.stdout.write("ttt: nothing to ack.\n")
-}
-
-function replyLostInAck(from: string, messageId: string): string {
-  return `ttt: ${messageId} from ${from} expects a reply; an ACK note is not sent. Answer with: ttt reply ${messageId} -- 'MESSAGE'\n`
+  if (!any && skipped === 0) process.stdout.write("ttt: nothing to ack.\n")
+  if (skipped > 0) throw new CliError(`${skipped} message(s) still expect a reply; ack --all does not answer them.`)
 }
 
 export const status: Handler = async(argv, ctx) => {
