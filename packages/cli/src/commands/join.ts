@@ -15,6 +15,10 @@ const USAGE = `usage: ttt join SESSION:TEAMMATE [--harness ${NATIVE_HARNESSES.jo
  * without tmux; inside a registered pane the pane already identifies the caller, so nothing changes.
  */
 export async function join(argv: string[], binPath: string): Promise<void> {
+  if (argv.includes("--help") || argv.includes("-h")) {
+    process.stdout.write(`${USAGE}\n`)
+    return
+  }
   const { values, positionals } = parseCommandArgs(argv, { harness: { type: "string" } } as const)
   const [target, ...extra] = positionals
   if (target === undefined || extra.length > 0) throw usageError(USAGE)

@@ -132,7 +132,7 @@ test("every root command answers --help locally without a runtime", async() => {
   const home = await scratch()
   await writeFile(join(home, "config.jsonc"), "{ oops", "utf8")
   const before = (await readdir(home)).sort()
-  for (const command of Object.keys(COMMAND_USAGE)) {
+  for (const command of [...Object.keys(COMMAND_USAGE), "join"]) {
     const out = await cli(home, { PATH: "", TMUX: "", TMUX_PANE: "" }, command, "--help")
     assert.match(out.stdout, /^usage: ttt /, command)
     assert.equal(out.stderr, "", command)

@@ -228,6 +228,9 @@ A Claude Code, Codex or OpenCode v2 chat can be a teammate without tmux:
    creating the session and teammate if missing. Repeating it changes nothing. A join from another
    chat moves the teammate there; its mail stays. A teammate held by a live tmux pane, or a chat
    already joined as someone else, fails `IDENTITY_CONFLICT`. Inside a registered pane it changes nothing.
+3. A teammate holds one joined chat; the last join wins. The displaced chat gets no notices until it
+   joins again. Claude `/clear` and forks start a new session ID, so run `ttt join` again there;
+   `--resume` keeps the ID and the binding.
 
 Callers resolve in this order: `--as`, the registered tmux pane, then the joined chat ID. A pane
 always wins over a chat ID.
