@@ -5,6 +5,21 @@ the `0.2.2` date records local release preparation, pending publication.
 
 ## [Unreleased]
 
+### Added
+
+- `ttt join SESSION:TEAMMATE [--harness claude|codex|opencode]` makes a Claude Code, Codex or OpenCode v2
+  chat a teammate without tmux, bound to its session ID. Commands then resolve the caller by `--as`, the
+  registered pane, then the joined chat. A later join from another chat moves the teammate; mail stays.
+- `ttt setup claude|codex|opencode [--project] [--remove]` installs or removes only the TTT prompt hook.
+  The OpenCode v2 plugin ships in the package.
+- `ttt hook HARNESS` prints one bounded unread notice before each prompt: names, counts and IDs only, never
+  a subject or body. It never changes receipts and always exits 0.
+
+### Changed
+
+- The daemon upgrades a v0.2.2 store in place on start: runtime bindings accept `claude`, `codex` and
+  `opencode` kinds. Every row is kept, and v0.2.2 backups still restore.
+
 ## [0.2.2] - 2026-11-11
 
 ### Changed

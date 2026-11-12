@@ -65,6 +65,9 @@ usage:
   ttt threads [--state open|closed|stale] [--with NAME] [--op NAME] [--max N] [--json]
   ttt whoami
   ttt rename NEWNAME                            rename yourself (alias: ttt whoami --rename NEWNAME)
+  ttt join SESSION:TEAMMATE [--harness H]       bind this claude|codex|opencode chat outside tmux
+  ttt setup claude|codex|opencode [--project] [--remove]   install or remove the prompt hook
+  ttt hook claude|codex|opencode                run by the installed hook: one unread notice
   ttt migrate [--dry-run] [--force] [--cleanup] [--backup]
   ttt daemon start|status|stop|restart           shared SQLite owner lifecycle
   ttt --daemon                                  run the owner in the foreground
@@ -91,10 +94,10 @@ Normal messages are queued. A target gets one notification per burst and reads t
 A pane stamped with "ttt read --gui" seats a GUI app that has no reader on its console; notification
 pastes are suppressed there and mail waits unread until a background "ttt read" picks it up. ACK is board state only; it sends nothing, and an ACK note on a message that expected a reply warns you to use "ttt reply" instead. Cancel retracts a message you sent from recipients who had not read it; the same --replace KEY you sent with retracts every pending one. Settings: ~/.ttt/config.jsonc
 Shorthand "ttt TARGET -- MESSAGE" sends; a window named like a command (send, read, inbox,
-status, thread, threads, cancel, broadcast, reply, whoami, rename, migrate, tmux, config) needs the explicit "ttt send" form.
+status, thread, threads, cancel, broadcast, reply, whoami, rename, join, setup, hook, migrate, tmux, config) needs the explicit "ttt send" form.
 Identity is automatic inside tmux (PID ancestry, then TMUX_PANE) and never uses the active window.
 Outside tmux, or to act as a known teammate deliberately, pass --as SESSION:TEAMMATE. It selects
-an existing teammate and never registers one.
+an existing teammate and never registers one. A chat joined with "ttt join" resolves after the pane.
 For create/tmux, --session alone selects a session outside tmux.
 "ttt inbox --from NAME" filters senders; it does not override your identity.
 Capture output is cleaned of TUI chrome (borders, spinners) unless --raw is passed.`

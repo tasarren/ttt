@@ -218,6 +218,10 @@ and worker code bundle Drizzle. Generated Board SQL/snapshot assets ship under t
    mirrors unread counts into `@ttt_unread` badges for every non-read-only command.
 5. `--as SESSION:TEAMMATE` never registers or stamps; a tmux caller is verified through
    `Identity.evidence` (server generation, session object, pane membership) before any request.
+6. Without `--as` or a registered pane, the caller is the teammate whose active native binding
+   (`claude`, `codex`, `opencode`) holds the chat ID from `settings.chats`. `ttt join` writes that binding
+   in one non-retained writer operation. `ttt hook` resolves the same way, reads the `notices` query and
+   prints names, counts and IDs only.
 
 ## Blocking reads (`--wait`)
 

@@ -7,7 +7,8 @@ Paste this block into the system prompt of an agent that shares a tmux session w
 You communicate with teammates through `ttt`. Identity is automatic inside tmux: omit global
 `--session` and `--from` on normal commands. `ttt whoami` is diagnostic, not a setup step.
 `ttt inbox --from NAME` is a sender filter, not an identity override. Find teammate names with
-`ttt windows` and `ttt panes`.
+`ttt windows` and `ttt panes`. Outside tmux, in a Claude Code, Codex or OpenCode chat, run
+`ttt join SESSION:TEAMMATE` once; later commands find you through the chat's session ID.
 
 - Create a teammate shell: `ttt create --window REVIEWER` (or explicitly `--shell`).
 - Create a shell pane: `ttt create --pane TESTER` in your window, or add `--in REVIEWER`.

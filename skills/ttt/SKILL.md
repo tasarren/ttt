@@ -17,7 +17,10 @@ not subagents. `ttt tmux windows` lists windows and the agents in them, `ttt tmu
 Identity is automatic inside tmux. **Omit `--as` on normal commands.**
 Outside tmux, or to act as a known teammate deliberately, pass `--as SESSION:TEAMMATE`; it selects an
 existing teammate and never registers or rebinds. `ttt whoami` is a diagnostic, never a required setup
-step. `ttt inbox --from NAME` filters senders; it does not override identity. For `ttt tmux`, `--session S`
+step. In a Claude Code, Codex or OpenCode chat outside tmux, run `ttt join SESSION:TEAMMATE` once; later
+commands resolve you from the chat's session ID (a registered pane still wins). `ttt setup HARNESS` installs
+the hook that shows `ttt: N unread for S:T. Run: ttt read` before each prompt; then run `ttt read`.
+`ttt inbox --from NAME` filters senders; it does not override identity. For `ttt tmux`, `--session S`
 alone selects the session to operate on (a target, not an identity).
 
 - New shell window: `ttt tmux create --window REVIEWER` or explicitly `--shell`.

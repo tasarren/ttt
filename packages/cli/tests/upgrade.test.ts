@@ -131,7 +131,8 @@ test("a packed v0.2.0 home upgrades offline, keeps receipts and survives backup 
     const [tarball] = (await readdir(pack)).filter((name) => name.endsWith(".tgz"))
     assert.ok(tarball !== undefined)
     const entries = (await exec("tar", ["-tzf", join(pack, tarball)])).stdout.split("\n")
-    for (const asset of ["package/dist/ttt.mjs", "package/dist/database.mjs", "package/dist/daemon-worker.mjs", "package/skills/ttt/SKILL.md"]) {
+    for (const asset of ["package/dist/ttt.mjs", "package/dist/database.mjs", "package/dist/daemon-worker.mjs", "package/skills/ttt/SKILL.md",
+      "package/opencode-plugin/index.mjs", "package/opencode-plugin/package.json"]) {
       assert.ok(entries.includes(asset), asset)
     }
     assert.deepEqual(entries.filter((entry) => entry.endsWith("/migration.sql")).sort(),
