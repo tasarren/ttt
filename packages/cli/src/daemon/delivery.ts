@@ -2,6 +2,7 @@ import { DELIVERY_RECIPIENT_LIMIT } from "@ttt/board"
 import type { DeliveryAttempt, DeliveryJob, DeliveryResult, DeliveryWindows } from "@ttt/board"
 import { OptionScope, Tmux, UserOption, createRunner } from "@ttt/tmux"
 import type { TmuxBindingEvidence, TmuxOptions } from "@ttt/tmux"
+import { WAKE_TIMEOUT_MS, wakeChat } from "./wake.ts"
 
 export const DeliveryKind = { Ready: "ready", Gui: "gui" } as const
 export type DeliveryKind = (typeof DeliveryKind)[keyof typeof DeliveryKind]
@@ -82,6 +83,10 @@ type SchedulerOptions = {
   /** Runs one delivery job on the writer with daemon-stamped live sockets and clock. */
   post: (job: DeliveryJob) => Promise<DeliveryResult>
   windows: DeliveryWindows
+  /** `tmux.enabled`: paste into pane seats. */
+  panes: boolean
+  /** `wake.enabled`: wake routed chats first (REQ-34, REQ-40). */
+  wake: boolean
   tmux: TmuxOptions
   timing?: { sampleMs?: number; samples?: number; capMs?: number }
 }
@@ -104,6 +109,8 @@ export class DeliveryScheduler {
   private timer: NodeJS.Timeout | undefined
   private claiming: Promise<void> | null = null
   private again = false
+  /** Last wake failure per chat binding: REQ-38 logs a repeated failure once until a wake accepts again. */
+  private readonly failing = new Map<string, string>()
 
   constructor(options: SchedulerOptions) {
     this.options = options
@@ -136,7 +143,8 @@ export class DeliveryScheduler {
   }
 
   private async claim(): Promise<void> {
-    const result = await this.options.post({ op: "claim", windows: this.options.windows, recipients: DELIVERY_RECIPIENT_LIMIT - this.attempts.size })
+    const result = await this.options.post({ op: "claim", windows: this.options.windows, recipients: DELIVERY_RECIPIENT_LIMIT - this.attempts.size,
+      panes: this.options.panes, wake: this.options.wake })
     if (result.op !== "claim" || this.stopping.signal.aborted) return
     clearTimeout(this.timer)
     if (result.nextMs !== null) this.timer = setTimeout(() => { this.kick() }, Math.max(0, result.nextMs - Date.now()))
@@ -153,8 +161,24 @@ export class DeliveryScheduler {
     const finish = async(accepted: string[], rest: "retry" | "drop"): Promise<void> => {
       await this.options.post({ op: "finish", token: attempt.token, bindingId: attempt.bindingId, accepted, rest })
     }
+    if (attempt.wake !== null) {
+      try {
+        await wakeChat(attempt.wake, noticeText(attempt), attempt.urgent, attempt.token, AbortSignal.any([this.stopping.signal, AbortSignal.timeout(WAKE_TIMEOUT_MS)]))
+        this.failing.delete(attempt.bindingId)
+        await finish(attempt.refs, "drop")
+        return
+      } catch(error) {
+        if (this.stopping.signal.aborted) { await finish([], "retry"); return }
+        const reason = error instanceof Error ? error.message : String(error)
+        if (this.failing.get(attempt.bindingId) !== reason) process.stderr.write(`ttt: wake for ${attempt.recipient} refused: ${reason}\n`)
+        this.failing.set(attempt.bindingId, reason)
+        // REQ-38: the mail stays unread for the hook notice. ponytail: no pane drops the work instead of
+        // retrying a dead route every 2 s; the next arrival wakes again.
+        if (attempt.descriptor === null) { await finish([], "drop"); return }
+      }
+    }
     try {
-      const seat = JSON.parse(attempt.descriptor) as Descriptor
+      const seat = JSON.parse(attempt.descriptor!) as Descriptor
       const delivery = new Delivery(new Tmux(this.options.tmux, createRunner({ socketPath: seat.server.socketPath })), this.options.timing)
       const prepared = await delivery.prepare(seat.pane.id, AbortSignal.any([this.stopping.signal, AbortSignal.timeout(PREPARE_TIMEOUT_MS)]), !attempt.urgent)
       // The stored binding names one server generation and session object; a reused pane ID elsewhere refuses.

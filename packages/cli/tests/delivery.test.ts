@@ -6,6 +6,9 @@ import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
+import { createServer } from "node:http"
+import { createServer as createNetServer } from "node:net"
+import type { AddressInfo } from "node:net"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -276,3 +279,92 @@ test("pacing above the five second floor still completes one paste", async() => 
     db.close()
   } finally { await dispose(home) }
 }, 60_000)
+
+test("ACC-62/63/66 a routed chat is woken instead of pasted; a refusal logs once and falls back to the pane; wake.enabled false pastes", async() => {
+  const { home, incarnation } = await seededHome()
+  const { socket, tmux, a, b } = await twinServer("wake")
+  const requests: { url: string; auth: string; body: { id: string; text: string; delivery: string } }[] = []
+  let answer = 200
+  const service = createServer((req, res) => {
+    let text = ""
+    req.on("data", (chunk: Buffer) => { text += chunk.toString() })
+    req.on("end", () => { requests.push({ url: req.url ?? "", auth: req.headers.authorization ?? "", body: JSON.parse(text) as never }); res.statusCode = answer; res.end() })
+  })
+  await new Promise<void>((resolve) => service.listen(0, "127.0.0.1", resolve))
+  const fake = join(home, "fake")
+  const control = createNetServer()
+  const path = process.env["PATH"]
+  try {
+    await mkdir(join(fake, "app-server-control"), { recursive: true })
+    await writeFile(join(fake, "service.json"), JSON.stringify({ url: `http://127.0.0.1:${(service.address() as AddressInfo).port}`, password: "pw-secret" }), { mode: 0o600 })
+    await writeFile(join(fake, "codex"), `#!/bin/sh\necho "$CODEX_HOME $*" >> ${fake}/calls\n[ -f ${fake}/fail ] && exit 1\necho "Queued message"\n`, { mode: 0o755 })
+    const db = await bindAlice(home, tmux, a)
+    const { server, session, pane } = await tmux.identity.evidence(b)
+    const chat = (kind: string, id: string, route: object) => { db.exec(`update runtime_bindings set active=0 where teammate_id='${ALICE.teammateId}' and kind<>'tmux';
+      insert into runtime_bindings (id,teammate_id,kind,descriptor,active,created_at,route) values ('${randomUUID()}','${ALICE.teammateId}','${kind}','${id}',1,'2026-11-11T00:00:00.000Z','${canonicalJson(route)}')`) }
+    chat("opencode", "o1", { registration: join(fake, "service.json") })
+    db.exec(`insert into runtime_bindings (id,teammate_id,kind,descriptor,active,created_at) values ('${randomUUID()}','${BOB.teammateId}','tmux',
+      '${canonicalJson({ version: 1, kind: "tmux", server, session: { id: session.id, created: session.created }, pane })}',1,'2026-11-11T00:00:00.000Z')`)
+    process.env["PATH"] = `${fake}:${path ?? ""}`
+    let store = { incarnation, configRevision: status(await ttt(home, "daemon", "start")).configRevision }
+    const post = async(to: typeof ALICE, priority = "normal"): Promise<string> => {
+      const peer = connect(home)
+      const from = to === ALICE ? BOB : ALICE
+      peer.send({ ...send(store, ""), callId: randomUUID(), input: { ...send(store, "").input, actor: from, targets: [to], subject: "SUBJ", body: "BODY-SECRET", priority } })
+      const done = (await peer.next()) as { result: { data: { message: { messageId: string } } } }
+      peer.end()
+      return done.result.data.message.messageId
+    }
+    const notified = async(id: string): Promise<void> => {
+      const row = () => db.prepare("select notified_at as n, state from receipts where message_id=?").get(id) as { n: string | null; state: string }
+      for (const deadline = Date.now() + 15_000; row().n === null && Date.now() < deadline;) await sleep(100)
+      assert.deepEqual([row().n !== null, row().state], [true, "unread"], `${id} notified, never read`)
+    }
+    const log = async() => (await readFile(join(home, "logs", "daemon.log"), "utf8")).split("\n").filter((line) => line.includes("wake for Alice"))
+
+    // ACC-62: normal queues, urgent steers, each with the notice text only; P (Bob) keeps the paste; A's pane stays clean.
+    await notified(await post(ALICE))
+    await notified(await post(ALICE, "urgent"))
+    await notified(await post(BOB))
+    assert.deepEqual(requests.map((r) => [r.url, r.auth, r.body.delivery]), [["/api/session/o1/synthetic", `Basic ${Buffer.from("opencode:pw-secret").toString("base64")}`, "queue"],
+      ["/api/session/o1/synthetic", requests[0]!.auth, "steer"]])
+    assert.match(requests[0]!.body.text, /^ttt: 1 new from Bob\(1\); 1 unread\. Run: ttt read$/)
+    assert.ok(requests.every((r) => !/SUBJ|BODY-SECRET/.test(r.body.text)), "never subject or body")
+    assert.match(await screenOf(socket, b), /ttt: 1 new from Alice\(1\)/)
+    assert.doesNotMatch(await screenOf(socket, a), /ttt:/)
+    answer = 500
+    await notified(await post(ALICE))
+    await notified(await post(ALICE))
+    assert.equal((await screenOf(socket, a)).match(/ttt: 1 new from Bob/g)?.length, 2, "refused wakes fall back to the pane")
+    assert.deepEqual(await log(), ["ttt: wake for Alice refused: OpenCode service answered HTTP 500"], "logged once per binding")
+
+    // ACC-63: codex queue with the stored CODEX_HOME and cwd; exit 1 and a missing control socket refuse.
+    chat("codex", "t1", { codexHome: fake, cwd: "/work" })
+    await new Promise<void>((resolve) => control.listen(join(fake, "app-server-control", "app-server-control.sock"), resolve))
+    await notified(await post(ALICE))
+    await writeFile(join(fake, "fail"), "")
+    await notified(await post(ALICE))
+    await new Promise((resolve) => control.close(resolve))
+    await notified(await post(ALICE))
+    assert.deepEqual((await readFile(join(fake, "calls"), "utf8")).split("\n").filter(Boolean).map((line) => line.replace(/--message .*/, "--message")),
+      Array(2).fill(`${fake} queue --thread t1 --cd /work --message`), "no call without the control socket")
+    assert.deepEqual((await log()).slice(1), ["ttt: wake for Alice refused: codex queue failed (1)", `ttt: wake for Alice refused: no Codex app-server control socket at ${join(fake, "app-server-control", "app-server-control.sock")}`])
+    const logged = await readFile(join(home, "logs", "daemon.log"), "utf8")
+    assert.ok(!/pw-secret|BODY-SECRET/.test(logged), "no secret or body in the log")
+
+    // ACC-66: wake off; the routed chat is never called and the pane gets the v0.2.3 paste.
+    await rm(join(fake, "fail"))
+    await ttt(home, "daemon", "stop")
+    await writeFile(join(home, "config.json"), JSON.stringify({ notifySeconds: 1, wake: { enabled: false }, tmux: { inputSettleMs: 0, postPasteMs: 10, enterPresses: 1, postSendMs: 10 } }))
+    store = { incarnation, configRevision: status(await ttt(home, "daemon", "start")).configRevision }
+    const calls = await readFile(join(fake, "calls"), "utf8")
+    await notified(await post(ALICE))
+    assert.equal(await readFile(join(fake, "calls"), "utf8"), calls)
+    assert.equal((await screenOf(socket, a)).match(/ttt: 1 new from Bob/g)?.length, 5, "four refusals and the wake-off send pasted")
+    db.close()
+  } finally {
+    process.env["PATH"] = path
+    service.close()
+    await dispose(home)
+  }
+}, 120_000)

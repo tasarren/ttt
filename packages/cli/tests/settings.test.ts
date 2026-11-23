@@ -50,7 +50,8 @@ test("config precedence, validation and semantic revision; diagnostics never wri
   await config(join(parent, "missing"), "show")
   assert.deepEqual(await readdir(parent), [], "diagnostics create no home")
   for (const [text, pattern] of [["{\"notifySeconds\": -1}", /notifySeconds must be/], ["{\"tmux\": {\"enterPreses\": 1}}", /unknown setting "tmux\.enterPreses"/],
-    ["{\"readMax\": 1001}", /readMax must be an integer from 0 to 1000/], ["{\"tmux\": {\"badges\": \"yes\"}}", /tmux\.badges must be true or false/]] as const) {
+    ["{\"readMax\": 1001}", /readMax must be an integer from 0 to 1000/], ["{\"tmux\": {\"badges\": \"yes\"}}", /tmux\.badges must be true or false/],
+    ["{\"wake\": {\"warnSeconds\": 9}}", /wake\.warnSeconds must be an integer from 10 to 86400/], ["{\"wake\": {\"enabled\": 1}}", /wake\.enabled must be true or false/]] as const) {
     await assert.rejects(resolveSettings({ TTT_HOME: await home({ "config.jsonc": text }) }), exit2(pattern))
   }
   const revision = async(files: Record<string, string>, env: NodeJS.ProcessEnv = {}): Promise<string> => (await daemonSettings({ ...env, TTT_HOME: await home(files) })).configRevision
@@ -58,6 +59,7 @@ test("config precedence, validation and semantic revision; diagnostics never wri
   assert.equal(await revision({}, { PATH: "/elsewhere", TMUX_PANE: "%9" }), base)
   assert.equal(await revision({ "config.json": "{\"notifySeconds\": 20}" }), base, "explicit defaults are not a change")
   assert.notEqual(await revision({ "config.jsonc": "{\"notifySeconds\": 9}" }), base)
+  assert.notEqual(await revision({ "config.jsonc": "{\"wake\": {\"enabled\": false}}" }), base, "REQ-40 wake is daemon configuration")
 })
 
 test("legacy settings copy publishes supported values once and never replaces config", async() => {

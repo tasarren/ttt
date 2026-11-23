@@ -104,12 +104,18 @@ const RETRY_CAP_MS = 2000
 /** Batch windows from the daemon's validated settings; a teammate name override wins over the default. */
 export type DeliveryWindows = { seconds: number; overrides: Record<string, number> }
 export type DeliveryJob =
-  | { op: "claim"; windows: DeliveryWindows; recipients: number }
+  /** `panes`: tmux delivery is on; `wake`: chats with a stored route are woken (REQ-34, REQ-40). */
+  | { op: "claim"; windows: DeliveryWindows; recipients: number; panes: boolean; wake: boolean }
   | { op: "finish"; token: string; bindingId: string; accepted: string[]; rest: "retry" | "drop" }
   | { op: "reset" }
-/** One claimed attempt: exact seat descriptor, referenced message IDs and the summary to paste. */
+/** A routed chat binding: its kind, chat ID and stored route address (REQ-37). */
+export type DeliveryWake = { kind: string; chat: string; route: string }
+/**
+ * One claimed attempt: the chat to wake and/or the exact pane seat, referenced message IDs and the summary.
+ * `bindingId` is the chat binding when `wake` is set, else the pane binding.
+ */
 export type DeliveryAttempt = {
-  token: string; bindingId: string; descriptor: string; recipient: string; urgent: boolean
+  token: string; bindingId: string; descriptor: string | null; wake: DeliveryWake | null; recipient: string; urgent: boolean
   refs: string[]; senders: { name: string; count: number }[]; unreadTotal: number
 }
 export type DeliveryResult =
@@ -164,10 +170,15 @@ function claim(tx: BoardTransaction, job: Extract<DeliveryJob, { op: "claim" }>,
     where r.message_id=deliveries.message_id and r.recipient_id=deliveries.recipient_id and r.state='unread') returning 1`).length
   const busy = tx.get<{ n: number }>(sql`select count(distinct recipient_id) as n from deliveries where token is not null`)?.n ?? 0
   let free = Math.min(job.recipients, DELIVERY_RECIPIENT_LIMIT) - busy
-  const candidates = tx.all<{ recipient_id: string; name: string; binding_id: string; descriptor: string }>(sql`select distinct d.recipient_id,
-    t.name, b.id as binding_id, b.descriptor from deliveries d join teammates t on t.id=d.recipient_id
-    join runtime_bindings b on b.teammate_id=d.recipient_id and b.active=1 and b.kind='tmux'
-    where d.recipient_id not in (select recipient_id from deliveries where token is not null)`)
+  // REQ-32: at most one active pane and one active chat binding per teammate, so each join adds at most one row.
+  const candidates = tx.all<{ recipient_id: string; name: string; pane_id: string | null; descriptor: string | null
+    chat_id: string | null; kind: string | null; chat: string | null; route: string | null }>(sql`select distinct d.recipient_id, t.name,
+    p.id as pane_id, p.descriptor, c.id as chat_id, c.kind, c.descriptor as chat, c.route
+    from deliveries d join teammates t on t.id=d.recipient_id
+    left join runtime_bindings p on p.teammate_id=d.recipient_id and p.active=1 and p.kind='tmux' and ${job.panes ? 1 : 0}=1
+    left join runtime_bindings c on c.teammate_id=d.recipient_id and c.active=1 and c.kind<>'tmux' and c.route is not null and ${job.wake ? 1 : 0}=1
+    where (p.id is not null or c.id is not null)
+    and d.recipient_id not in (select recipient_id from deliveries where token is not null)`)
   const attempts: DeliveryAttempt[] = []
   let nextMs: number | null = expiry
   for (const c of candidates) {
@@ -190,13 +201,15 @@ function claim(tx: BoardTransaction, job: Extract<DeliveryJob, { op: "claim" }>,
     if (due.length === 0 || free <= 0) continue
     free--
     const token = randomUUID()
-    tx.run(sql`update deliveries set token=${token}, binding_id=${c.binding_id} where recipient_id=${c.recipient_id}
+    const bindingId = (c.chat_id ?? c.pane_id)!
+    tx.run(sql`update deliveries set token=${token}, binding_id=${bindingId} where recipient_id=${c.recipient_id}
       and message_id in (select value from json_each(${JSON.stringify(due.map((row) => row.id))}))`)
     const senders = new Map<string, number>()
     for (const row of due) senders.set(row.sender, (senders.get(row.sender) ?? 0) + 1)
     const unreadTotal = tx.get<{ n: number }>(sql`select count(*) as n from receipts r join messages m on m.id=r.message_id
       where ${eligibleReceipt(c.recipient_id, now)}`)?.n ?? 0
-    attempts.push({ token, bindingId: c.binding_id, descriptor: c.descriptor, recipient: c.name, urgent: due.some((row) => row.urgent === 1),
+    const wake = c.chat_id === null ? null : { kind: c.kind!, chat: c.chat!, route: c.route! }
+    attempts.push({ token, bindingId, descriptor: c.descriptor, wake, recipient: c.name, urgent: due.some((row) => row.urgent === 1),
       refs: due.map((row) => row.id), senders: [...senders].map(([name, count]) => ({ name, count })), unreadTotal })
   }
   return { result: { op: "claim", attempts, nextMs }, changed: settled > 0 || removed > 0 || attempts.length > 0 }

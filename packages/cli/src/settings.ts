@@ -44,6 +44,8 @@ export interface Settings {
   path: string | undefined
   /** Harness chat session IDs this process runs under; `ttt join` binds one, later commands resolve it. */
   chats: { harness: ChatKind; chat: string }[]
+  /** Native wake (REQ-40) and the sender warning delay in seconds (REQ-39). */
+  wake: { enabled: boolean; warnSeconds: number }
   /** Where `ttt join` finds a chat's wake route (REQ-37): OpenCode's state folder and `CODEX_HOME`. */
   routeHomes: { opencodeState: string; codexHome: string }
 }
@@ -88,7 +90,7 @@ export async function daemonSettings(env: NodeJS.ProcessEnv = process.env): Prom
     { bin: preset.bin, ready: { source: preset.ready.source, flags: preset.ready.flags },
       limited: preset.limited ? { source: preset.limited.source, flags: preset.limited.flags } : null }]))
   const effective = { notifySeconds: settings.notifySeconds, notifyOverrides: settings.notifyOverrides,
-    readMax: settings.readMax, wait: settings.wait, capture: settings.capture, tmux: settings.tmux,
+    readMax: settings.readMax, wait: settings.wait, capture: settings.capture, tmux: settings.tmux, wake: settings.wake,
     harnesses: { declared, defaultName: settings.harnesses.defaultName ?? null } }
   return { home: settings.home, configRevision: createHash("sha256").update(canonicalJson(effective)).digest("hex") }
 }
@@ -107,6 +109,7 @@ export function defaultSettings(home: string): Settings {
     currentPane: undefined,
     path: undefined,
     chats: [],
+    wake: { enabled: true, warnSeconds: 300 },
     routeHomes: { opencodeState: join(homedir(), ".local", "state", "opencode"), codexHome: join(homedir(), ".codex") },
   }
 }
@@ -149,10 +152,11 @@ export function applySettings(defaults: Settings, file: string, text: string): S
   if (errors[0]) {
     throw new CliError(`${file}: ${printParseErrorCode(errors[0].error)} at offset ${errors[0].offset}`, 2)
   }
-  const root = section(raw, file, "settings", ["notifySeconds", "notifyOverrides", "readMax", "staleMinutes", "wait", "capture", "tmux", "harnesses"])
+  const root = section(raw, file, "settings", ["notifySeconds", "notifyOverrides", "readMax", "staleMinutes", "wait", "capture", "tmux", "harnesses", "wake"])
   const wait = section(root["wait"], file, "wait", ["seconds", "maxSeconds", "maxIdle"])
   const capture = section(root["capture"], file, "capture", ["lines", "maxLines"])
   const tmux = section(root["tmux"], file, "tmux", ["enabled", "inputSettleMs", "postPasteMs", "enterPresses", "postSendMs", "badges"])
+  const wake = section(root["wake"], file, "wake", ["enabled", "warnSeconds"])
   const int = (value: unknown, path: string, fallback: number, max?: number): number => positiveInt(value, file, path, fallback, max)
   const atLeastOne = (value: unknown, path: string, fallback: number, max?: number): number => {
     const parsed = int(value, path, fallback, max)
@@ -191,6 +195,7 @@ export function applySettings(defaults: Settings, file: string, text: string): S
     },
     tmux: pacing,
     harnesses: parseHarnesses(root["harnesses"], file),
+    wake: { enabled: bool(wake["enabled"], file, "wake.enabled", defaults.wake.enabled), warnSeconds: warnSeconds(wake["warnSeconds"], file, defaults.wake.warnSeconds) },
     currentPane: defaults.currentPane,
     path: defaults.path,
     chats: defaults.chats,
@@ -237,6 +242,19 @@ function notifyOverrides(value: unknown, file: string): Record<string, number> {
     overrides[name] = positiveInt(seconds, file, `notifyOverrides.${name}`, 0, MAX_SECONDS)
   }
   return overrides
+}
+
+function warnSeconds(value: unknown, file: string, fallback: number): number {
+  if (value === undefined) return fallback
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 10 || value > 86_400) {
+    throw new CliError(`${file}: wake.warnSeconds must be an integer from 10 to 86400`, 2)
+  }
+  return value
+}
+
+/** The daemon's environment with the chat's `CODEX_HOME`, for `codex queue` (REQ-37). */
+export function codexEnv(codexHome: string): NodeJS.ProcessEnv {
+  return { ...process.env, CODEX_HOME: codexHome }
 }
 
 function bool(value: unknown, file: string, path: string, fallback: boolean): boolean {

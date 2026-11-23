@@ -91,7 +91,7 @@ test("ACC-27 writer-owned delivery work keeps original batch times and completes
   const T = Date.parse(NOW)
   const at = (ms: number) => { wall.ms = T + 5000 + ms }
   const job = (value: DeliveryJob, live: string[] = []) => mail.delivery(value, ctx("delivery", live))
-  const claim = (live: string[] = []) => job({ op: "claim", windows: { seconds: 60, overrides: { Alice: 10 } }, recipients: 4 }, live) as Extract<DeliveryResult, { op: "claim" }>
+  const claim = (live: string[] = []) => job({ op: "claim", windows: { seconds: 60, overrides: { Alice: 10 } }, recipients: 4, panes: true, wake: true }, live) as Extract<DeliveryResult, { op: "claim" }>
   const rows = () => db.read((tx) => tx.all<{ message_id: string; batch_ms: number; retry_ms: number | null; token: string | null }>(sql`select message_id, batch_ms, retry_ms, token from deliveries where recipient_id=${ALICE.teammateId} order by batch_ms, message_id`))
   const receipt = (id: string) => db.read((tx) => tx.get<{ state: string; notified_at: string | null }>(sql`select state, notified_at from receipts where message_id=${id} and recipient_id=${ALICE.teammateId}`))
 

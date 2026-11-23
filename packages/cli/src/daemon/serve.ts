@@ -31,8 +31,9 @@ async function deliveryScheduler(revision: string, post: (job: DeliveryJob) => P
     process.stderr.write("ttt: config changed since daemon start; active delivery is off until restart\n")
     return null
   }
-  if (!settings.tmux.enabled) return null
-  return new DeliveryScheduler({ post, tmux: settings.tmux, windows: { seconds: settings.notifySeconds, overrides: settings.notifyOverrides } })
+  if (!settings.tmux.enabled && !settings.wake.enabled) return null
+  return new DeliveryScheduler({ post, tmux: settings.tmux, panes: settings.tmux.enabled, wake: settings.wake.enabled,
+    windows: { seconds: settings.notifySeconds, overrides: settings.notifyOverrides } })
 }
 
 /** Owns sockets and worker lifetimes; bootstrap's ownership connection outlives every resource here. */

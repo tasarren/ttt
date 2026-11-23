@@ -459,6 +459,7 @@ vocabulary (agent, seat, scratch name) is stated in
     "postSendMs": 300,
     "badges": true          // mirror unread counts into the @ttt_unread window option
   },
+  "wake": { "enabled": true, "warnSeconds": 300 },
   "harnesses": {
     "opencode2": { "default": true }, // shipped v2 preset; bin and ready regex inherited
     "opencode":  {},                  // shipped v1 preset
@@ -485,6 +486,8 @@ vocabulary (agent, seat, scratch name) is stated in
 | `tmux.enterPresses` | integer | `3` | See above. |
 | `tmux.postSendMs` | integer | `300` | See above. |
 | `tmux.badges` | boolean | `true` | Mirror unread counts into the `@ttt_unread` window option after each command. |
+| `wake.enabled` | boolean | `true` | Set to `false` to disable native wake for this TTT home. This does not disable pane delivery or prompt hooks. |
+| `wake.warnSeconds` | integer 10–86,400 | `300` | Reserved for the sender warning delay in seconds. No sender warning uses this value yet. |
 | `harnesses` | object | absent | The harnesses `open` may start. Absent: every shipped preset (`claude`, `opencode`, `opencode2`, `codex`) is allowed and none is the default. Present: only declared names are allowed. Per entry: `bin` (string, default the preset's command; required without a preset), `ready` (string regex, default the preset's regex; required without a preset; invalid -> exit 2, `harnesses.NAME.ready is not a valid regular expression: ...`), `default` (boolean; exactly one true, else exit 2, `harnesses: 0 marked default; set harnesses.NAME.default to true on one of them` or `harnesses: 2 marked default: claude, codex; only one may be`), `limited` (string regex, placeholder: a screen line meaning the harness is out of tokens; no preset ships one yet and nothing matches against it). Unknown key -> `unknown setting "harnesses.claude.foo"`. Empty object -> `harnesses declares nothing; remove the section to allow the shipped presets`. Overriding `ready` drops the preset's note. |
 
 ## Tmux setup

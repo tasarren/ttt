@@ -5,6 +5,15 @@ the `0.2.2` and `0.2.3` dates record local release preparation, pending publicat
 
 ## [Unreleased]
 
+### Added
+
+- The daemon asks joined OpenCode and Codex chats with a stored wake route to queue a notice. For
+  `--urgent` mail, it asks OpenCode to steer the current turn. Codex still queues and requires its
+  app-server control socket. The notice has no message subject or body.
+- `wake.enabled` defaults to `true`. Set it to `false` to skip native wake attempts without disabling
+  pane delivery or prompt hooks. `wake.warnSeconds` accepts integers from 10 to 86,400 and defaults
+  to 300 seconds. No sender warning uses it yet.
+
 ### Changed
 
 - The daemon upgrades v0.2.3 stores to schema 5 and preserves existing chat bindings. `ttt join` saves
@@ -13,6 +22,10 @@ the `0.2.2` and `0.2.3` dates record local release preparation, pending publicat
 - If no OpenCode service registration serves the chat, `ttt join` can still join it and prints
   `no OpenCode service registration serves this chat; it gets no native wake`.
 - When `ttt join --replace` replaces a Claude Code chat, it removes that chat's trigger and `.fired` files.
+- If a wake route accepts the notice, the daemon skips the pane paste. If it refuses, the daemon logs
+  `ttt: wake for NAME refused: REASON` and tries a bound pane if tmux delivery is enabled. A wake or
+  pane paste does not mark the mail as read. Without either, the next prompt hook can still show an
+  unread notice.
 
 ## [0.2.3] - 2026-11-23
 
