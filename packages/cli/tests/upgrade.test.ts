@@ -32,10 +32,11 @@ const run = async(bin: string, args: string[], env: NodeJS.ProcessEnv, cwd: stri
 }
 
 /**
- * ACC-40/48 body: a schema 1, 2 or 3 store and its backup upgrade on daemon start.
+ * ACC-40/48/61 body: a schema 1 to 4 store and its backup upgrade on daemon start. A v0.2.3 (schema 4) joined
+ * Claude chat keeps route null until it joins again.
  * Runs against the source bin here and the packed bin in the release test.
  */
-async function upgradesStore(bin: string, version: 1 | 2 | 3): Promise<void> {
+async function upgradesStore(bin: string, version: 1 | 2 | 3 | 4): Promise<void> {
   const home = await mkdtemp(join(tmpdir(), "ttt-acc40-"))
   const path = join(home, "ttt.sqlite")
   const [initial, ...later] = readMigrationFiles({ migrationsFolder: fileURLToPath(new URL("../../board/migrations/", import.meta.url)) })
@@ -65,10 +66,12 @@ async function upgradesStore(bin: string, version: 1 | 2 | 3): Promise<void> {
   for (const [n, step] of later.slice(0, version - 1).entries()) {
     v1.exec(`${step.sql.join("\n")}; update store_meta set schema_version = ${n + 2}, min_reader_version = ${n + 2}, schema_digest = '${step.hash}'`)
   }
+  if (version === 4) v1.exec(`insert into runtime_bindings values ('${randomUUID()}','${bob}','claude','c-old',1,'${at}')`)
   v1.close()
   const tables = ["sessions", "messages", "message_recipients", "receipts", "mailbox_sequences", "runtime_bindings", "deliveries", "operation_results"]
-  const fingerprint = (db: DatabaseSync): string => createHash("sha256").update(JSON.stringify([...tables.map((table) => db.prepare(`select * from ${table} order by 1, 2`).all()),
-    db.prepare("select id, session_id, name, origin from teammates order by id").all(), db.prepare("select id, creator_session_id, subject, created_at from threads order by id").all()])).digest("hex")
+  const fingerprint = (db: DatabaseSync): string => createHash("sha256").update(JSON.stringify([...tables.map((table) =>
+    db.prepare(`select ${table === "runtime_bindings" ? "id, teammate_id, kind, descriptor, active, created_at" : "*"} from ${table} order by 1, 2`).all()),
+  db.prepare("select id, session_id, name, origin from teammates order by id").all(), db.prepare("select id, creator_session_id, subject, created_at from threads order by id").all()])).digest("hex")
   const read = <T>(query: (db: DatabaseSync) => T): T => { const db = new DatabaseSync(path, { readOnly: true }); try { return JSON.parse(JSON.stringify(query(db))) as T } finally { db.close() } }
   // The runtime_bindings rebuild keeps the binding a delivery attempt references; checked on a copy, since
   // the daemon below resets and retries that attempt on start.
@@ -106,11 +109,19 @@ async function upgradesStore(bin: string, version: 1 | 2 | 3): Promise<void> {
     await start()
     assert.deepEqual([read(fingerprint), read((db) => db.prepare("select count(*) as n from threads where root_sender_id is not null").get())],
       [before, { n: 1 }])
+    const routes = (): unknown => read((db) => db.prepare("select descriptor, route from runtime_bindings order by kind").all())
+    if (version === 4) {
+      assert.deepEqual(routes(), [{ descriptor: "c-old", route: null }, { descriptor: "{\"pane\":\"%1\"}", route: null }])
+      const env = { ...process.env, TTT_HOME: home, CLAUDE_CODE_SESSION_ID: "c-old" }
+      assert.match((await run(bin, ["join", "Work", "--name", "B"], env, home)).stdout, /already joined as Work:B/)
+      await run(bin, ["daemon", "stop"], env, home)
+      assert.deepEqual(routes(), [{ descriptor: "c-old", route: JSON.stringify({ trigger: join(home, "wake", "c-old") }) }, { descriptor: "{\"pane\":\"%1\"}", route: null }])
+    }
   } finally { await rm(home, { recursive: true, force: true }) }
 }
 
-test("ACC-40 schema 1, 2 and 3 stores and their backups upgrade once on daemon start and keep every row", async() => {
-  for (const version of [1, 2, 3] as const) await upgradesStore(BIN, version)
+test("ACC-40/61 schema 1 to 4 stores and their backups upgrade once on daemon start and keep every row", async() => {
+  for (const version of [1, 2, 3, 4] as const) await upgradesStore(BIN, version)
 })
 
 test("a packed v0.2.0 home upgrades offline, keeps receipts and survives backup and restore", { timeout: 300_000 }, async() => {
@@ -138,12 +149,13 @@ test("a packed v0.2.0 home upgrades offline, keeps receipts and survives backup 
     }
     assert.deepEqual(entries.filter((entry) => entry.endsWith("/migration.sql")).sort(),
       ["package/migrations/20261111011203_initial/migration.sql", "package/migrations/20261111205429_thread_lifecycle/migration.sql",
-        "package/migrations/20261111235800_native_bindings/migration.sql", "package/migrations/20261123142756_chat_bindings/migration.sql"])
+        "package/migrations/20261111235800_native_bindings/migration.sql", "package/migrations/20261123142756_chat_bindings/migration.sql",
+        "package/migrations/20261123223836_wake_routes/migration.sql"])
     await exec("tar", ["-xzf", join(pack, tarball), "-C", candidate])
     const oldBin = join(old, "package", "dist", "ttt.mjs")
     const newBin = join(candidate, "package", "dist", "ttt.mjs")
     assert.match((await run(newBin, ["--help"], { ...process.env, TTT_HOME: home }, work)).stdout, /ttt tmux/)
-    for (const version of [1, 2, 3] as const) await upgradesStore(newBin, version)
+    for (const version of [1, 2, 3, 4] as const) await upgradesStore(newBin, version)
 
     await tmux("-f", "/dev/null", "new-session", "-d", "-s", "work", "-n", "A", "-x", "120", "-y", "40", "sh")
     await tmux("new-window", "-t", "work", "-n", "B", "sh")

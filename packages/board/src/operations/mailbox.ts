@@ -94,7 +94,7 @@ export class MailboxOperations {
         const joined = joinNative(tx, request.input, time)
         const result: RetainedResultV1 = { resultVersion: 1, op: "join", kind: "snapshot",
           data: { actor: identity(tx, joined.actor), bindingId: joined.bindingId, changed: joined.changed } }
-        return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null, resolved: null }, changed: joined.changed }
+        return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null, resolved: null }, changed: joined.changed || joined.routed }
       }
       if (request.op === "rename") {
         // Never retained (no operation_results vocabulary entry): a retry renames to the same name, a no-change success.

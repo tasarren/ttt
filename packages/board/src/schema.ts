@@ -111,6 +111,8 @@ export const runtimeBindings = sqliteTable("runtime_bindings", {
   descriptor: text("descriptor").notNull(),
   active: integer("active", { mode: "boolean" }).notNull(),
   createdAt: text("created_at").notNull(),
+  /** Canonical JSON wake route address of a chat binding (REQ-37); never a secret. Null for tmux, shell and pre-v0.2.4 chats. */
+  route: text("route"),
 }, (t) => [
   check("runtime_bindings_key", present(t.id)),
   check("runtime_bindings_kind", oneOf(t.kind, RuntimeBindingKind)),

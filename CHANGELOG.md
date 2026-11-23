@@ -5,6 +5,15 @@ the `0.2.2` and `0.2.3` dates record local release preparation, pending publicat
 
 ## [Unreleased]
 
+### Changed
+
+- The daemon upgrades v0.2.3 stores to schema 5 and preserves existing chat bindings. `ttt join` saves
+  wake route addresses, not credentials. To save an address for an existing chat, run
+  `ttt join SESSION --name NAME` with its current session and teammate name.
+- If no OpenCode service registration serves the chat, `ttt join` can still join it and prints
+  `no OpenCode service registration serves this chat; it gets no native wake`.
+- When `ttt join --replace` replaces a Claude Code chat, it removes that chat's trigger and `.fired` files.
+
 ## [0.2.3] - 2026-11-23
 
 ### Added

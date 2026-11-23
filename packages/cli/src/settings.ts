@@ -44,6 +44,8 @@ export interface Settings {
   path: string | undefined
   /** Harness chat session IDs this process runs under; `ttt join` binds one, later commands resolve it. */
   chats: { harness: ChatKind; chat: string }[]
+  /** Where `ttt join` finds a chat's wake route (REQ-37): OpenCode's state folder and `CODEX_HOME`. */
+  routeHomes: { opencodeState: string; codexHome: string }
 }
 
 /** The tool environment each native harness gives the commands its agent runs. */
@@ -105,6 +107,7 @@ export function defaultSettings(home: string): Settings {
     currentPane: undefined,
     path: undefined,
     chats: [],
+    routeHomes: { opencodeState: join(homedir(), ".local", "state", "opencode"), codexHome: join(homedir(), ".codex") },
   }
 }
 
@@ -121,7 +124,10 @@ export async function resolveSettings(env: NodeJS.ProcessEnv = process.env): Pro
     const chat = env[name]?.trim()
     return chat === undefined || chat === "" ? [] : [{ harness: harness as ChatKind, chat }]
   })
-  return { ...settings, currentPane: env["TMUX_PANE"], path: env["PATH"], chats }
+  const user = env["HOME"]?.trim() || homedir()
+  const routeHomes = { opencodeState: join(env["XDG_STATE_HOME"]?.trim() || join(user, ".local", "state"), "opencode"),
+    codexHome: resolve(env["CODEX_HOME"]?.trim() || join(user, ".codex")) }
+  return { ...settings, currentPane: env["TMUX_PANE"], path: env["PATH"], chats, routeHomes }
 }
 
 /** The first existing config file; a malformed one fails in `applySettings` rather than falling through. */
@@ -188,6 +194,7 @@ export function applySettings(defaults: Settings, file: string, text: string): S
     currentPane: defaults.currentPane,
     path: defaults.path,
     chats: defaults.chats,
+    routeHomes: defaults.routeHomes,
   }
 }
 

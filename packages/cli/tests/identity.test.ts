@@ -6,7 +6,9 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { execFile } from "node:child_process"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
+import { createServer } from "node:http"
+import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -14,7 +16,7 @@ import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
 
 import { DEFAULT_TMUX_OPTIONS, Tmux, createRunner } from "@ttt/tmux"
-import { IdentityOperations, MailboxOperations, MessagePriority, OperationError, openReader, openWriter } from "@ttt/board"
+import { IdentityOperations, MailboxOperations, MessagePriority, OperationError, canonicalJson, openReader, openWriter } from "@ttt/board"
 import type { ActorRef, BoardDatabase, RegistrationClaimV1, RegistrationV1, RequestV1 } from "@ttt/board"
 import { sql } from "drizzle-orm"
 import type { LivePane } from "@ttt/tmux"
@@ -484,6 +486,55 @@ test("ACC-48/51 a chat ID decides the caller; join refuses a held name without -
         join teammates t on t.id = r.recipient_id order by m.body`)), [{ body: "for-ann", recipient: "Ann", state: "read" }, { body: "for-s3", recipient: "Cee", state: "unread" }])
     } finally { db.close() }
   } finally { await dispose(home) }
+})
+
+test("ACC-61/70 join stores each chat's wake route without secrets; --replace deletes the old Claude trigger", async() => {
+  const home = await tempHome()
+  const state = join(home, "state")
+  const secret = `pw-${randomUUID()}`
+  // Fake OpenCode service: it serves session o1 only, behind Basic auth.
+  const service = createServer((req, res) => {
+    const ok = req.headers.authorization === `Basic ${Buffer.from(`opencode:${secret}`).toString("base64")}` && req.url === "/api/session/o1"
+    res.writeHead(ok ? 200 : 404).end("{}")
+  })
+  await new Promise<void>((done) => service.listen(0, "127.0.0.1", done))
+  const { port } = service.address() as AddressInfo
+  const chat = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({ TMUX: "", TMUX_PANE: "", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "",
+    OPENCODE_SESSION_ID: "", TTT_CHAT: "", XDG_STATE_HOME: state, CODEX_HOME: join(home, "codex"), ...env })
+  const joined = async(env: NodeJS.ProcessEnv, name: string, ...args: string[]): Promise<string> => {
+    const done = await tttEnv(home, chat(env), "join", "Demo", "--name", name, ...args)
+    assert.equal(done.code, 0, done.stderr)
+    return done.stdout
+  }
+  const routes = (): unknown => { const db = openReader(join(home, "ttt.sqlite")); try {
+    return db.read((tx) => tx.all(sql`select descriptor, route from runtime_bindings where active = 1 order by descriptor`))
+  } finally { db.close() } }
+  try {
+    await mkdir(join(state, "opencode"), { recursive: true })
+    await writeFile(join(state, "opencode", "service.json"), JSON.stringify({ url: `http://127.0.0.1:${String(port)}`, pid: 1, password: secret }), { mode: 0o600 })
+    await joined({ OPENCODE_SESSION_ID: "o1" }, "O")
+    // Standalone or --server chat: no registration serves it, so it joins with no route (REQ-38 fallback).
+    assert.match(await joined({ OPENCODE_SESSION_ID: "o2" }, "P"), /no OpenCode service registration serves this chat/)
+    await joined({ CODEX_THREAD_ID: "x1" }, "X")
+    await joined({ CLAUDE_CODE_SESSION_ID: "c1" }, "C")
+    const wake = join(home, "wake")
+    assert.deepEqual(routes(), [
+      { descriptor: "c1", route: canonicalJson({ trigger: join(wake, "c1") }) },
+      { descriptor: "o1", route: canonicalJson({ registration: join(state, "opencode", "service.json") }) },
+      { descriptor: "o2", route: null },
+      { descriptor: "x1", route: canonicalJson({ codexHome: join(home, "codex"), cwd: process.cwd() }) },
+    ])
+    await ttt(home, "daemon", "stop")
+    assert.ok(!(await readFile(join(home, "ttt.sqlite"))).includes(secret), "the store never holds the service password")
+    // ACC-70 replace arm: c2 takes C; c1's trigger and .fired go; an unrelated trigger stays.
+    await mkdir(wake)
+    for (const file of ["c1", "c1.fired", "c9"]) await writeFile(join(wake, file), "")
+    await joined({ CLAUDE_CODE_SESSION_ID: "c2" }, "C", "--replace")
+    assert.deepEqual(await readdir(wake), ["c9"])
+  } finally {
+    service.close()
+    await dispose(home)
+  }
 })
 
 test("ACC-47 create registers the new pane at once; --standalone creates no teammate", async() => {

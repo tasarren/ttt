@@ -86,7 +86,7 @@ type RequestInput =
   | { op: "wait-claim"; input: { actor: ActorRef; waitId: string } }
   | { op: "register"; input: { actor: ActorRef } }
   /** `actor` is an unused placeholder: the joined teammate is named by session and teammate. */
-  | { op: "join"; input: { actor: ActorRef; session: string; teammate: string; harness: ChatKind; chat: string; replace: boolean } }
+  | { op: "join"; input: { actor: ActorRef; session: string; teammate: string; harness: ChatKind; chat: string; replace: boolean; route: string | null } }
   | { op: "rename"; input: { actor: ActorRef; name: string } }
   | { op: "thread-update"; input: { actor: ActorRef; threadId: string; action: "title" | "close" | "reopen"; title: string | null } }
   | { op: "wait-finish"; input: { actor: ActorRef; waitId: string; outcome: "timed-out" | "interrupted" } }
@@ -305,9 +305,10 @@ export function parseRequest(value: unknown): RequestV1 {
       break
     }
     case "join": {
-      const i = parseObject(o["input"], ["actor", "session", "teammate", "harness", "chat", "replace"])
+      const i = parseObject(o["input"], ["actor", "session", "teammate", "harness", "chat", "replace", "route"])
       request = { ...common, op, input: { actor: actorRef(i["actor"]), session: nameText(i["session"]), teammate: nameText(i["teammate"]),
-        harness: choice(i["harness"], CHAT_KINDS), chat: normalized(i["chat"], "key"), replace: boolean(i["replace"]) } }
+        harness: choice(i["harness"], CHAT_KINDS), chat: normalized(i["chat"], "key"), replace: boolean(i["replace"]),
+        route: nullable(i["route"], text) } }
       break
     }
     case "rename": {

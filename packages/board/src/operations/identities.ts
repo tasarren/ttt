@@ -255,7 +255,7 @@ function activeChat(tx: BoardTransaction, where: SQL): typeof runtimeBindings.$i
  * else, is a conflict unless `replace`, which deactivates the binding in the way (mail stays). A pane
  * binding is never touched: a teammate holds one pane and one chat. A previous name is reserved.
  */
-export function joinNative(tx: BoardTransaction, input: { session: string; teammate: string; harness: ChatKind; chat: string; replace: boolean }, now: string): { actor: ActorRef; bindingId: string; changed: boolean } {
+export function joinNative(tx: BoardTransaction, input: { session: string; teammate: string; harness: ChatKind; chat: string; replace: boolean; route: string | null }, now: string): { actor: ActorRef; bindingId: string; changed: boolean; routed: boolean } {
   let session = tx.select().from(sessions).where(eq(sessions.nameKey, input.session.toLowerCase())).get()
   if (session === undefined) {
     session = { id: randomUUID(), name: input.session, nameKey: input.session.toLowerCase(), createdAt: now }
@@ -270,14 +270,19 @@ export function joinNative(tx: BoardTransaction, input: { session: string; teamm
   }
   const actor = { sessionId: session.id, teammateId: teammate.id }
   const mine = activeChat(tx, and(eq(runtimeBindings.kind, input.harness), eq(runtimeBindings.descriptor, input.chat))!)
-  if (mine?.teammateId === teammate.id) return { actor, bindingId: mine.id, changed: false }
+  if (mine?.teammateId === teammate.id) {
+    // A repeat join refreshes the wake route (pre-v0.2.4 chats have none) without counting as a new join.
+    const routed = mine.route !== input.route
+    if (routed) tx.update(runtimeBindings).set({ route: input.route }).where(eq(runtimeBindings.id, mine.id)).run()
+    return { actor, bindingId: mine.id, changed: false, routed }
+  }
   const held = activeChat(tx, eq(runtimeBindings.teammateId, teammate.id))
   if (!input.replace && mine !== undefined) fail(OperationCode.IdentityConflict, "this chat already joined as another teammate; rerun with --replace to move it")
   if (!input.replace && held !== undefined) fail(OperationCode.IdentityConflict, `${session.name}:${teammate.name} is joined by another ${held.kind} chat; if that chat is gone, rerun with --replace`)
   for (const old of [mine, held]) if (old !== undefined) tx.update(runtimeBindings).set({ active: false }).where(eq(runtimeBindings.id, old.id)).run()
   const bindingId = randomUUID()
-  tx.insert(runtimeBindings).values({ id: bindingId, teammateId: teammate.id, kind: input.harness, descriptor: input.chat, active: true, createdAt: now }).run()
-  return { actor, bindingId, changed: true }
+  tx.insert(runtimeBindings).values({ id: bindingId, teammateId: teammate.id, kind: input.harness, descriptor: input.chat, active: true, createdAt: now, route: input.route }).run()
+  return { actor, bindingId, changed: true, routed: true }
 }
 
 /** Standalone registration for callers that do not yet run a mailbox operation (tests and daemon setup). */
