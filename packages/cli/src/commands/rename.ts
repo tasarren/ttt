@@ -22,7 +22,7 @@ export const rename: Handler = async(argv, ctx) => {
 export async function renameSelf(ctx: Context, name: string): Promise<void> {
   try { assertName(name, "teammate name") } catch(error) { throw usageError(error instanceof Error ? error.message : String(error)) }
   const before = ctx.senderName
-  const { outcome, complete } = await dispatch(ctx, "rename", { actor: await actorInput(ctx), name }, registrationOf(ctx))
+  const { outcome, complete } = await dispatch(ctx, "rename", { actor: actorInput(ctx), name }, registrationOf(ctx))
   await complete()
   const data = (outcome.result as Extract<RetainedResultV1, { op: "rename" }>).data
   ctx.senderName = data.actor.teammate

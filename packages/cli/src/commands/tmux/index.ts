@@ -54,7 +54,7 @@ export const TMUX_USAGE = `  ttt tmux create [--window NAME] [--shell|--harness 
   ttt tmux capture TARGET [--lines COUNT] [--raw] [--grep PATTERN] [--around PATTERN] [--context COUNT]
   ttt tmux windows                              ttt tmux panes [--window NAME] [--json]
   ttt tmux setup [--name SESSION] [--layout NAME] [--profile NAME] [--cwd DIR] [--non-interactive]
-  ttt tmux save NAME [--force]                  ttt tmux restore NAME [--as SESSION] [--cwd DIR]
+  ttt tmux save NAME [--force]                  ttt tmux restore NAME [--name SESSION] [--cwd DIR]
   ttt tmux layouts [--json]                     ttt tmux tree [--json]
   ttt tmux layout import PATH [--name NAME] [--force]
   ttt tmux layout export NAME PATH [--force]
@@ -77,7 +77,7 @@ const VERB_HELP: Record<string, string> = {
   panes: "usage: ttt tmux panes [--window NAME] [--json]",
   setup: "usage: ttt tmux setup [--name SESSION] [--layout NAME] [--profile NAME] [--cwd DIR] [--non-interactive]",
   save: "usage: ttt tmux save NAME [--force]",
-  restore: "usage: ttt tmux restore NAME [--as SESSION] [--cwd DIR]",
+  restore: "usage: ttt tmux restore NAME [--name SESSION] [--cwd DIR]",
   layouts: "usage: ttt tmux layouts [--json]",
   layout: "usage: ttt tmux layout import PATH [--name NAME] [--force]\n       ttt tmux layout export NAME PATH [--force]",
   record: "usage: ttt tmux record import PATH [--force]\n       ttt tmux record export SESSION PATH [--force]",

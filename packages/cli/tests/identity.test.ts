@@ -428,46 +428,55 @@ test("ACC-41 whoami twice binds an unbound pane once and writes no message, canc
   } finally { await dispose(home) }
 })
 
-test("ACC-48/51 ttt join binds harness chats outside tmux; a registered pane still wins", async() => {
+test("ACC-48/51 a chat ID decides the caller; join refuses a held name without --replace and keeps the pane", async() => {
   const home = await tempHome()
   const { socket } = await server("join")
   const pane = await paneOf(socket, "A:A")
   const path = (await raw(socket, "display-message", "-p", "#{socket_path}")).trim()
-  const chat = (claude: string): NodeJS.ProcessEnv => ({ TMUX: "", TMUX_PANE: "", CODEX_THREAD_ID: "", OPENCODE_SESSION_ID: "", CLAUDE_CODE_SESSION_ID: claude })
+  const chat = (claude: string): NodeJS.ProcessEnv => ({ TMUX: "", TMUX_PANE: "", CODEX_THREAD_ID: "", OPENCODE_SESSION_ID: "", TTT_CHAT: "", CLAUDE_CODE_SESSION_ID: claude })
   const inPane = (claude: string): NodeJS.ProcessEnv => ({ ...chat(claude), TMUX: `${path},0,0`, TMUX_PANE: pane })
   const rows = (): unknown => { const db = openReader(join(home, "ttt.sqlite")); try { return db.read((tx) => [
     tx.all(sql`select s.name as session, t.name, t.origin from teammates t join sessions s on s.id = t.session_id order by s.name, t.name`),
     tx.all(sql`select t.name, b.kind, b.descriptor, b.active from runtime_bindings b join teammates t on t.id = b.teammate_id where b.kind <> 'tmux' order by b.created_at, b.active`),
   ]) } finally { db.close() } }
   const run = async(env: NodeJS.ProcessEnv, ...args: string[]): Promise<string> => { const done = await tttEnv(home, env, ...args); assert.equal(done.code, 0, done.stderr); return done.stdout }
+  const refused = async(code: number, pattern: RegExp, env: NodeJS.ProcessEnv, ...args: string[]): Promise<void> => {
+    const done = await tttEnv(home, env, ...args)
+    assert.deepEqual([done.code, pattern.test(done.stderr)], [code, true], done.stderr)
+  }
   try {
-    assert.match(await run(chat("s1"), "join", "Demo:Ann"), /^joined as Demo:Ann .* from claude chat s1/)
+    await refused(2, /this claude chat has not joined a teammate; run ttt join/, inPane("s1"), "whoami")
+    assert.match(await run(chat("s1"), "join", "Demo", "--name", "Ann"), /^joined as Demo:Ann .* from claude chat s1/)
     const first = rows()
     assert.deepEqual(first, [[{ session: "Demo", name: "Ann", origin: "native" }], [{ name: "Ann", kind: "claude", descriptor: "s1", active: 1 }]])
-    // The same chat again, and a retry after a lost response, return the same binding unchanged.
-    for (let i = 0; i < 2; i += 1) assert.match(await run(chat("s1"), "join", "Demo:Ann"), /^already joined as Demo:Ann/)
+    for (const args of [["Demo", "--name", "Ann"], []]) assert.match(await run(chat("s1"), "join", ...args), /^already joined as Demo:Ann/)
     assert.deepEqual(rows(), first)
-    // Last join wins: chat s2 takes Ann over; s1's binding stays as an inactive row.
-    await run(chat("s2"), "join", "Demo:Ann")
+    // No silent theft: chat s2 needs --replace; s1's binding then stays as an inactive row.
+    await refused(1, /IDENTITY_CONFLICT: Demo:Ann .*--replace/, chat("s2"), "join", "Demo", "--name", "Ann")
+    await run(chat("s2"), "join", "Demo", "--name", "Ann", "--replace")
     assert.deepEqual(rows(), [first[0], [{ name: "Ann", kind: "claude", descriptor: "s1", active: 0 }, { name: "Ann", kind: "claude", descriptor: "s2", active: 1 }]])
-    const conflict = await tttEnv(home, chat("s2"), "join", "Demo:Bob")
-    assert.deepEqual([conflict.code, conflict.stderr.trim()], [1, "ttt: IDENTITY_CONFLICT"])
-    await run(inPane(""), "whoami")
-    const held = await tttEnv(home, chat("s3"), "join", "A:A")
-    assert.deepEqual([held.code, held.stderr.trim()], [1, "ttt: IDENTITY_CONFLICT"])
-    const before = rows()
-    assert.match(await run(inPane("s3"), "join", "Demo:Ann"), /this tmux pane already identifies A:A; nothing changed/)
-    assert.deepEqual(rows(), before)
-    // ACC-51: chat s2 reads Ann's mail outside tmux; inside pane A the pane wins over the same chat ID.
+    await refused(1, /IDENTITY_CONFLICT/, chat("s2"), "join", "Demo", "--name", "Bob")
+    // Inside the pane: no chat ID is pane A; chat s3 joins the pane's session under its own default name, and
+    // joining the pane teammate itself keeps the pane binding (one pane plus one chat).
+    assert.match(await run(inPane(""), "whoami"), /name: A/)
+    assert.match(await run(inPane("s3"), "join"), /^joined as A:claude-s3 /)
+    await run(inPane("s4"), "join", "--name", "A")
+    assert.match(await run(inPane(""), "whoami"), /name: A/)
+    assert.match(await run(chat("s4"), "whoami"), /session: A\nname: A/)
+    // ACC-51: the chat ID decides inside the pane too; a plain shell gets TTT_CHAT.
     await run(inPane(""), "send", "Demo:Ann", "--", "for-ann")
-    await run(chat("s2"), "send", "A:A", "--", "for-a")
-    assert.match(await run(chat("s2"), "read"), /for-ann/)
-    const paneRead = await run(inPane("s2"), "read")
-    assert.ok(paneRead.includes("for-a") && !paneRead.includes("for-ann"), paneRead)
+    await run(chat("s2"), "send", "A:claude-s3", "--", "for-s3")
+    assert.match(await run(inPane("s2"), "read"), /for-ann/)
+    const shell = await run({ ...chat(""), TTT_CHAT: "" }, "join", "Demo", "--name", "Sh")
+    const id = /^export TTT_CHAT=(\S+)\n# joined as Demo:Sh /.exec(shell)?.[1]
+    assert.ok(id !== undefined, shell)
+    assert.match(await run({ ...chat(""), TTT_CHAT: id }, "whoami"), /name: Sh/)
+    await refused(2, /ttt needs a registered tmux pane or a joined chat/, { ...chat(""), PATH: "" }, "read")
+    await refused(2, /global --as was removed; run ttt join/, chat(""), "--as", "Demo:Ann", "read")
     const db = openReader(join(home, "ttt.sqlite"))
     try {
       assert.deepEqual(db.read((tx) => tx.all(sql`select m.body, t.name as recipient, r.state from receipts r join messages m on m.id = r.message_id
-        join teammates t on t.id = r.recipient_id order by m.body`)), [{ body: "for-a", recipient: "A", state: "read" }, { body: "for-ann", recipient: "Ann", state: "read" }])
+        join teammates t on t.id = r.recipient_id order by m.body`)), [{ body: "for-ann", recipient: "Ann", state: "read" }, { body: "for-s3", recipient: "claude-s3", state: "unread" }])
     } finally { db.close() }
   } finally { await dispose(home) }
 })

@@ -14,14 +14,16 @@ not subagents. `ttt tmux windows` lists windows and the agents in them, `ttt tmu
 
 ## Start here
 
-Identity is automatic inside tmux. **Omit `--as` on normal commands.**
-Outside tmux, or to act as a known teammate deliberately, pass `--as SESSION:TEAMMATE`; it selects an
-existing teammate and never registers or rebinds. `ttt whoami` is a diagnostic, never a required setup
-step. In a Claude Code, Codex or OpenCode chat outside tmux, run `ttt join SESSION:TEAMMATE` once; later
-commands resolve you from the chat's session ID (a registered pane still wins). The last join wins: a
-displaced chat stays silent until it joins again, and a new chat ID after Claude `/clear` or a fork needs
-another `ttt join`. `ttt setup HARNESS` installs
-the hook that shows `ttt: N unread for S:T. Run: ttt read` before each prompt; then run `ttt read`.
+**Join once per chat.** In a Claude Code, Codex or OpenCode chat, inside tmux or not, run
+`ttt join [SESSION] --name NAME` once before other ttt commands. The chat ID decides who you are;
+the pane is not used. SESSION defaults to your tmux session. Without `--name` you get a generated
+name such as `codex-01a2`. A name held by another chat fails `IDENTITY_CONFLICT`; use `--replace`
+only when that teammate is you (after Claude `/clear` or a fork: `ttt join --name NAME --replace`).
+A plain shell in a pane needs no join; its pane is its identity. `--as` no longer exists; cross-session
+sends use `SESSION:NAME` targets. `ttt whoami` is a diagnostic, never a required setup step.
+`ttt setup HARNESS` installs the hook that shows `ttt: N unread for S:T. Run: ttt read` before each
+prompt; then run `ttt read`. An unjoined chat sees `ttt: this <harness> chat has not joined a teammate`
+on every prompt until it joins.
 `ttt inbox --from NAME` filters senders; it does not override identity. For `ttt tmux`, `--session S`
 alone selects the session to operate on (a target, not an identity).
 
@@ -105,8 +107,7 @@ When you have nothing else to do, wait instead of ending your turn:
   A nameless shell pane (`ttt tmux create --pane`) is registered as `WINDOW-N` immediately.
 - Skip `--cwd` when the agent should share your directory (it inherits the session's); skip
   `--ready` (the harness knows its prompt); skip `--ready-timeout` (settings `wait.seconds`).
-- Skip `--as` on every command: identity is inherited from tmux. It exists for outside-tmux callers and deliberate selection.
-  to recover a broken runner, never for normal use.
+- Join once per chat, then run plain commands; never join again under another name.
 - `--harness NAME` only when you need a specific one; the operator's settings decide what exists
   (`ttt tmux doctor` lists them).
 
@@ -134,8 +135,8 @@ When you have nothing else to do, wait instead of ending your turn:
 - Notifications reach your seat (the pane your name resolves to) even when you are working in
   another pane of the window. A window with no registered agent is not a target.
 - `broadcast --all` reaches every other agent in the session.
-- For a broken runner only, pass `--as SESSION:TEAMMATE` before a messaging command.
-  Use your pane's teammate name; it can differ from its window name.
+- If a command says `ttt needs a registered tmux pane or a joined chat`, run `ttt join --name NAME`.
+  Use your teammate name; it can differ from its window name.
 - Bodies are plain text read by a model: request first, context second, keep them short.
 - A window named like a command needs the explicit form: `ttt send NAME -- 'message'`.
 

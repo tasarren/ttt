@@ -163,7 +163,7 @@ test("a waiter gets its reply directly, never pasted; empty waits time out hones
   await assert.rejects(ttt("A", "read", "--timeout", "5"), /--timeout needs --wait/)
 })
 
-test("tmux.enabled false refuses tmux work before any effect", async() => {
+test("tmux.enabled false refuses tmux work before any effect; joined chats join, send, read and get hook notices", async() => {
   const off = await mkdtemp(join(tmpdir(), "ttt-off-"))
   try {
     await writeFile(join(off, "config.jsonc"), "{\"tmux\": {\"enabled\": false}}")
@@ -172,6 +172,20 @@ test("tmux.enabled false refuses tmux work before any effect", async() => {
         error.code === 2 && /tmux is disabled by tmux\.enabled: false/.test(error.stderr ?? ""))
     }
     assert.deepEqual(await readdir(off), ["config.jsonc"])
+    // TASK-49: joined chats need no tmux at all (disabled and no binary on PATH): join, send, read, hook.
+    const chat = (id: string): NodeJS.ProcessEnv => ({ TTT_HOME: off, PATH: "", TMUX: "", TMUX_PANE: "", CODEX_THREAD_ID: id })
+    for (const [id, name] of [["c1", "A"], ["c2", "B"]] as const) await call("A", ["join", "Off", "--name", name], chat(id))
+    await call("A", ["send", "B", "--no-reply", "--", "no tmux"], chat("c1"))
+    const hook = async(id: string): Promise<{ stdout: string }> => {
+      const run = exec(process.execPath, [BIN, "hook", "codex"], { env: { ...process.env, ...chat(id) } })
+      run.child.stdin?.end(JSON.stringify({ session_id: id }))
+      return run
+    }
+    assert.match((await hook("c2")).stdout, /^ttt: 1 unread for Off:B\. Run: ttt read\n/)
+    assert.match((await call("A", ["read"], chat("c2"))).stdout, /no tmux/)
+    assert.match((await hook("c3")).stdout, /has not joined a teammate/)
+    await assert.rejects(call("A", ["read"], chat("c3")), (error: { code?: number; stderr?: string }) => error.code === 2 && /run ttt join/.test(error.stderr ?? ""))
+    await call("A", ["daemon", "stop"], chat("c1"))
   } finally { await rm(off, { recursive: true, force: true }) }
 })
 
@@ -204,7 +218,7 @@ test("setup from a hostile install path normalizes session and hook windows; cre
     await outside("--session", "team", "tmux", "press", "CODER", "Enter")
     assert.equal(await outside("--session", "team", "tmux", "wait", "CODER", "--for", "^typed-ok[ \\t]*$", "--timeout", "5"), "typed-ok")
     assert.match(await outside("--session", "team", "tmux", "save", "team-copy"), /^saved \d+ windows to layout team-copy \(revision 1\)$/m)
-    assert.match(await outside("tmux", "restore", "team-copy", "--as", "team2"), /^layout team-copy: \d+ windows created\.$/m)
+    assert.match(await outside("tmux", "restore", "team-copy", "--name", "team2"), /^layout team-copy: \d+ windows created\.$/m)
     assert.match(await outside("--session", "team2", "tmux", "tree"), /CODER/)
   } finally {
     await exec(join(odd, "node"), [join(odd, "ttt.mjs"), "daemon", "stop"], { env }).catch(() => undefined)

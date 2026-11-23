@@ -94,7 +94,7 @@ async function deliver(
   const waitId = waitSeconds === undefined ? undefined : randomUUID()
   const subject = payload.subject ?? null
   const input = {
-    actor: await actorInput(ctx),
+    actor: actorInput(ctx),
     targets: targets.refs,
     body: payload.body,
     priority: payload.priority,

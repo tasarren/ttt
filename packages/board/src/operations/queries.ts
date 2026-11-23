@@ -260,7 +260,7 @@ export function decodeObserved(value: unknown, query: QueryV1): ObservedResultV1
         const teammateId = uuid(item["teammateId"])
         if (!teammateIds.has(teammateId)) fail(OperationCode.InvalidRequest, "binding outside the directory")
         return { id: uuid(item["id"]), teammateId, kind: text(item["kind"]), descriptor: text(item["descriptor"]) }
-      }), (item) => item.teammateId)
+      }), (item) => item.id)
       const unread = unique(array(d["unread"], (value) => {
         const item = parseObject(value, ["teammateId", "count"])
         const teammateId = uuid(item["teammateId"])

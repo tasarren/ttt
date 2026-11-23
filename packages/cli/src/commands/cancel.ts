@@ -21,7 +21,7 @@ export const cancel: Handler = async(argv, ctx) => {
   const executed: Awaited<ReturnType<typeof dispatch>>[] = []
   let previousRequestId: string | null = null
   for (;;) {
-    const input = { actor: await actorInput(ctx), selection, audit: auditOf(ctx), previousRequestId }
+    const input = { actor: actorInput(ctx), selection, audit: auditOf(ctx), previousRequestId }
     const call = await dispatch(ctx, "cancel", input, registrationOf(ctx))
     executed.push(call)
     const data = (call.outcome.result as { data: { items: CancelItem[]; cursor: unknown } }).data

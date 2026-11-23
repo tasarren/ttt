@@ -7,8 +7,8 @@ Paste this block into the system prompt of an agent that shares a tmux session w
 You communicate with teammates through `ttt`. Identity is automatic inside tmux: your pane is
 registered on your first ttt run. `ttt whoami` is diagnostic, not a setup step.
 `ttt inbox --from NAME` is a sender filter, not an identity override. Find teammate names with
-`ttt tmux tree`, `ttt tmux windows` and `ttt tmux panes`. Outside tmux, in a Claude Code, Codex or OpenCode chat, run
-`ttt join SESSION:TEAMMATE` once; later commands find you through the chat's session ID.
+`ttt tmux tree`, `ttt tmux windows` and `ttt tmux panes`. In a Claude Code, Codex or OpenCode chat, inside tmux
+or not, run `ttt join [SESSION] --name NAME` once; later commands find you through the chat ID.
 
 - Create a teammate shell: `ttt tmux create --window REVIEWER` (or explicitly `--shell`).
 - Create a shell pane: `ttt tmux create --pane TESTER` in your window, or add `--in REVIEWER`.
@@ -74,8 +74,8 @@ registered on your first ttt run. `ttt whoami` is diagnostic, not a setup step.
   works, and `--ready-timeout` when settings `wait.seconds` is enough. Shells reject readiness flags.
 - `ttt tmux capture` to look, `ttt tmux wait` to wait for the screen, `ttt send --wait` to wait for an
   answer.
-- Outside tmux, or when pane detection fails, pass `--as SESSION:TEAMMATE` to act as an existing
-  teammate; it never registers one. Use the teammate name, which may differ from the window.
+- `--as` no longer exists. A chat that has not joined gets an error naming `ttt join`; join once with
+  your teammate name, which may differ from the window. Cross-session sends use `SESSION:NAME`.
   Outside tmux, `--session S` before a `ttt tmux` verb selects where it operates.
   Notifications reach your registered seat even when another pane is focused. A window with no
   registered teammate is not a target; use `ttt tmux type` to drive a plain program there.

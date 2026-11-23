@@ -12,14 +12,15 @@ import { NAME_RE } from "./model.ts"
 
 // Store initialization and version authority: .orchestrator/plans/v0.2.1/SPEC.md#exact-m01-declarations.
 
-export const SCHEMA_VERSION = 3
-export const READER_VERSION = 3
+export const SCHEMA_VERSION = 4
+export const READER_VERSION = 4
 /** SHA-256 of the newest packaged migration.sql. Schema version N has applied migrations 1..N in order. */
-export const SCHEMA_DIGEST = "12aed110abbb5773fad2d27969f900252892e3bd069284a0921f71653f49569d"
+export const SCHEMA_DIGEST = "16f5eb605b5ef309188ee741dcea7c27684fdfb6b0d9fdcf8d8769be73934c86"
 /** Per schema version, the SHA-256 of the migration that produced it. Never edit a released migration. */
 const MIGRATION_DIGESTS = [
   "2af4615e859cce8422fcd6bd228543f1f0e670042f500660705c2a7d086683c7",
   "dd11731393006b695381d1d522240b1cac5b3e3144dda9cc273c754d8b138f29",
+  "12aed110abbb5773fad2d27969f900252892e3bd069284a0921f71653f49569d",
   SCHEMA_DIGEST,
 ] as const
 const BUSY_TIMEOUT_MS = 5000

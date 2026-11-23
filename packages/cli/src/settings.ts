@@ -9,7 +9,7 @@ import type { ParseError } from "jsonc-parser"
 import { DEFAULT_TMUX_OPTIONS } from "@ttt/tmux"
 import type { TmuxOptions } from "@ttt/tmux"
 import { assertName, canonicalJson, isErrno } from "@ttt/board"
-import type { NativeHarness } from "@ttt/board"
+import type { ChatKind } from "@ttt/board"
 
 import { CliError } from "./cli-error.ts"
 import { parseHarnesses, shippedHarnesses } from "./harnesses.ts"
@@ -43,11 +43,11 @@ export interface Settings {
   /** `$PATH`, for doctor's harness binary lookup. */
   path: string | undefined
   /** Harness chat session IDs this process runs under; `ttt join` binds one, later commands resolve it. */
-  chats: { harness: NativeHarness; chat: string }[]
+  chats: { harness: ChatKind; chat: string }[]
 }
 
 /** The tool environment each native harness gives the commands its agent runs. */
-const CHAT_ENV: Record<NativeHarness, string> = { claude: "CLAUDE_CODE_SESSION_ID", codex: "CODEX_THREAD_ID", opencode: "OPENCODE_SESSION_ID" }
+const CHAT_ENV: Record<ChatKind, string> = { claude: "CLAUDE_CODE_SESSION_ID", codex: "CODEX_THREAD_ID", opencode: "OPENCODE_SESSION_ID", shell: "TTT_CHAT" }
 
 /** Installer targets for `ttt setup`. Read here so setup receives paths, not the environment. */
 export interface SetupPaths {
@@ -119,7 +119,7 @@ export async function resolveSettings(env: NodeJS.ProcessEnv = process.env): Pro
   const settings = found ? applySettings(defaults, found.file, found.text) : defaults
   const chats = Object.entries(CHAT_ENV).flatMap(([harness, name]) => {
     const chat = env[name]?.trim()
-    return chat === undefined || chat === "" ? [] : [{ harness: harness as NativeHarness, chat }]
+    return chat === undefined || chat === "" ? [] : [{ harness: harness as ChatKind, chat }]
   })
   return { ...settings, currentPane: env["TMUX_PANE"], path: env["PATH"], chats }
 }

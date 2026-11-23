@@ -60,6 +60,19 @@ export async function tttEnv(home: string, env: NodeJS.ProcessEnv, ...args: stri
   }
 }
 
+const joinedChats = new Set<string>()
+/** Runs as `SESSION:NAME` through a shell chat joined once per home (DEC-146 replaces `--as`). */
+export async function tttAs(home: string, who: string, ...args: string[]): Promise<Run> {
+  const [session = "", name = ""] = who.split(":")
+  const env = { TTT_CHAT: `chat-${session}-${name}` }
+  if (!joinedChats.has(`${home}\0${who}`)) {
+    const joined = await tttEnv(home, env, "join", session, "--name", name)
+    assert.equal(joined.code, 0, joined.stderr)
+    joinedChats.add(`${home}\0${who}`)
+  }
+  return tttEnv(home, env, ...args)
+}
+
 export function status(run: Run): Status {
   assert.equal(run.code, 0, run.stderr)
   return JSON.parse(run.stdout) as Status

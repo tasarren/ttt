@@ -206,40 +206,54 @@ the session has it, else `WINDOW-N`; that is only a naming default. A *scratch* 
 
 ## Identity
 
-Identity is automatic inside tmux: omit `--as` for normal commands.
+Identity is automatic for a plain shell in tmux.
 `ttt tmux create` registers every new shell, harness, or command pane immediately, so mail reaches it
 before it runs ttt. `--standalone` creates a plain window or pane with no teammate. Your first ttt
 run in any other pane registers it, `ttt whoami` and `ttt inbox` included.
-Outside tmux, or to act as a known teammate deliberately, pass `--as SESSION:TEAMMATE`; it
-selects an existing teammate and never registers one. The old global `--session`/`--from` actor
-overrides are removed. `ttt inbox --from NAME` remains a sender filter.
+`--as` is removed from every command; `--as` and the old global `--from` fail with a usage error that
+points to `ttt join`. `ttt inbox --from NAME` remains a sender filter. Cross-session sends keep
+`SESSION:NAME` targets.
 
-### Harness chats outside tmux
+### Join a chat
 
-A Claude Code, Codex or OpenCode v2 chat can be a teammate without tmux:
+A Claude Code, Codex or OpenCode v2 chat, or a plain shell, becomes a teammate with `ttt join`:
 
 1. `ttt setup claude|codex|opencode` installs the prompt hook (user scope; `--project` for the current
    directory, `--remove` to take it out). It edits only the TTT entry and prints each changed file.
    Codex then needs `/hooks` once to trust the hook. Use one Codex hook location: Codex loads both
    `hooks.json` (what setup writes) and inline `config.toml` hooks, so a hand-written inline TTT hook
    as well gives duplicate notices.
-2. In the chat, run `ttt join SESSION:TEAMMATE [--harness claude|codex|opencode]`. It binds the chat's
-   session ID (`CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID` or `OPENCODE_SESSION_ID`) to the teammate,
-   creating the session and teammate if missing. Repeating it changes nothing. A join from another
-   chat moves the teammate there; its mail stays. A teammate held by a live tmux pane, or a chat
-   already joined as someone else, fails `IDENTITY_CONFLICT`. Inside a registered pane it changes nothing.
-3. A teammate holds one joined chat; the last join wins. The displaced chat gets no notices until it
-   joins again. Claude `/clear` and forks start a new session ID, so run `ttt join` again there;
+2. In the chat, run `ttt join [SESSION] [--name NAME] [--replace] [--harness claude|codex|opencode]`.
+   - Chat: `--harness`, else the one chat ID in the environment (`CLAUDE_CODE_SESSION_ID`,
+     `CODEX_THREAD_ID`, `OPENCODE_SESSION_ID` or `TTT_CHAT`). A plain shell with none gets a new
+     `TTT_CHAT` ID and join prints `export TTT_CHAT=<id>`; run it with `eval "$(ttt join ...)"`.
+   - Session: the argument, else your tmux session, else refused.
+   - Teammate: `--name`, else a new one named from the harness and a short chat ID, such as
+     `codex-01a2`. Join never takes the pane teammate on its own.
+   Missing sessions and teammates are created. Repeating a join changes nothing. A teammate held by
+   another chat fails `IDENTITY_CONFLICT`; `--replace` moves it there and keeps its mail. A join never
+   touches the pane binding.
+3. A teammate holds one joined chat. The replaced chat gets no notices until it joins again. Claude
+   `/clear` and forks start a new session ID, so run `ttt join --name NAME --replace` there;
    `--resume` keeps the ID and the binding.
 
-Callers resolve in this order: `--as`, the registered tmux pane, then the joined chat ID. A pane
-always wins over a chat ID.
+Callers resolve in this order:
+
+1. A chat ID decides when present. Joined: its teammate, with no tmux call. Not joined: exit 2 with
+   an error naming `ttt join`.
+2. With no chat ID, the registered tmux pane.
+3. With neither: exit 2, `ttt needs a registered tmux pane or a joined chat; run ttt join`.
+
+So an agent in a harness joins once per chat, inside tmux too. A plain shell in a pane keeps its pane
+identity.
 
 Before each prompt the hook runs `ttt hook HARNESS`. It prints one notice of unread mail, at most
 8000 bytes: `ttt: N unread for SESSION:TEAMMATE. Run: ttt read`, then thread IDs. The notice holds
 names, counts and IDs only, never a subject or body, so mail cannot inject text into the prompt.
-The hook never registers anyone, never changes receipts, and always exits 0 within 15 s; failures
-are one stderr line.
+For a chat that has not joined, the hook prints one line on every prompt instead:
+`ttt: this <harness> chat has not joined a teammate. Run: ttt join [SESSION] --name NAME`. It suggests
+no name. The hook never registers anyone, never changes receipts, and always exits 0 within 15 s;
+failures are one stderr line.
 
 ttt has no accounts. Your name is what `ttt whoami` prints as `name:`; it also prints the session,
 window and pane, so agents never need raw tmux to learn them. Find agents with `ttt tmux windows`,
@@ -307,9 +321,9 @@ Ways to check what happened to something you sent, or to look at another agent's
 | `ttt tmux panes [--window NAME] [--json]` | One line per pane of one window (default: the caller's): index, pane id, the agent stamped there or `-`, and what runs (harness, else helper title, else the foreground command), with `(dead)`. `--json` prints `{ window, id, panes: [{ index, pane, agent, runs, dead }] }`. |
 | `ttt whoami` | Print `session:`, `name:`, `window:` and `pane:`. Registers an unbound pane; on that run the pane line reads `pane: %id (registered now as NAME: messages to that name land here)`. |
 | `ttt rename NEWNAME` (alias `ttt whoami --rename NEWNAME`) | Rename yourself only. Your ID, mail, threads and bindings stay. Under tmux, a window that carries your old name follows, and the pane stamp updates. Your previous name stays reserved: sending to it fails `RENAMED: OLD is now NEW (ID)` and sends nothing. A current or previous name of another teammate in the session fails `IDENTITY_CONFLICT`. You may take back your own previous name; after a second rename the oldest name is free. Renaming to your current name changes nothing. If the window rename fails after the commit, the rename stays and the error is reported. |
-| `ttt join SESSION:TEAMMATE [--harness claude\|codex\|opencode]` | Bind this harness chat to the teammate; see [Harness chats outside tmux](#harness-chats-outside-tmux). Prints `joined as S:T (ID) from HARNESS chat CHAT` (`already joined` on a repeat). No harness chat ID, or several without `--harness`: exit 2. |
+| `ttt join [SESSION] [--name NAME] [--replace] [--harness claude\|codex\|opencode]` | Bind this chat to a teammate; see [Join a chat](#join-a-chat). Prints `joined as S:T (ID) from HARNESS chat CHAT` (`already joined` on a repeat). A plain shell with no chat ID also gets `export TTT_CHAT=<id>`. Several chat IDs without `--harness`: exit 2. |
 | `ttt setup claude\|codex\|opencode [--project] [--remove]` | Add or remove only the TTT prompt hook in the harness file and print `updated PATH`, or `unchanged`. Refuses a file it cannot parse. |
-| `ttt hook claude\|codex` (hook JSON on stdin) / `ttt hook opencode SESSION_ID` | Called by the installed hook, not by hand. Prints the bounded unread notice for the pane or joined chat; always exit 0. |
+| `ttt hook claude\|codex` (hook JSON on stdin) / `ttt hook opencode SESSION_ID` | Called by the installed hook, not by hand. Prints the bounded unread notice for the joined chat or pane, or the join reminder for an unjoined chat; always exit 0. |
 
 Ways to clean up and to move the board forward across versions:
 
@@ -485,7 +499,7 @@ allowed before the command; `--from` is rejected; running outside tmux is fine.
 |---|---|
 | `ttt tmux setup --name SESSION [--profile agents] [--cwd DIR] [--layout NAME]` | Create a detached session and normalize it with the profile. With `--layout`, builds the layout's windows inside the session and prints `layout NAME: N windows created[, skipped X, Y]` before the attach hint. `--cwd` overrides the layout's cwd; `--profile` overrides the layout's profile. Prints `ttt: session S set up with profile agents: N options pinned, hook after-new-window installed.`, then `attach with: tmux attach -t S`, plus `note: ...` lines for assert-only options that are off-profile. Errors: session exists (exit 1), bad name (exit 2, same charset rule as window names), unknown profile (exit 2), missing `--name` (exit 2). Any failure after the session was created kills the session again and exits 1. |
 | `ttt tmux save NAME [--force]` | Save the current session as layout `NAME` in the application store. Prints `saved N windows to layout NAME (revision R)`. Refuses to overwrite without `--force` (exit 1). |
-| `ttt tmux restore NAME [--as SESSION] [--cwd DIR]` | Shortcut for `ttt tmux setup --name <SESSION or NAME> --layout NAME`. See [Layouts](#layouts) for board semantics. |
+| `ttt tmux restore NAME [--name SESSION] [--cwd DIR]` | Shortcut for `ttt tmux setup --name <SESSION or NAME> --layout NAME`. See [Layouts](#layouts) for board semantics. |
 | `ttt tmux layouts [--json]` | List saved layouts, one name per line (or a JSON array). Empty: `ttt: no layouts saved yet (ttt tmux save NAME).` |
 | `ttt tmux tree [--json]` | Live session > window > pane view: `S $id [(attached)]`, then `  index:name @id [*]`, then `    index %id command cwd [agent=..., title=..., harness=..., dead, active]`. `--json` prints the `TreeSession` object. Needs `--session S` when run outside tmux. |
 | `ttt tmux doctor [--json] [--strict]` | Read-only check of a session against its profile. Lines `ok subject: detail`, `warn ...`, `FAIL ...`, each optionally followed by `fix: <command>`. Exit 1 on any FAIL; `--strict` also exits 1 on warn. |
@@ -613,7 +627,7 @@ explicitly; runtime never reads old layout files.
   already present by name are skipped, never duplicated, so reruns are idempotent. A failed build
   kills the session.
 - Restoring under the same session name reconnects to the same durable session identity, so unread
-  messages survive; `restore NAME --as OTHER` starts with a fresh mailbox. A missing
+  messages survive; `restore NAME --name OTHER` starts with a fresh mailbox. A missing
   layout exits 2 with `no layout named X (run: ttt tmux layouts)`.
 - `ttt tmux save` captures each window's name, geometry (only for
   multi-pane windows), and panes in index order with cwd, command, the helper-pane title
@@ -765,11 +779,10 @@ name, window and pane. The PID walk registers the pane it finds, like any first 
 verbs look. A stamp is never cleared by another pane's claim (only the same name elsewhere, as a
 dedupe).
 
-`ttt --as SESSION:TEAMMATE <command>` acts as an existing teammate from anywhere. It selects that
-teammate and never creates or rebinds one; an unknown name fails without writes. Without `--as`, a
-registered pane comes next, then a chat joined with `ttt join` (its harness session ID in the environment). Detected origin stays
-separate. `ttt tmux` uses `--session NAME` as a local target option, never as an actor override, and
-the old global `--session`/`--from` actor pair is rejected.
+A chat ID comes before the pane: a harness chat resolves only through `ttt join`, never through the
+pane it runs in (see [Join a chat](#join-a-chat)). Detected origin stays separate. `ttt tmux` uses
+`--session NAME` as a local target option, never as an actor override; the global `--as`, `--session`
+and `--from` actor options are rejected.
 
 ## Agents
 

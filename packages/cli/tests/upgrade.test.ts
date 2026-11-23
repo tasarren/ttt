@@ -32,14 +32,14 @@ const run = async(bin: string, args: string[], env: NodeJS.ProcessEnv, cwd: stri
 }
 
 /**
- * ACC-40/48 body: a v0.2.1 (schema 1) or v0.2.2 (schema 2) store and its backup upgrade on daemon start.
+ * ACC-40/48 body: a schema 1, 2 or 3 store and its backup upgrade on daemon start.
  * Runs against the source bin here and the packed bin in the release test.
  */
-async function upgradesStore(bin: string, version: 1 | 2): Promise<void> {
+async function upgradesStore(bin: string, version: 1 | 2 | 3): Promise<void> {
   const home = await mkdtemp(join(tmpdir(), "ttt-acc40-"))
   const path = join(home, "ttt.sqlite")
-  const [initial, lifecycle] = readMigrationFiles({ migrationsFolder: fileURLToPath(new URL("../../board/migrations/", import.meta.url)) })
-  assert.ok(initial !== undefined && lifecycle !== undefined)
+  const [initial, ...later] = readMigrationFiles({ migrationsFolder: fileURLToPath(new URL("../../board/migrations/", import.meta.url)) })
+  assert.ok(initial !== undefined)
   const at = "2026-11-01T12:00:00.000Z"
   const id = (n: string): string => `00000000-0000-4000-8000-00000000000${n}`
   const [session, alice, bob] = [id("1"), id("2"), id("3")] as const
@@ -62,7 +62,9 @@ async function upgradesStore(bin: string, version: 1 | 2): Promise<void> {
     insert into mailbox_sequences values ('${alice}',2), ('${bob}',3);
     insert into runtime_bindings values ('${binding}','${alice}','tmux','{"pane":"%1"}',1,'${at}');
     insert into deliveries values ('${reply}','${alice}','normal',0,null,1,'t1','${binding}');`)
-  if (version === 2) v1.exec(`${lifecycle.sql.join("\n")}; update store_meta set schema_version = 2, min_reader_version = 2, schema_digest = '${lifecycle.hash}'`)
+  for (const [n, step] of later.slice(0, version - 1).entries()) {
+    v1.exec(`${step.sql.join("\n")}; update store_meta set schema_version = ${n + 2}, min_reader_version = ${n + 2}, schema_digest = '${step.hash}'`)
+  }
   v1.close()
   const tables = ["sessions", "messages", "message_recipients", "receipts", "mailbox_sequences", "runtime_bindings", "deliveries", "operation_results"]
   const fingerprint = (db: DatabaseSync): string => createHash("sha256").update(JSON.stringify([...tables.map((table) => db.prepare(`select * from ${table} order by 1, 2`).all()),
@@ -107,9 +109,8 @@ async function upgradesStore(bin: string, version: 1 | 2): Promise<void> {
   } finally { await rm(home, { recursive: true, force: true }) }
 }
 
-test("ACC-40 v0.2.1 and v0.2.2 stores and their backups upgrade once on daemon start and keep every row", async() => {
-  await upgradesStore(BIN, 1)
-  await upgradesStore(BIN, 2)
+test("ACC-40 schema 1, 2 and 3 stores and their backups upgrade once on daemon start and keep every row", async() => {
+  for (const version of [1, 2, 3] as const) await upgradesStore(BIN, version)
 })
 
 test("a packed v0.2.0 home upgrades offline, keeps receipts and survives backup and restore", { timeout: 300_000 }, async() => {
@@ -137,13 +138,12 @@ test("a packed v0.2.0 home upgrades offline, keeps receipts and survives backup 
     }
     assert.deepEqual(entries.filter((entry) => entry.endsWith("/migration.sql")).sort(),
       ["package/migrations/20261111011203_initial/migration.sql", "package/migrations/20261111205429_thread_lifecycle/migration.sql",
-        "package/migrations/20261111235800_native_bindings/migration.sql"])
+        "package/migrations/20261111235800_native_bindings/migration.sql", "package/migrations/20261123142756_chat_bindings/migration.sql"])
     await exec("tar", ["-xzf", join(pack, tarball), "-C", candidate])
     const oldBin = join(old, "package", "dist", "ttt.mjs")
     const newBin = join(candidate, "package", "dist", "ttt.mjs")
     assert.match((await run(newBin, ["--help"], { ...process.env, TTT_HOME: home }, work)).stdout, /ttt tmux/)
-    await upgradesStore(newBin, 1)
-    await upgradesStore(newBin, 2)
+    for (const version of [1, 2, 3] as const) await upgradesStore(newBin, version)
 
     await tmux("-f", "/dev/null", "new-session", "-d", "-s", "work", "-n", "A", "-x", "120", "-y", "40", "sh")
     await tmux("new-window", "-t", "work", "-n", "B", "sh")
@@ -184,10 +184,16 @@ test("a packed v0.2.0 home upgrades offline, keeps receipts and survives backup 
     const candidateEnv: NodeJS.ProcessEnv = { ...process.env, TTT_HOME: home }
     delete candidateEnv["TMUX"]
     delete candidateEnv["TMUX_PANE"]
-    assert.match((await run(newBin, ["--as", "Work:A", "read"], candidateEnv, work)).stdout, /reply to A/)
-    assert.match((await run(newBin, ["--as", "Other:MAIN", "read"], candidateEnv, work)).stdout, /cross from old/)
-    assert.match((await run(newBin, ["--as", "Work:A", "send", "Other:MAIN", "--no-reply", "--", "cross from new"], candidateEnv, work)).stdout, /queued/)
-    assert.match((await run(newBin, ["--as", "Other:MAIN", "read"], candidateEnv, work)).stdout, /cross from new/)
+    const as = async(who: string, ...args: string[]): Promise<string> => {
+      const [session = "", name = ""] = who.split(":")
+      const env = { ...candidateEnv, TTT_CHAT: `upgrade-${who}` }
+      await run(newBin, ["join", session, "--name", name], env, work)
+      return (await run(newBin, args, env, work)).stdout
+    }
+    assert.match(await as("Work:A", "read"), /reply to A/)
+    assert.match(await as("Other:MAIN", "read"), /cross from old/)
+    assert.match(await as("Work:A", "send", "Other:MAIN", "--no-reply", "--", "cross from new"), /queued/)
+    assert.match(await as("Other:MAIN", "read"), /cross from new/)
 
     await run(newBin, ["daemon", "stop"], candidateEnv, work)
     const db = openReader(join(home, "ttt.sqlite"))

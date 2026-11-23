@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
+import { existsSync } from "node:fs"
 import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -17,7 +18,7 @@ import { descendantCommand } from "../src/commands/tmux/save.ts"
 import { parseHarnesses, shippedHarnesses } from "../src/harnesses.ts"
 import { listLayouts, parseLayout, readLayout, writeLayout } from "../src/layout.ts"
 import { SkillState, skillInstalls } from "../src/skill-status.ts"
-import { dispose, seededHome, ttt as daemonTtt } from "./fixtures/daemon.ts"
+import { dispose, seededHome, ttt as daemonTtt, tttAs } from "./fixtures/daemon.ts"
 
 const homes: string[] = []
 afterAll(async() => { for (const dir of homes) await rm(dir, { recursive: true, force: true }) })
@@ -33,10 +34,6 @@ type ExecError = { code?: number; stderr?: string; message: string }
 const cli = (home: string, env: NodeJS.ProcessEnv, ...args: string[]): Promise<{ stdout: string; stderr: string }> =>
   exec(process.execPath, [CLI, ...args], { env: { ...process.env, TTT_HOME: home, PATH: "", TMUX: "", TMUX_PANE: "", ...env } })
 const refused = (code: number, pattern: RegExp) => (error: ExecError): boolean => (error.code ?? 2) === code && pattern.test(error.stderr ?? error.message)
-function rows(home: string, table: string): number {
-  const db = new DatabaseSync(join(home, "ttt.sqlite"), { readOnly: true })
-  try { return (db.prepare(`select count(*) as total from ${table}`).get() as { total: number }).total } finally { db.close() }
-}
 
 test("message arguments: terminator, payload sources, conflicts and bounds", async() => {
   assert.deepEqual(splitAtTerminator(["B", "--urgent", "--", "hi", "--there"]), { head: ["B", "--urgent"], body: ["hi", "--there"] })
@@ -100,11 +97,10 @@ test("skill installs are reported read-only per harness", async() => {
 test("caller selection and exit codes refuse before any registration", async() => {
   const home = await scratch()
   const env = { PATH: "", TMUX: "", TMUX_PANE: "" }
-  await assert.rejects(cli(home, env, "--as", "A:MAIN", "read"), refused(1, /unknown teammate: A:MAIN/))
   await assert.rejects(cli(home, env, "--from", "A", "send", "B", "--", "x"), refused(2, /global --from was removed/))
   await assert.rejects(cli(home, env, "--session", "A", "send", "B", "--", "x"), refused(2, /local target option/))
-  await assert.rejects(cli(home, env, "send", "B", "--", "x"), refused(2, /ttt must run inside tmux, or pass --as/))
-  assert.deepEqual([rows(home, "sessions"), rows(home, "teammates"), rows(home, "runtime_bindings")], [0, 0, 0])
+  await assert.rejects(cli(home, env, "send", "B", "--", "x"), refused(2, /ttt needs a registered tmux pane or a joined chat; run ttt join/))
+  assert.equal(existsSync(join(home, "ttt.sqlite")), false, "no store, so no registration")
 })
 
 test("a refused send leaves no stamp; a committed send stamps the caller after commit", { timeout: 120_000 }, async() => {
@@ -182,14 +178,13 @@ function queryDb<T>(home: string, sqlText: string, ...params: string[]): T[] {
 function threadState(home: string, id: string): { state: string; subject: string | null } | undefined {
   return queryDb<{ state: string; subject: string | null }>(home, "select state, subject from threads where id = ?", id)[0]
 }
-const as = (home: string, who: string, ...args: string[]) => daemonTtt(home, "--as", who, ...args)
 
 test("ACC-42 thread list: filters, paging, JSON, untitled fallback and receipt neutrality", { timeout: 120_000 }, async() => {
   const { home } = await seededHome()
   try {
     seedThreads(home)
-    const alice = (...args: string[]) => as(home, "Alpha:Alice", ...args)
-    const dana = (...args: string[]) => as(home, "Beta:Dana", ...args)
+    const alice = (...args: string[]) => tttAs(home, "Alpha:Alice", ...args)
+    const dana = (...args: string[]) => tttAs(home, "Beta:Dana", ...args)
     const plan = messageIdOf(await alice("send", "Bob", "--subject", "Plan", "--", "root"))
     const loose = messageIdOf(await alice("send", "Bob", "--", "untitled first line"))
     const beta = messageIdOf(await dana("send", "Alpha:Alice", "--subject", "Beta plan", "--", "other"))
@@ -225,9 +220,9 @@ test("ACC-43 closed threads: participant authority, THREAD_CLOSED and reply --re
   const { home } = await seededHome()
   try {
     seedThreads(home)
-    const alice = (...args: string[]) => as(home, "Alpha:Alice", ...args)
-    const bob = (...args: string[]) => as(home, "Alpha:Bob", ...args)
-    const carol = (...args: string[]) => as(home, "Alpha:Carol", ...args)
+    const alice = (...args: string[]) => tttAs(home, "Alpha:Alice", ...args)
+    const bob = (...args: string[]) => tttAs(home, "Alpha:Bob", ...args)
+    const carol = (...args: string[]) => tttAs(home, "Alpha:Carol", ...args)
     const id = messageIdOf(await alice("send", "Bob", "--subject", "Lifecycle", "--", "root"))
     const count = (): number => queryDb<{ n: number }>(home, "select count(*) as n from messages where thread_id = ?", id)[0]!.n
     const before = count()
@@ -250,8 +245,8 @@ test("ACC-44 close and reply race 8 times with one valid order", { timeout: 120_
   const { home } = await seededHome()
   try {
     seedThreads(home)
-    const alice = (...args: string[]) => as(home, "Alpha:Alice", ...args)
-    const bob = (...args: string[]) => as(home, "Alpha:Bob", ...args)
+    const alice = (...args: string[]) => tttAs(home, "Alpha:Alice", ...args)
+    const bob = (...args: string[]) => tttAs(home, "Alpha:Bob", ...args)
     assert.equal((await daemonTtt(home, "daemon", "start")).code, 0)
     for (let run = 0; run < 8; run++) {
       const id = messageIdOf(await alice("send", "Bob", "--subject", `race ${String(run)}`, "--", "root"))

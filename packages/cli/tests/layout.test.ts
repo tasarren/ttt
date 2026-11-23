@@ -169,7 +169,7 @@ test("restore with a missing layout refuses before any tmux work", { timeout: 12
   delete env["TMUX"]
   delete env["TMUX_PANE"]
   try {
-    await assert.rejects(execFileAsync(process.execPath, [BIN, "tmux", "restore", "missing", "--as", "ghost"], { env, cwd: root }), (error: unknown) => {
+    await assert.rejects(execFileAsync(process.execPath, [BIN, "tmux", "restore", "missing", "--name", "ghost"], { env, cwd: root }), (error: unknown) => {
       const failure = error as { code?: number; stderr?: string }
       assert.equal(failure.code, 2)
       assert.match(failure.stderr ?? "", /no layout named missing \(run: ttt tmux layouts\)/)
@@ -229,7 +229,7 @@ test("a mid-build tmux fault reports created windows and the real cleanup", { ti
     const wrapper = join(bin, "tmux")
     await writeFile(wrapper, `#!/bin/sh\nfor arg do\n  if [ "$arg" = "select-layout" ]; then echo "injected select-layout failure" >&2; exit 1; fi\ndone\nexec ${JSON.stringify(real)} "$@"\n`, "utf8")
     await chmod(wrapper, 0o755)
-    await assert.rejects(execFileAsync(process.execPath, [BIN, "tmux", "restore", "D", "--as", "doomed"], { env: { ...env, PATH: `${bin}:${process.env["PATH"] ?? ""}` }, cwd: root }),
+    await assert.rejects(execFileAsync(process.execPath, [BIN, "tmux", "restore", "D", "--name", "doomed"], { env: { ...env, PATH: `${bin}:${process.env["PATH"] ?? ""}` }, cwd: root }),
       (error: { stderr?: string }) => /created before the fault: A, B[^]*session removed[^]*injected select-layout failure/.test(error.stderr ?? ""))
     await assert.rejects(tmux("has-session", "-t", "doomed"))
     assert.equal(await tmux("has-session", "-t", "keep").then(() => "alive"), "alive", "an unrelated session is never touched")

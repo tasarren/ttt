@@ -86,7 +86,7 @@ type RequestInput =
   | { op: "wait-claim"; input: { actor: ActorRef; waitId: string } }
   | { op: "register"; input: { actor: ActorRef } }
   /** `actor` is an unused placeholder: the joined teammate is named by session and teammate. */
-  | { op: "join"; input: { actor: ActorRef; session: string; teammate: string; harness: NativeHarness; chat: string } }
+  | { op: "join"; input: { actor: ActorRef; session: string; teammate: string; harness: ChatKind; chat: string; replace: boolean } }
   | { op: "rename"; input: { actor: ActorRef; name: string } }
   | { op: "thread-update"; input: { actor: ActorRef; threadId: string; action: "title" | "close" | "reopen"; title: string | null } }
   | { op: "wait-finish"; input: { actor: ActorRef; waitId: string; outcome: "timed-out" | "interrupted" } }
@@ -234,6 +234,9 @@ function normalized(value: unknown, mode: "body" | "trim" | "key"): string {
 /** Harnesses whose own chat session ID can bind a teammate outside tmux. */
 export const NATIVE_HARNESSES = [RuntimeBindingKind.Claude, RuntimeBindingKind.Codex, RuntimeBindingKind.OpenCode] as const
 export type NativeHarness = (typeof NATIVE_HARNESSES)[number]
+/** Every chat binding kind: the harness chats plus a plain shell's `TTT_CHAT` (DEC-146). */
+export const CHAT_KINDS = [...NATIVE_HARNESSES, RuntimeBindingKind.Shell] as const
+export type ChatKind = (typeof CHAT_KINDS)[number]
 
 /** One wait may last at most a day; a longer one is a configuration error, not a wait. */
 export const WAIT_SECONDS_LIMIT = 86_400
@@ -302,9 +305,9 @@ export function parseRequest(value: unknown): RequestV1 {
       break
     }
     case "join": {
-      const i = parseObject(o["input"], ["actor", "session", "teammate", "harness", "chat"])
+      const i = parseObject(o["input"], ["actor", "session", "teammate", "harness", "chat", "replace"])
       request = { ...common, op, input: { actor: actorRef(i["actor"]), session: nameText(i["session"]), teammate: nameText(i["teammate"]),
-        harness: choice(i["harness"], NATIVE_HARNESSES), chat: normalized(i["chat"], "key") } }
+        harness: choice(i["harness"], CHAT_KINDS), chat: normalized(i["chat"], "key"), replace: boolean(i["replace"]) } }
       break
     }
     case "rename": {

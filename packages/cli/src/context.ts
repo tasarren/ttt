@@ -7,7 +7,7 @@ import type { ActorRef, DirectoryDataV1, QueryV1, RegistrationClaimV1, Registrat
 import { Tmux, UserOption, resolveAgent } from "@ttt/tmux"
 import type { AgentSeat, DetectionSource, LivePane, TmuxWindow } from "@ttt/tmux"
 
-import { CliError, usageError } from "./cli-error.ts"
+import { CliError } from "./cli-error.ts"
 import { generateSeatName } from "./commands/tmux/names.ts"
 import { DaemonConnection } from "./client/connection.ts"
 import type { ApiOutcome, BodySink } from "./client/connection.ts"
@@ -24,7 +24,7 @@ export interface Api {
   configRevision: string
 }
 
-/** One invocation's resolved caller. A tmux caller carries the verified seat; `--as` never does. */
+/** One invocation's resolved caller. A tmux caller carries the verified seat; a joined chat never does. */
 export interface Context {
   settings: Settings
   tmux: Tmux
@@ -33,10 +33,10 @@ export interface Context {
   senderName: string
   windowName: string
   senderPane: string
-  via: DetectionSource | "explicit" | "native"
-  /** Verified seat claim; null for `--as` and a joined harness chat. */
+  via: DetectionSource | "base" | "native"
+  /** Verified seat claim; null for a joined chat. */
   claim: RegistrationClaimV1 | null
-  /** Concrete actor for `--as`, or the registered one after a committed claim. */
+  /** Concrete actor for a joined chat, or the registered one after a committed claim. */
   actor: ActorRef | null
   api: Api | null
   directory: DirectoryDataV1 | null
@@ -47,58 +47,45 @@ const NAMES_HINT = "names may have changed: run ttt tmux tree"
 
 export type Handler = (argv: string[], ctx: Context) => Promise<void>
 
-export interface GlobalOverrides {
-  as?: string
-}
-
 /** A claim-carrying request uses random placeholder refs; the board replaces them from the claim. */
 export const placeholder = (): ActorRef => ({ sessionId: randomUUID(), teammateId: randomUUID() })
 
-export function parseAddress(value: string): { session: string; teammate: string } {
-  const parts = value.split(":")
-  const [session, teammate] = parts
-  if (parts.length !== 2 || session === undefined || teammate === undefined || session === "" || teammate === "") {
-    throw usageError("--as needs SESSION:TEAMMATE")
-  }
-  return { session, teammate }
-}
+export const JOIN_HINT = "run ttt join [SESSION] --name NAME"
 
-export async function createContext(overrides: GlobalOverrides, binPath: string): Promise<Context> {
+/**
+ * Caller order (DEC-144, DEC-146): a chat ID decides when present, with no tmux call; a bound chat is its
+ * teammate and an unbound one is refused. Only a caller without a chat ID uses its registered tmux pane.
+ */
+export async function createContext(binPath: string): Promise<Context> {
   const settings = await resolveSettings()
   const tmux = new Tmux(settings.tmux)
-  if (overrides.as !== undefined) return explicitContext(settings, tmux, binPath, parseAddress(overrides.as))
-  // Caller order (DEC-141): --as, a registered tmux pane, a joined harness chat, else an unbound tmux pane.
-  // A home without a store holds no join; never start the daemon just to learn that.
-  const joined = async(): Promise<Context | null> => settings.chats.length === 0 || !existsSync(join(settings.home, "ttt.sqlite")) ? null
-    : nativeContext(explicitContext(settings, tmux, binPath, { session: "", teammate: "" }))
-  if (!settings.tmux.enabled) {
-    const native = await joined()
+  const [first] = settings.chats
+  if (first !== undefined) {
+    // A home without a store holds no join; never start the daemon just to learn that.
+    const native = existsSync(join(settings.home, "ttt.sqlite")) ? await nativeContext(baseContext(settings, tmux, binPath)) : null
     if (native !== null) return native
-    throw new CliError("tmux is disabled by tmux.enabled: false; pass --as SESSION:TEAMMATE to act as an existing teammate", 2)
+    throw new CliError(`this ${first.harness} chat has not joined a teammate; ${JOIN_HINT}`, 2)
   }
+  const none = `ttt needs a registered tmux pane or a joined chat; ${JOIN_HINT}`
+  if (!settings.tmux.enabled) throw new CliError(`${none} (tmux is disabled by tmux.enabled: false)`, 2)
   let detected: Awaited<ReturnType<Tmux["identity"]["detect"]>>
   try {
     detected = await tmux.identity.detect(settings.currentPane)
   } catch(error) {
-    const native = await joined()
-    if (native !== null) return native
-    const reason = error instanceof Error ? error.message : String(error)
-    throw new CliError(`ttt must run inside tmux, or pass --as SESSION:TEAMMATE, or run ttt join SESSION:TEAMMATE in a harness chat (${reason})`, 2)
+    throw new CliError(`${none} (${error instanceof Error ? error.message : String(error)})`, 2)
   }
   const stamped = await tmux.options.get({ scope: "pane", target: detected.paneId, key: UserOption.Agent }).catch(() => undefined)
-  const seat = await seatContext(settings, tmux, binPath, detected, stamped ?? await defaultName(tmux, detected.session, detected.windowName))
-  if (settings.chats.length === 0 || boundTeammate(seat.claim!, await directory(seat)) !== undefined) return seat
-  return await nativeContext(seat) ?? seat
+  return seatContext(settings, tmux, binPath, detected, stamped ?? await defaultName(tmux, detected.session, detected.windowName))
 }
 
-/** The `--as` caller: an existing teammate by address, with no binding change. */
-export function explicitContext(settings: Settings, tmux: Tmux, binPath: string, address: { session: string; teammate: string }): Context {
-  return { settings, tmux, binPath, session: address.session, senderName: address.teammate, windowName: address.teammate,
-    senderPane: "", via: "explicit", claim: null, actor: null, api: null, directory: null, claimed: false }
+/** A caller with no identity yet, lending settings and a daemon connection to join, hook and chat lookup. */
+export function baseContext(settings: Settings, tmux: Tmux, binPath: string): Context {
+  return { settings, tmux, binPath, session: "", senderName: "", windowName: "",
+    senderPane: "", via: "base", claim: null, actor: null, api: null, directory: null, claimed: false }
 }
 
 /**
- * The teammate one of this process's harness chats joined, or null. `base` lends its daemon connection.
+ * The teammate one of this process's chats joined, or null. `base` lends its daemon connection.
  * ponytail: nested harnesses export several chat IDs; the first joined one in CHAT_ENV order wins.
  */
 async function nativeContext(base: Context): Promise<Context | null> {
@@ -175,21 +162,9 @@ export async function directoryOf(ctx: Context, session: string): Promise<Direct
   return query<DirectoryDataV1>(ctx, { op: "directory", input: { session } })
 }
 
-export async function resolveExplicit(ctx: Context): Promise<ActorRef> {
-  const found = await directory(ctx)
-  const session = found.sessions.find((item) => item.key === ctx.session.toLowerCase())
-  const teammate = session === undefined ? undefined : found.teammates.find((item) => item.sessionId === session.id && item.key === ctx.senderName.toLowerCase())
-  const renamed = session === undefined ? undefined : found.teammates.find((item) => item.sessionId === session.id && item.previousName?.toLowerCase() === ctx.senderName.toLowerCase())
-  if (teammate === undefined && renamed !== undefined) throw new CliError(`RENAMED: ${ctx.senderName} is now ${renamed.name} (${renamed.id})`, 1)
-  if (teammate === undefined) throw new CliError(`unknown teammate: ${ctx.session}:${ctx.senderName}; ${NAMES_HINT}`, 1)
-  ctx.actor = { sessionId: teammate.sessionId, teammateId: teammate.id }
-  return ctx.actor
-}
-
 /** The caller ref when it already exists; a tmux caller with no durable binding yields null. */
 export async function actorOfOptional(ctx: Context): Promise<ActorRef | null> {
-  if (ctx.actor !== null) return ctx.actor
-  if (ctx.claim === null) return resolveExplicit(ctx)
+  if (ctx.actor !== null || ctx.claim === null) return ctx.actor
   const found = await directory(ctx)
   const session = found.sessions.find((item) => item.key === ctx.session.toLowerCase())
   const teammate = session === undefined ? undefined : found.teammates.find((item) => item.sessionId === session.id && item.key === ctx.senderName.toLowerCase())

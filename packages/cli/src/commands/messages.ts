@@ -7,7 +7,7 @@ import type {
 
 import { CliError } from "../cli-error.ts"
 import type { Context, Executed } from "../context.ts"
-import { actorOf, adoptClaims, boundTeammate, directory, execute, openApi, placeholder, registrationOf, requestOf, resolveExplicit } from "../context.ts"
+import { actorOf, adoptClaims, boundTeammate, directory, execute, openApi, placeholder, registrationOf, requestOf } from "../context.ts"
 
 /** The body text of a view: inline text, or the streamed bytes the daemon sent for its reference. */
 export function bodyOf(view: MessageViewV1 | MessageHeaderV1, bodies: Map<string, string>): string {
@@ -78,9 +78,8 @@ export async function ensureRegistered(ctx: Context): Promise<void> {
   await complete()
 }
 
-/** Request actor: a verified caller uses random placeholders its claim replaces; --as resolves now. */
-export async function actorInput(ctx: Context): Promise<ActorRef> {
-  if (ctx.claim === null) return resolveExplicit(ctx)
+/** Request actor: a joined chat is already resolved; a verified pane uses random placeholders its claim replaces. */
+export function actorInput(ctx: Context): ActorRef {
   return ctx.actor ?? placeholder()
 }
 
@@ -104,7 +103,7 @@ export async function openWait(ctx: Context, waitId: string, options: {
   policy: WaitPolicyV1
   registration?: RegistrationV1
 }): Promise<WaitOpening> {
-  const actor = await actorInput(ctx)
+  const actor = actorInput(ctx)
   const executed = await dispatch(ctx, "wait", { actor, waitId, timeoutSeconds: options.timeoutSeconds, policy: options.policy }, options.registration)
   const data = (executed.outcome.result as { data: { outcome: "waiting" | "idle-exit"; deadline: WaitDeadlineV1 | null } }).data
   return { deadline: data.deadline, idle: data.outcome === "idle-exit", complete: executed.complete }

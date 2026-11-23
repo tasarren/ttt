@@ -115,7 +115,7 @@ export const read: Handler = async(argv, ctx) => {
     return
   }
   const registration = registrationOf(ctx)
-  const executed = await dispatch(ctx, "read", { actor: await actorInput(ctx), max, latest: values.latest, only: null, audit: auditOf(ctx) }, registration)
+  const executed = await dispatch(ctx, "read", { actor: actorInput(ctx), max, latest: values.latest, only: null, audit: auditOf(ctx) }, registration)
   const { outcome, bodies } = executed
   const data = (outcome.result as { data: { items: { message: MessageViewV1 }[]; remaining: number; cancelled: number } }).data
   const messages = data.items.map((item) => toBoardMessage(item.message, bodies))
@@ -184,7 +184,7 @@ export const ack: Handler = async(argv, ctx) => {
     if (note === null) throw new CliError(`${messageId} from ${owed} expects a reply; ack does not answer it. Use: ttt reply ${messageId} -- 'MESSAGE'`)
     await reply([messageId, "--", note], ctx)
   }
-  await dispatch(ctx, "ack", { actor: await actorInput(ctx), messageId, note, audit: auditOf(ctx) }, registrationOf(ctx)).catch((error: unknown) => {
+  await dispatch(ctx, "ack", { actor: actorInput(ctx), messageId, note, audit: auditOf(ctx) }, registrationOf(ctx)).catch((error: unknown) => {
     if (owed === null) throw error
     const reason = error instanceof Error ? error.message : String(error)
     const code = error instanceof CliError ? error.exitCode : 1
@@ -204,7 +204,7 @@ async function ackAll(ctx: Context, note: string | undefined): Promise<void> {
   let any = false
   let skipped = 0
   for (;;) {
-    const input = { actor: await actorInput(ctx), note: note ?? null, audit: auditOf(ctx), previousRequestId }
+    const input = { actor: actorInput(ctx), note: note ?? null, audit: auditOf(ctx), previousRequestId }
     const { outcome, request, complete } = await dispatch(ctx, "ack-all", input, registrationOf(ctx))
     const data = (outcome.result as Extract<RetainedResultV1, { op: "ack-all" }>).data
     for (const receipt of data.receipts) process.stdout.write(`acked ${receipt.messageId}\n`)
@@ -258,7 +258,7 @@ export const thread: Handler = async(argv, ctx) => {
   }
   const action = values.title !== undefined ? "title" : values.close ? "close" : "reopen"
   const title = action === "title" ? values.title!.trim() : null
-  const executed = await dispatch(ctx, "thread-update", { actor: await actorInput(ctx), threadId: messageId, action, title }, registrationOf(ctx))
+  const executed = await dispatch(ctx, "thread-update", { actor: actorInput(ctx), threadId: messageId, action, title }, registrationOf(ctx))
   const data = (executed.outcome.result as { data: { thread: ThreadSummaryV1; changed: boolean } }).data
   const text = action === "title"
     ? `thread ${messageId} title: ${data.thread.subject}${data.changed ? "" : " (unchanged)"}`

@@ -12,7 +12,7 @@ import { rename } from "./commands/rename.ts"
 import { windows } from "./commands/windows.ts"
 import { whoami } from "./commands/whoami.ts"
 import { createContext, closeContext } from "./context.ts"
-import type { GlobalOverrides, Handler } from "./context.ts"
+import type { Handler } from "./context.ts"
 import { COMMAND_USAGE } from "./commands/usage.ts"
 
 /** Commands that only read: no receipt changes, so no badge to refresh. */
@@ -65,9 +65,9 @@ usage:
   ttt threads [--state open|closed|stale] [--with NAME] [--op NAME] [--max N] [--json]
   ttt whoami
   ttt rename NEWNAME                            rename yourself (alias: ttt whoami --rename NEWNAME)
-  ttt join SESSION:TEAMMATE [--harness H]       bind this claude|codex|opencode chat outside tmux
+  ttt join [SESSION] [--name NAME] [--replace]  bind this chat (claude|codex|opencode|shell) to a teammate
   ttt setup claude|codex|opencode [--project] [--remove]   install or remove the prompt hook
-  ttt hook claude|codex|opencode                run by the installed hook: one unread notice
+  ttt hook claude|codex|opencode                run by the installed hook: unread notice or join reminder
   ttt migrate [--dry-run] [--force] [--cleanup] [--backup]
   ttt daemon start|status|stop|restart           shared SQLite owner lifecycle
   ttt --daemon                                  run the owner in the foreground
@@ -95,10 +95,10 @@ A pane stamped with "ttt read --gui" seats a GUI app that has no reader on its c
 pastes are suppressed there and mail waits unread until a background "ttt read" picks it up. ACK is for messages that need no reply. On an unanswered reply-expected message, ack sends its note as the reply and warns; without a note it refuses; ack --all skips such messages and exits 1. Cancel retracts a message you sent from recipients who had not read it; the same --replace KEY you sent with retracts every pending one. Settings: ~/.ttt/config.jsonc
 Shorthand "ttt TARGET -- MESSAGE" sends; a window named like a command (send, read, inbox,
 status, thread, threads, cancel, broadcast, reply, whoami, rename, join, setup, hook, migrate, tmux, config) needs the explicit "ttt send" form.
-Identity is automatic inside tmux (PID ancestry, then TMUX_PANE) and never uses the active window.
-Outside tmux, or to act as a known teammate deliberately, pass --as SESSION:TEAMMATE. It selects
-an existing teammate and never registers one. A chat joined with "ttt join" resolves after the pane.
-For create/tmux, --session alone selects a session outside tmux.
+A harness chat (CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, OPENCODE_SESSION_ID) or a shell with TTT_CHAT
+is identified by its chat ID alone: run "ttt join [SESSION] --name NAME" once per chat, also inside tmux.
+Without a chat ID, identity comes from the registered tmux pane (PID ancestry, then TMUX_PANE), never the
+active window. Cross-session targets are SESSION:NAME. For create/tmux, --session selects a session outside tmux.
 "ttt inbox --from NAME" filters senders; it does not override your identity.
 Capture output is cleaned of TUI chrome (borders, spinners) unless --raw is passed.`
 
@@ -126,7 +126,6 @@ export async function main(argv: string[], binPath: string): Promise<void> {
   if (first === "migrate") { await migrate(rest.slice(1)); return }
 
   if (first === "tmux") {
-    if (overrides.as !== undefined) throw usageError("--as does not apply to ttt tmux commands")
     await runTmuxVerb(rest.slice(1), overrides.session, binPath)
     return
   }
@@ -135,7 +134,7 @@ export async function main(argv: string[], binPath: string): Promise<void> {
   const retired = RETIRED[first]
   if (retired !== undefined) throw usageError(retired)
   const [command, args] = first in COMMANDS ? [first, rest.slice(1)] : ["send", rest]
-  const ctx = await createContext({ ...(overrides.as === undefined ? {} : { as: overrides.as }) }, binPath)
+  const ctx = await createContext(binPath)
   try {
     await COMMANDS[command]!(args, ctx)
     if (!READ_ONLY.has(command)) await syncBadges(ctx)
@@ -144,7 +143,7 @@ export async function main(argv: string[], binPath: string): Promise<void> {
   }
 }
 
-interface Globals extends GlobalOverrides {
+interface Globals {
   /** Legacy local target option for create/tmux only; never an acting identity. */
   session?: string
 }
@@ -164,15 +163,10 @@ function parseGlobals(argv: string[]): { overrides: Globals; rest: string[] } {
     if (flag !== "--as" && flag !== "--session" && flag !== "--from") break
     const value = argv[index + 1]
     if (value === undefined) throw usageError(`${flag} needs a value`)
-    if (flag === "--from") throw usageError("global --from was removed; use --as SESSION:TEAMMATE")
-    if (flag === "--as") {
-      if (overrides.as !== undefined) throw usageError("--as may be given once")
-      overrides.as = value
-    } else {
-      const next = argv[index + 2]
-      if (next !== "tmux" && next !== "create") throw usageError("--session is a local target option for ttt tmux/create; use --as SESSION:TEAMMATE for an acting identity")
-      overrides.session = value
-    }
+    if (flag !== "--session") throw usageError(`global ${flag} was removed; run ttt join [SESSION] --name NAME in this chat, or run inside a registered tmux pane`)
+    const next = argv[index + 2]
+    if (next !== "tmux" && next !== "create") throw usageError("--session is a local target option for ttt tmux/create; identity comes from ttt join or the tmux pane")
+    overrides.session = value
     index += 2
   }
   return { overrides, rest: argv.slice(index) }

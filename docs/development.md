@@ -88,8 +88,8 @@ Ownership rules:
   the `@ttt_*` option names (`UserOption` in `options.ts`); nothing else spells them.
 - Application `process.env` reads live in `packages/cli/src/settings.ts` (`TTT_HOME`, `TMUX_PANE`).
   Application code receives typed options; tests and verification may set isolated child environments.
-- `packages/cli/src/context.ts` is the composition root: it resolves settings, verifies the tmux caller
-  or `--as` teammate, and opens one daemon connection and recovery store per invocation. Commands are
+- `packages/cli/src/context.ts` is the composition root: it resolves settings, resolves the caller
+  (joined chat, else registered tmux pane), and opens one daemon connection and recovery store per invocation. Commands are
   `(argv, ctx) => Promise<void>` and are dispatched from a single map in `main.ts`.
 - `packages/cli/src/tmux-context.ts` is the second composition root, for `ttt tmux create` and `ttt tmux`:
   no store, no sender identity. `--session NAME` alone is accepted; running outside tmux is fine.
@@ -216,12 +216,13 @@ and worker code bundle Drizzle. Generated Board SQL/snapshot assets ship under t
    gate. `read --gui` marks the pane so notifications are suppressed there.
 4. After a committed claim the CLI adopts the resolved identity, stamps `@ttt_agent` on its pane, then
    mirrors unread counts into `@ttt_unread` badges for every non-read-only command.
-5. `--as SESSION:TEAMMATE` never registers or stamps; a tmux caller is verified through
-   `Identity.evidence` (server generation, session object, pane membership) before any request.
-6. Without `--as` or a registered pane, the caller is the teammate whose active native binding
-   (`claude`, `codex`, `opencode`) holds the chat ID from `settings.chats`. `ttt join` writes that binding
-   in one non-retained writer operation. `ttt hook` resolves the same way, reads the `notices` query and
-   prints names, counts and IDs only.
+5. A chat ID from `settings.chats` decides first: a bound chat is its teammate, with no tmux call; an
+   unbound chat exits 2 naming `ttt join`. The pane is never used for a chat. `ttt join` writes the
+   binding in one non-retained writer operation and never touches the pane binding.
+6. Only a caller with no chat ID uses the registered pane, verified through `Identity.evidence` (server
+   generation, session object, pane membership) before any request. With neither, exit 2. `ttt hook`
+   resolves the same way, reads the `notices` query and prints names, counts and IDs only, or the join
+   reminder for an unbound chat.
 
 ## Blocking reads (`--wait`)
 

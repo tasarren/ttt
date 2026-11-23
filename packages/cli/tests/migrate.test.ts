@@ -7,7 +7,7 @@ import { promisify } from "node:util"
 import { test } from "vitest"
 import { Board, MessageKind, MessagePriority, openReader } from "@ttt/board"
 
-import { dispose, tempHome, ttt } from "./fixtures/daemon.ts"
+import { dispose, tempHome, ttt, tttAs } from "./fixtures/daemon.ts"
 
 const exec = promisify(execFile)
 const BIN = new URL("../src/ttt.ts", import.meta.url).pathname
@@ -62,12 +62,12 @@ test("ACC-28/29/30 through ttt migrate: dry run, import, refusals, interruption,
     // Imported identities use the daemon; imported receipt states survive.
     const states = rows(home, "select m.body, r.state from receipts r join messages m on m.id = r.message_id order by m.body")
     assert.deepEqual(states, [{ body: "already read", state: "acked" }, { body: "still unread", state: "unread" }])
-    const sent = await ttt(home, "--as", "Work:A", "send", "B", "--no-reply", "--", "after import")
+    const sent = await tttAs(home, "Work:A", "send", "B", "--no-reply", "--", "after import")
     assert.equal(sent.code, 0, sent.stderr)
-    const read = await ttt(home, "--as", "Work:B", "read")
+    const read = await tttAs(home, "Work:B", "read")
     assert.match(read.stdout, /still unread[\s\S]*after import/)
     const [latest] = rows(home, "select id from messages where body = 'after import'") as { id: string }[]
-    assert.equal((await ttt(home, "--as", "Work:B", "ack", latest?.id ?? "")).code, 0)
+    assert.equal((await tttAs(home, "Work:B", "ack", latest?.id ?? "")).code, 0)
     assert.deepEqual(rows(home, "select r.state from receipts r join messages m on m.id = r.message_id where m.body = 'after import'"), [{ state: "acked" }])
 
     // A newer daemon write blocks force; a running daemon blocks migrate entirely.

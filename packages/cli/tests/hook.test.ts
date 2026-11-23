@@ -42,20 +42,24 @@ test("ACC-49/50 ttt hook prints one bounded notice for the resolved caller only,
     try { return db.prepare("select message_id, recipient_id, state, read_at from receipts order by message_id").all() } finally { db.close() }
   }
   try {
-    // An empty home is no caller: no store is created and no daemon starts.
-    assert.deepEqual(await hook(home, outside, "claude", json("b")).then((r) => [r.code, r.stdout, r.stderr]), [0, "", ""])
+    // An empty home holds no caller: a chat gets the join reminder, no store is created and no daemon starts.
+    const remind = "ttt: this claude chat has not joined a teammate. Run: ttt join [SESSION] --name NAME\n"
+    assert.deepEqual(await hook(home, outside, "claude", json("b")).then((r) => [r.code, r.stdout, r.stderr]), [0, remind, ""])
     assert.equal((await tttEnv(home, inPane, "whoami")).code, 0)
-    assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "b" }, "join", "Demo:B")).code, 0)
-    assert.equal((await tttEnv(home, { ...outside, CODEX_THREAD_ID: "x" }, "join", "Demo:X")).code, 0)
+    assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "b" }, "join", "Demo", "--name", "B")).code, 0)
+    assert.equal((await tttEnv(home, { ...outside, CODEX_THREAD_ID: "x" }, "join", "Demo", "--name", "X")).code, 0)
     const sent = await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "b" }, "send", "A:A", "--", "to-a")
     assert.equal(sent.code, 0, sent.stderr)
     const before = receipts()
 
-    // ACC-49: pane A gets one notice naming A; joined chat B (no mail) and unjoined chat U get nothing.
-    const a = await hook(home, inPane, "claude", json("u"))
+    // ACC-49: pane A without a chat ID gets one notice naming A; joined chat B (no mail) gets nothing;
+    // unjoined chat U gets the reminder, inside pane A too (the chat ID decides, DEC-144).
+    const a = await hook(home, inPane, "claude", "")
     assert.deepEqual([a.code, a.stderr], [0, ""])
     assert.match(a.stdout, /^ttt: 1 unread for A:A\. Run: ttt read\n- thread ttt-\S+: 1 unread, first ttt-\S+\n$/)
-    for (const id of ["b", "u"]) assert.deepEqual(await hook(home, outside, "claude", json(id)).then((r) => [r.code, r.stdout, r.stderr]), [0, "", ""])
+    for (const [env, id, out] of [[outside, "b", ""], [outside, "u", remind], [inPane, "u", remind]] as const) {
+      assert.deepEqual(await hook(home, env, "claude", json(id)).then((r) => [r.code, r.stdout, r.stderr]), [0, out, ""])
+    }
     assert.deepEqual(receipts(), before, "receipt-neutral")
 
     // ACC-50: malformed and empty input print nothing; a stopped daemon autostarts within the deadline.

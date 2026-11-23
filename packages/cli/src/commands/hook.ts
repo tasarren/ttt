@@ -1,11 +1,11 @@
 import { NATIVE_HARNESSES } from "@ttt/board"
-import type { DirectoryDataV1, NativeHarness, NoticesData } from "@ttt/board"
+import type { DirectoryDataV1, NoticesData } from "@ttt/board"
 import { Tmux } from "@ttt/tmux"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { text } from "node:stream/consumers"
 
-import { boundTeammate, closeContext, explicitContext, query, seatContext } from "../context.ts"
+import { baseContext, boundTeammate, closeContext, query, seatContext } from "../context.ts"
 import { resolveSettings } from "../settings.ts"
 
 /** Whole-run budget including autostart (FND-127); the installed hook timeout is 20 s. */
@@ -16,8 +16,9 @@ const NOTICE_THREADS = 50
 /**
  * `ttt hook claude|codex|opencode [SESSION_ID]`: one receipt-neutral notice of the caller's eligible unread mail
  * for a harness prompt hook (REQ-28). Claude and Codex pass hook JSON on stdin; the OpenCode plugin passes the
- * chat ID. A registered pane wins over the chat. Prints nothing when there is no mail or no caller, never
- * registers, and always exits 0: a failure is one stderr line, so the prompt always continues.
+ * chat ID. The chat ID decides (DEC-144); an unjoined chat gets one join reminder on every prompt (DEC-146).
+ * Without a chat ID the registered pane decides. Never registers, never changes receipts, and always exits 0:
+ * a failure is one stderr line, so the prompt always continues.
  */
 export async function hook(argv: string[], binPath: string): Promise<void> {
   // ponytail: a hung daemon call is cut by exiting; an in-flight query has no effect on the store.
@@ -37,21 +38,23 @@ export async function hook(argv: string[], binPath: string): Promise<void> {
 async function notice(argv: string[], binPath: string): Promise<string> {
   const [harness, ...rest] = argv
   if (!(NATIVE_HARNESSES as readonly (string | undefined)[]).includes(harness)) throw new Error(`usage: ttt hook ${NATIVE_HARNESSES.join("|")}`)
-  const chat = harness === "opencode" ? rest[0] ?? "" : hookChat(process.stdin.isTTY ? "" : await text(process.stdin))
+  const chat = harness === "opencode" ? rest[0]?.trim() ?? "" : hookChat(process.stdin.isTTY ? "" : await text(process.stdin))
   const settings = await resolveSettings()
+  const reminder = `ttt: this ${String(harness)} chat has not joined a teammate. Run: ttt join [SESSION] --name NAME\n`
   // A home without a store holds no caller; never start the daemon just to learn that.
-  if (!existsSync(join(settings.home, "ttt.sqlite"))) return ""
+  if (!existsSync(join(settings.home, "ttt.sqlite"))) return chat === "" ? "" : reminder
   const tmux = new Tmux(settings.tmux)
-  const seat = settings.tmux.enabled ? await tmux.identity.detect(settings.currentPane).catch(() => null) : null
+  // A chat ID decides with no tmux call (DEC-144); only a hook without one looks at the pane.
+  const seat = chat === "" && settings.tmux.enabled ? await tmux.identity.detect(settings.currentPane).catch(() => null) : null
   if (seat === null && chat === "") return ""
-  const ctx = explicitContext(settings, tmux, binPath, { session: "", teammate: "" })
+  const ctx = baseContext(settings, tmux, binPath)
   try {
     const found = await query<DirectoryDataV1>(ctx, { op: "directory", input: { session: null } })
     const held = seat === null ? undefined : boundTeammate((await seatContext(settings, tmux, binPath, seat, seat.windowName)).claim!, found)
-    const binding = held === undefined
-      ? found.bindings.find((item) => item.kind === harness as NativeHarness && item.descriptor === chat && chat !== "")
-      : found.bindings.find((item) => item.teammateId === held.id)
-    if (binding === undefined) return ""
+    const binding = seat === null
+      ? found.bindings.find((item) => item.kind === harness && item.descriptor === chat)
+      : found.bindings.find((item) => item.teammateId === held?.id && item.kind === "tmux")
+    if (binding === undefined) return seat === null ? reminder : ""
     const { bindings: [result] } = await query<NoticesData>(ctx, { op: "notices", input: { bindings: [binding.id], max: NOTICE_THREADS } })
     return result?.state === "active" && result.eligible > 0 ? render(result) : ""
   } finally {

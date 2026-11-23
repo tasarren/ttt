@@ -98,6 +98,8 @@ export const RuntimeBindingKind = {
   Claude: "claude",
   Codex: "codex",
   OpenCode: "opencode",
+  /** A plain shell's `TTT_CHAT` ID, issued by `ttt join` (DEC-146). */
+  Shell: "shell",
 } as const
 export type RuntimeBindingKind = (typeof RuntimeBindingKind)[keyof typeof RuntimeBindingKind]
 
@@ -115,8 +117,9 @@ export const runtimeBindings = sqliteTable("runtime_bindings", {
   check("runtime_bindings_descriptor", sql`${t.descriptor} <> ''`),
   check("runtime_bindings_active", sql`${t.active} in (0, 1)`),
   check("runtime_bindings_created_at", stamp(t.createdAt)),
-  /** At most one active runtime per teammate; a replacement binding gets a new immutable ID. */
-  uniqueIndex("runtime_bindings_active_teammate").on(t.teammateId).where(sql`${t.active} = 1`),
+  /** At most one active pane and one active chat per teammate (DEC-146); a replacement gets a new immutable ID. */
+  uniqueIndex("runtime_bindings_active_pane").on(t.teammateId).where(sql`${t.active} = 1 and ${t.kind} = 'tmux'`),
+  uniqueIndex("runtime_bindings_active_chat").on(t.teammateId).where(sql`${t.active} = 1 and ${t.kind} <> 'tmux'`),
   uniqueIndex("runtime_bindings_active_descriptor").on(t.kind, t.descriptor).where(sql`${t.active} = 1`),
 ])
 

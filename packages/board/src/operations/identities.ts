@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto"
-import { and, eq, sql } from "drizzle-orm"
+import { and, eq, ne, sql } from "drizzle-orm"
+import type { SQL } from "drizzle-orm"
 
 import type { BoardDatabase, BoardTransaction } from "../database.ts"
 import { RuntimeBindingKind, runtimeBindings, sessions, teammates, tmuxSessionBindings } from "../schema.ts"
 import { OperationCode, canonicalJson, fail, stamp } from "./boundary.ts"
-import type { ActorRef, NativeHarness, RegistrationClaimV1, RegistrationV1, RequestV1, ResolvedRefsV1, TmuxEvidenceV1, TmuxServerEvidenceV1 } from "./boundary.ts"
+import type { ActorRef, ChatKind, RegistrationClaimV1, RegistrationV1, RequestV1, ResolvedRefsV1, TmuxEvidenceV1, TmuxServerEvidenceV1 } from "./boundary.ts"
 
 // Durable registration: .orchestrator/plans/v0.2.1/SPEC.md#initial-schema and identity.md#caller-and-registration-operations.
 // A claim is resolved or created inside the caller's writer transaction, so a refusal leaves no identity.
@@ -152,7 +153,8 @@ function connectSession(tx: BoardTransaction, claim: RegistrationClaimV1, now: s
         fail(OperationCode.IdentityUncertain, "the previous tmux server generation is unverified", stored)
       }
       tx.update(tmuxSessionBindings).set({ active: false }).where(eq(tmuxSessionBindings.id, binding.id)).run()
-      tx.update(runtimeBindings).set({ active: false }).where(and(eq(runtimeBindings.active, true),
+      // A new server generation ends the session's panes, never its joined chats.
+      tx.update(runtimeBindings).set({ active: false }).where(and(eq(runtimeBindings.active, true), eq(runtimeBindings.kind, RuntimeBindingKind.Tmux),
         sql`${runtimeBindings.teammateId} in (select id from teammates where session_id = ${byName.id})`)).run()
     }
     tx.insert(tmuxSessionBindings).values({
@@ -242,13 +244,18 @@ export function applyRegistration(tx: BoardTransaction, request: RequestV1, regi
   return { request: concrete, resolved: { actor: actor.actor, targets: refs }, created }
 }
 
+/** The active chat binding (any non-tmux kind) that matches `where`, if any. */
+function activeChat(tx: BoardTransaction, where: SQL): typeof runtimeBindings.$inferSelect | undefined {
+  return tx.select().from(runtimeBindings).where(and(eq(runtimeBindings.active, true), ne(runtimeBindings.kind, RuntimeBindingKind.Tmux), where)).get()
+}
+
 /**
- * Binds one native harness chat to `session:teammate`, creating either when missing (DEC-141). A repeat
- * from the same chat returns its binding unchanged; a join from another chat of any native harness
- * replaces the old binding (last join wins, mail stays). A teammate held by an active tmux pane, a name
- * another teammate keeps as its previous name, or a chat already joined as someone else is a conflict.
+ * Binds one chat to `session:teammate`, creating either when missing (DEC-146). The same chat repeating its
+ * join returns its binding unchanged. Another chat holding the teammate, or this chat joined as someone
+ * else, is a conflict unless `replace`, which deactivates the binding in the way (mail stays). A pane
+ * binding is never touched: a teammate holds one pane and one chat. A previous name is reserved.
  */
-export function joinNative(tx: BoardTransaction, input: { session: string; teammate: string; harness: NativeHarness; chat: string }, now: string): { actor: ActorRef; bindingId: string; changed: boolean } {
+export function joinNative(tx: BoardTransaction, input: { session: string; teammate: string; harness: ChatKind; chat: string; replace: boolean }, now: string): { actor: ActorRef; bindingId: string; changed: boolean } {
   let session = tx.select().from(sessions).where(eq(sessions.nameKey, input.session.toLowerCase())).get()
   if (session === undefined) {
     session = { id: randomUUID(), name: input.session, nameKey: input.session.toLowerCase(), createdAt: now }
@@ -262,12 +269,12 @@ export function joinNative(tx: BoardTransaction, input: { session: string; teamm
     tx.insert(teammates).values(teammate).run()
   }
   const actor = { sessionId: session.id, teammateId: teammate.id }
-  const chat = tx.select().from(runtimeBindings).where(and(eq(runtimeBindings.kind, input.harness), eq(runtimeBindings.descriptor, input.chat), eq(runtimeBindings.active, true))).get()
-  if (chat !== undefined && chat.teammateId !== teammate.id) fail(OperationCode.IdentityConflict, "this chat already joined as another teammate")
-  if (chat !== undefined) return { actor, bindingId: chat.id, changed: false }
-  const held = tx.select().from(runtimeBindings).where(and(eq(runtimeBindings.teammateId, teammate.id), eq(runtimeBindings.active, true))).get()
-  if (held?.kind === RuntimeBindingKind.Tmux) fail(OperationCode.IdentityConflict, `${teammate.name} is held by a tmux pane`)
-  if (held !== undefined) tx.update(runtimeBindings).set({ active: false }).where(eq(runtimeBindings.id, held.id)).run()
+  const mine = activeChat(tx, and(eq(runtimeBindings.kind, input.harness), eq(runtimeBindings.descriptor, input.chat))!)
+  if (mine?.teammateId === teammate.id) return { actor, bindingId: mine.id, changed: false }
+  const held = activeChat(tx, eq(runtimeBindings.teammateId, teammate.id))
+  if (!input.replace && mine !== undefined) fail(OperationCode.IdentityConflict, "this chat already joined as another teammate; rerun with --replace to move it")
+  if (!input.replace && held !== undefined) fail(OperationCode.IdentityConflict, `${session.name}:${teammate.name} is joined by another ${held.kind} chat; if that chat is gone, rerun with --replace`)
+  for (const old of [mine, held]) if (old !== undefined) tx.update(runtimeBindings).set({ active: false }).where(eq(runtimeBindings.id, old.id)).run()
   const bindingId = randomUUID()
   tx.insert(runtimeBindings).values({ id: bindingId, teammateId: teammate.id, kind: input.harness, descriptor: input.chat, active: true, createdAt: now }).run()
   return { actor, bindingId, changed: true }

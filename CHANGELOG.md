@@ -5,6 +5,22 @@ the `0.2.2` and `0.2.3` dates record local release preparation, pending publicat
 
 ## [Unreleased]
 
+### Changed
+
+- `--as` is removed from every command. The global `--as` and `--from` give a usage error that points to
+  `ttt join`. Cross-session sends keep `SESSION:NAME` targets.
+- `ttt join [SESSION] [--name NAME] [--replace] [--harness H]` replaces `ttt join SESSION:TEAMMATE`. The
+  session defaults to your tmux session; without `--name` the teammate is named from the harness and a
+  short chat ID, such as `codex-01a2`. A teammate held by another chat gives `IDENTITY_CONFLICT`;
+  `--replace` moves it. Join never takes or changes the pane binding.
+- A plain shell with no chat ID can join: it gets a new `TTT_CHAT` ID and join prints
+  `export TTT_CHAT=<id>` for `eval`.
+- A chat ID now decides the caller. A joined chat is its teammate; an unjoined chat exits 2 with the
+  `ttt join` error, also inside a registered pane. Only callers with no chat ID use the pane.
+- `ttt hook` prints `ttt: this <harness> chat has not joined a teammate. Run: ttt join [SESSION] --name NAME`
+  on every prompt for an unjoined chat. It suggests no name, changes no receipts and exits 0.
+- `ttt tmux restore NAME --name SESSION` replaces `--as SESSION`.
+
 ## [0.2.3] - 2026-11-12
 
 ### Added
