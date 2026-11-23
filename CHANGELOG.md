@@ -5,51 +5,50 @@ the `0.2.2` and `0.2.3` dates record local release preparation, pending publicat
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-11-23
+
 ### Added
 
+- `ttt join [SESSION] [--name NAME] [--replace] [--harness claude|codex|opencode]` makes a Claude Code,
+  Codex or OpenCode v2 chat a teammate, bound to its chat ID, inside or outside tmux. The session defaults
+  to your tmux session. Without `--name` the teammate is named from the harness and a short chat ID, such
+  as `codex-01a2`. A teammate held by another chat gives `IDENTITY_CONFLICT`; `--replace` moves it and
+  its mail stays. Join never takes or changes a pane binding.
+- A plain shell with no chat ID can join: it gets a new `TTT_CHAT` ID and join prints
+  `export TTT_CHAT=<id>` for `eval`.
+- `ttt setup claude|codex|opencode [--project] [--remove]` installs or removes only the TTT prompt hook.
+  The OpenCode v2 plugin ships in the package.
+- `ttt hook claude|codex|opencode` runs before each prompt. For a joined chat it prints one bounded unread
+  notice: names, counts and IDs only, never a subject or body. For an unjoined chat it prints
+  `ttt: this <harness> chat has not joined a teammate. Run: ttt join [SESSION] --name NAME`. It never
+  changes receipts and always exits 0.
 - `ttt --version` prints the package version and exits 0. It needs no tmux pane or joined chat.
 
 ### Changed
 
-- `--as` is removed from every command. The global `--as` and `--from` give a usage error that points to
-  `ttt join`. Cross-session sends keep `SESSION:NAME` targets.
-- `ttt join [SESSION] [--name NAME] [--replace] [--harness H]` replaces `ttt join SESSION:TEAMMATE`. The
-  session defaults to your tmux session; without `--name` the teammate is named from the harness and a
-  short chat ID, such as `codex-01a2`. A teammate held by another chat gives `IDENTITY_CONFLICT`;
-  `--replace` moves it. Join never takes or changes the pane binding.
-- A plain shell with no chat ID can join: it gets a new `TTT_CHAT` ID and join prints
-  `export TTT_CHAT=<id>` for `eval`.
-- A chat ID now decides the caller. A joined chat is its teammate; an unjoined chat exits 2 with the
+- A chat ID decides the caller. A joined chat is its teammate; an unjoined chat exits 2 with the
   `ttt join` error, also inside a registered pane. Only callers with no chat ID use the pane.
-- `ttt hook` prints `ttt: this <harness> chat has not joined a teammate. Run: ttt join [SESSION] --name NAME`
-  on every prompt for an unjoined chat. It suggests no name, changes no receipts and exits 0.
-- `ttt tmux restore NAME --name SESSION` replaces `--as SESSION`.
-- `ttt rename NEW` from a joined chat now updates the teammate's live pane on this tmux server: the pane
+- `ttt rename NEW` from a joined chat also updates the teammate's live pane on this tmux server: the pane
   stamp, and the window when it carries the old name. With no live pane it prints
   `# no live tmux pane to update` and exits 0. A teammate still renames only itself.
-- Outside tmux with no pane, the "cannot tell which tmux pane" error now points to `ttt join` instead of
-  the removed `--from`.
-
-## [0.2.3] - 2026-11-12
-
-### Added
-
-- `ttt join SESSION:TEAMMATE [--harness claude|codex|opencode]` makes a Claude Code, Codex or OpenCode v2
-  chat a teammate without tmux, bound to its session ID. Commands then resolve the caller by `--as`, the
-  registered pane, then the joined chat. A later join from another chat moves the teammate; mail stays.
-- `ttt setup claude|codex|opencode [--project] [--remove]` installs or removes only the TTT prompt hook.
-  The OpenCode v2 plugin ships in the package.
-- `ttt hook HARNESS` prints one bounded unread notice before each prompt: names, counts and IDs only, never
-  a subject or body. It never changes receipts and always exits 0.
-
-### Changed
-
-- The daemon upgrades a v0.2.2 store in place on start: runtime bindings accept `claude`, `codex` and
-  `opencode` kinds. Every row is kept, and v0.2.2 backups still restore.
+- `ttt tmux restore NAME --name SESSION` replaces `--as SESSION`.
+- The daemon upgrades a v0.2.2 store in place on start to schema 4: runtime bindings accept `claude`,
+  `codex`, `opencode` and `shell` kinds, with one active pane and one active chat per teammate. Every row
+  is kept, and v0.2.2 backups still restore.
 - `ttt ack` no longer drops an answer: on an unanswered reply-expected message, `ttt ack ID -- NOTE`
   sends NOTE as the in-thread reply, then acks and warns to use `ttt reply`; without a note it exits 1
   and leaves the receipt unchanged. `ttt ack --all` skips such messages, lists each with its
   `ttt reply` command, and exits 1.
+
+### Removed
+
+- `--as` is removed from every command. The global `--as` and `--from` give a usage error that points to
+  `ttt join`. Cross-session sends keep `SESSION:NAME` targets.
+
+### Fixed
+
+- Outside tmux with no pane, the "cannot tell which tmux pane" error points to `ttt join` instead of
+  the removed `--from`.
 
 ## [0.2.2] - 2026-11-11
 
