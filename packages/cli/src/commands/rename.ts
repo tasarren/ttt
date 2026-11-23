@@ -1,11 +1,11 @@
-import { assertName } from "@ttt/board"
-import type { RetainedResultV1 } from "@ttt/board"
+import { assertName, canonicalJson } from "@ttt/board"
+import type { DirectoryDataV1, RetainedResultV1 } from "@ttt/board"
 
 import { parseCommandArgs } from "../args.ts"
 import { CliError, usageError } from "../cli-error.ts"
 import type { Context, Handler } from "../context.ts"
 import { actorInput, dispatch } from "./messages.ts"
-import { registrationOf } from "../context.ts"
+import { query, registrationOf } from "../context.ts"
 
 /** `ttt rename NEWNAME`: renames the caller only (DEC-132); ID, mailbox, history and bindings stay. */
 export const rename: Handler = async(argv, ctx) => {
@@ -31,14 +31,34 @@ export async function renameSelf(ctx: Context, name: string): Promise<void> {
     return
   }
   process.stdout.write(`renamed ${data.previousName ?? before} to ${data.actor.teammate} (${data.actor.teammateId}); ${data.previousName ?? before} stays reserved for you\n`)
-  if (ctx.senderPane === "") return
+  const pane = await livePane(ctx, data.actor.teammateId)
+  if (pane === undefined) { process.stdout.write("# no live tmux pane to update\n"); return }
   try {
     // ponytail: a shared window keeps its name unless it carries the old teammate name; per-pane titles would need a stamp-only path.
     const live = await ctx.tmux.inventory.listAllPanes()
-    const me = live.find((pane) => pane.pane === ctx.senderPane)
-    if (me !== undefined && me.window === (data.previousName ?? before)) await ctx.tmux.windows.rename(me.windowId, data.actor.teammate)
-    await ctx.tmux.panes.stamp(ctx.senderPane, live, { agent: data.actor.teammate })
+    const seat = live.find((item) => item.pane === pane)
+    if (seat !== undefined && seat.window === (data.previousName ?? before)) await ctx.tmux.windows.rename(seat.windowId, data.actor.teammate)
+    await ctx.tmux.panes.stamp(pane, live, { agent: data.actor.teammate })
   } catch(error) {
     throw new CliError(`rename committed, but the tmux window or stamp update failed: ${error instanceof Error ? error.message : String(error)}`, 1)
   }
+}
+
+/**
+ * The caller's own pane: the verified seat of a pane caller, or for a joined chat the teammate's active tmux
+ * binding when that exact pane is live on this server. No binding or tmux disabled makes no tmux call.
+ */
+async function livePane(ctx: Context, teammateId: string): Promise<string | undefined> {
+  if (ctx.senderPane !== "") return ctx.senderPane
+  if (!ctx.settings.tmux.enabled) return undefined
+  const found = await query<DirectoryDataV1>(ctx, { op: "directory", input: { session: null } })
+  const binding = found.bindings.find((item) => item.kind === "tmux" && item.teammateId === teammateId)
+  if (binding === undefined) return undefined
+  const seat = JSON.parse(binding.descriptor) as { pane: { id: string } }
+  // Another server or a reused pane ID gives a different descriptor; that is no live pane here.
+  const evidence = await ctx.tmux.identity.evidence(seat.pane.id).catch(() => undefined)
+  if (evidence === undefined) return undefined
+  const here = canonicalJson({ version: 1, kind: "tmux", server: evidence.server,
+    session: { id: evidence.session.id, created: evidence.session.created }, pane: evidence.pane })
+  return here === binding.descriptor ? seat.pane.id : undefined
 }

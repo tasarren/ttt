@@ -72,7 +72,7 @@ When you have nothing else to do, wait instead of ending your turn:
 | List threads | `ttt threads` (newest first; `--state open\|closed\|stale`, `--with NAME`, `--op NAME`) |
 | Title, close or reopen a thread you took part in | `ttt thread ID --title 'text'`, `ttt thread ID --close`, `ttt thread ID --reopen` |
 | Answer in a closed thread | `ttt reply ID --reopen -- 'answer'` (a plain reply fails `THREAD_CLOSED`) |
-| Rename yourself | `ttt rename NEWNAME` (your window follows; the old name answers `RENAMED` with your new name) |
+| Rename yourself | `ttt rename NEWNAME` (yourself only; your live pane's stamp and old-named window follow, else `# no live tmux pane to update`, exit 0; the old name answers `RENAMED`) |
 | Peek at another agent's screen | `ttt tmux capture NAME --lines 40` (their seat, never the focused one; `--grep PATTERN`, or `--around PATTERN --context N`; TUI chrome is cleaned unless `--raw`) |
 | Who/where am I (session, name, window, pane) | `ttt whoami` (wrong window = broken runner env) |
 | Who sits where in a window | `ttt tmux panes` (your window) or `ttt tmux panes --window NAME` |

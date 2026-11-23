@@ -463,9 +463,14 @@ test("ACC-48/51 a chat ID decides the caller; join refuses a held name without -
     await run(inPane("s4"), "join", "--name", "A")
     assert.match(await run(inPane(""), "whoami"), /name: A/)
     assert.match(await run(chat("s4"), "whoami"), /session: A\nname: A/)
+    // TASK-50: a rename from the joined chat follows the pane teammate's live pane (window and stamp).
+    assert.match(await run(inPane("s4"), "rename", "Ay"), /renamed A to Ay/)
+    assert.equal((await raw(socket, "display-message", "-p", "-t", pane, "#{window_name} #{@ttt_agent}")).trim(), "Ay Ay")
+    assert.match(await run(inPane("s3"), "rename", "Cee"), /renamed claude-s3 to Cee.*\n# no live tmux pane to update\n$/)
+    assert.equal((await raw(socket, "display-message", "-p", "-t", pane, "#{window_name} #{@ttt_agent}")).trim(), "Ay Ay")
     // ACC-51: the chat ID decides inside the pane too; a plain shell gets TTT_CHAT.
     await run(inPane(""), "send", "Demo:Ann", "--", "for-ann")
-    await run(chat("s2"), "send", "A:claude-s3", "--", "for-s3")
+    await run(chat("s2"), "send", "A:Cee", "--", "for-s3")
     assert.match(await run(inPane("s2"), "read"), /for-ann/)
     const shell = await run({ ...chat(""), TTT_CHAT: "" }, "join", "Demo", "--name", "Sh")
     const id = /^export TTT_CHAT=(\S+)\n# joined as Demo:Sh /.exec(shell)?.[1]
@@ -476,7 +481,7 @@ test("ACC-48/51 a chat ID decides the caller; join refuses a held name without -
     const db = openReader(join(home, "ttt.sqlite"))
     try {
       assert.deepEqual(db.read((tx) => tx.all(sql`select m.body, t.name as recipient, r.state from receipts r join messages m on m.id = r.message_id
-        join teammates t on t.id = r.recipient_id order by m.body`)), [{ body: "for-ann", recipient: "Ann", state: "read" }, { body: "for-s3", recipient: "claude-s3", state: "unread" }])
+        join teammates t on t.id = r.recipient_id order by m.body`)), [{ body: "for-ann", recipient: "Ann", state: "read" }, { body: "for-s3", recipient: "Cee", state: "unread" }])
     } finally { db.close() }
   } finally { await dispose(home) }
 })

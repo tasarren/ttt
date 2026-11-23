@@ -20,6 +20,9 @@ the `0.2.2` and `0.2.3` dates record local release preparation, pending publicat
 - `ttt hook` prints `ttt: this <harness> chat has not joined a teammate. Run: ttt join [SESSION] --name NAME`
   on every prompt for an unjoined chat. It suggests no name, changes no receipts and exits 0.
 - `ttt tmux restore NAME --name SESSION` replaces `--as SESSION`.
+- `ttt rename NEW` from a joined chat now updates the teammate's live pane on this tmux server: the pane
+  stamp, and the window when it carries the old name. With no live pane it prints
+  `# no live tmux pane to update` and exits 0. A teammate still renames only itself.
 
 ## [0.2.3] - 2026-11-12
 
