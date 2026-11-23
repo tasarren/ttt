@@ -7,9 +7,12 @@ the `0.2.2` and `0.2.3` dates record local release preparation, pending publicat
 
 ### Added
 
-- The daemon asks joined OpenCode and Codex chats with a stored wake route to queue a notice. For
-  `--urgent` mail, it asks OpenCode to steer the current turn. Codex still queues and requires its
-  app-server control socket. The notice has no message subject or body.
+- For normal mail, the daemon asks joined OpenCode and Codex chats with a stored wake route to queue
+  a notice. For `--urgent` mail, it asks OpenCode to steer and calls Codex `turn/start` to start or
+  steer a turn. Wake notices have no message subject or body.
+- Codex requires its app-server control socket for both modes. If `turn/start` fails while the wake
+  attempt is still active, the daemon logs `ttt: codex turn/start failed (REASON); queueing the urgent wake`
+  and tries `codex queue`.
 - `wake.enabled` defaults to `true`. Set it to `false` to skip native wake attempts without disabling
   pane delivery or prompt hooks. `wake.warnSeconds` accepts integers from 10 to 86,400 and defaults
   to 300 seconds. No sender warning uses it yet.

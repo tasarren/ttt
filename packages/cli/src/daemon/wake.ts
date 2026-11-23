@@ -1,10 +1,14 @@
 import { execFile } from "node:child_process"
+import { randomBytes } from "node:crypto"
 import { stat, readFile } from "node:fs/promises"
+import { request } from "node:http"
 import { join } from "node:path"
+import type { Duplex } from "node:stream"
 import { promisify } from "node:util"
 
 import type { DeliveryAttempt } from "@ttt/board"
 import { codexEnv } from "../settings.ts"
+import { TTT_VERSION } from "../version.ts"
 import { claudeWake } from "./claude-wake.ts"
 
 const exec = promisify(execFile)
@@ -21,7 +25,7 @@ export async function wakeChat(wake: Wake, text: string, urgent: boolean, token:
   const route = JSON.parse(wake.route) as Record<string, string>
   switch (wake.kind) {
     case "opencode": return opencode(route["registration"]!, wake.chat, { id: token, text, delivery: urgent ? "steer" : "queue" }, signal)
-    case "codex": return codex(route["codexHome"]!, route["cwd"]!, wake.chat, text, signal)
+    case "codex": return codex(route["codexHome"]!, route["cwd"]!, wake.chat, text, urgent, signal)
     case "claude": return claudeWake(wake, text, signal)
     default: throw new Error(`no wake route for ${wake.kind}`)
   }
@@ -39,10 +43,22 @@ async function opencode(registration: string, chat: string, body: { id: string; 
   if (!response.ok) throw new Error(`OpenCode service answered HTTP ${response.status}`)
 }
 
-/** Without the daemon's control socket `codex queue` starts an embedded server and reports a false success. */
-async function codex(codexHome: string, cwd: string, chat: string, text: string, signal: AbortSignal): Promise<void> {
+/**
+ * Without the daemon's control socket `codex queue` starts an embedded server and reports a false success.
+ * Urgent mail asks the daemon for `turn/start`, which steers a running turn; if that fails, it queues (DEC-156).
+ */
+async function codex(codexHome: string, cwd: string, chat: string, text: string, urgent: boolean, signal: AbortSignal): Promise<void> {
   const socket = join(codexHome, "app-server-control", "app-server-control.sock")
   if (!(await stat(socket).catch(() => null))?.isSocket()) throw new Error(`no Codex app-server control socket at ${socket}`)
+  if (urgent) {
+    try {
+      await codexTurnStart(socket, chat, text, signal)
+      return
+    } catch(error) {
+      if (signal.aborted) throw error
+      process.stderr.write(`ttt: codex turn/start failed (${error instanceof Error ? error.message : String(error)}); queueing the urgent wake\n`)
+    }
+  }
   let stdout: string
   try {
     ({ stdout } = await exec("codex", ["queue", "--thread", chat, "--cd", cwd, "--message", text], { env: codexEnv(codexHome), signal }))
@@ -51,4 +67,96 @@ async function codex(codexHome: string, cwd: string, chat: string, text: string,
     throw new Error(failed.name === "AbortError" ? "codex queue timed out" : `codex queue failed (${String(failed.code)})`, { cause: error })
   }
   if (!stdout.includes("Queued message")) throw new Error("codex queue did not report a queued message")
+}
+
+interface Rpc { id?: unknown; result?: { turn?: { id?: unknown } }; error?: { message?: unknown } }
+
+/**
+ * App-server JSON-RPC over the control socket, which speaks WebSocket (`ws://localhost/rpc`): initialize,
+ * initialized, then `turn/start`. It starts a turn when the chat is idle and steers the running one when busy.
+ */
+async function codexTurnStart(socket: string, chat: string, text: string, signal: AbortSignal): Promise<void> {
+  const ws = await new Promise<Duplex>((resolve, reject) => {
+    const req = request({ socketPath: socket, path: "/rpc", signal, headers: {
+      connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": randomBytes(16).toString("base64"),
+    } })
+    // ponytail: the accept key is not checked; the peer is the owner's private socket, not a network server.
+    req.on("upgrade", (_res, stream, head) => { if (head.length > 0) stream.unshift(head); resolve(stream) })
+    req.on("response", (res) => { res.resume(); reject(new Error(`control socket answered HTTP ${String(res.statusCode)}`)) })
+    req.on("error", reject)
+    req.end()
+  })
+  const messages: Rpc[] = []
+  let pending: Buffer = Buffer.alloc(0), partial = "", ended = false, wake = (): void => {}
+  ws.on("data", (chunk: Buffer) => {
+    const { frames, rest } = wsFrames(Buffer.concat([pending, chunk]))
+    pending = rest
+    for (const frame of frames) {
+      if (frame.opcode === 8) ws.end()
+      if (frame.opcode !== 1 && frame.opcode !== 0) continue
+      partial += frame.payload.toString()
+      if (!frame.fin) continue
+      // A malformed reply must refuse the wake, not throw inside the listener and end the daemon.
+      try { messages.push(JSON.parse(partial) as Rpc) } catch { ended = true; ws.destroy(); break }
+      partial = ""
+    }
+    wake()
+  })
+  ws.on("close", () => { ended = true; wake() })
+  ws.on("error", () => { ended = true; wake() })
+  const onAbort = (): void => { ws.destroy() }
+  signal.addEventListener("abort", onAbort)
+  const call = async(id: number, method: string, params: object): Promise<Rpc["result"]> => {
+    ws.write(wsFrame(JSON.stringify({ id, method, params }), true))
+    for (;;) {
+      const reply = messages.find((message) => message.id === id)
+      if (reply?.error) throw new Error(`${method}: ${String(reply.error.message)}`)
+      if (reply) return reply.result
+      if (ended) throw new Error(signal.aborted ? `${method} timed out` : "control socket closed")
+      await new Promise<void>((resolve) => { wake = resolve })
+    }
+  }
+  try {
+    await call(1, "initialize", { clientInfo: { name: "ttt", title: null, version: TTT_VERSION } })
+    ws.write(wsFrame(JSON.stringify({ method: "initialized" }), true))
+    const result = await call(2, "turn/start", { threadId: chat, input: [{ type: "text", text }] })
+    if (typeof result?.turn?.id !== "string") throw new Error("turn/start returned no turn id")
+  } finally {
+    signal.removeEventListener("abort", onAbort)
+    ws.destroy()
+  }
+}
+
+/** One unfragmented WebSocket text frame; clients mask, servers do not (RFC 6455 5.2). */
+export function wsFrame(text: string, mask: boolean): Buffer {
+  const payload = Buffer.from(text)
+  const size = payload.length < 126 ? [payload.length] : payload.length < 65_536 ? [126, payload.length >> 8, payload.length & 255] : null
+  const head = size ? Buffer.from([0x81, ...size]) : Buffer.concat([Buffer.from([0x81, 127]), Buffer.alloc(8)])
+  if (!size) head.writeBigUInt64BE(BigInt(payload.length), 2)
+  if (!mask) return Buffer.concat([head, payload])
+  head[1]! |= 0x80
+  const key = randomBytes(4)
+  for (let i = 0; i < payload.length; i++) payload[i]! ^= key[i % 4]!
+  return Buffer.concat([head, key, payload])
+}
+
+/** Complete frames in `buffer` (masked or not) and the bytes of an incomplete trailing frame. */
+export function wsFrames(buffer: Buffer): { frames: { fin: boolean; opcode: number; payload: Buffer }[]; rest: Buffer } {
+  const frames: { fin: boolean; opcode: number; payload: Buffer }[] = []
+  let at = 0
+  for (;;) {
+    if (buffer.length < at + 2) break
+    const masked = (buffer[at + 1]! & 0x80) !== 0
+    let size = buffer[at + 1]! & 0x7f, start = at + 2
+    if (size === 126) { if (buffer.length < at + 4) break; size = buffer.readUInt16BE(at + 2); start = at + 4 }
+    if (size === 127) { if (buffer.length < at + 10) break; size = Number(buffer.readBigUInt64BE(at + 2)); start = at + 10 }
+    const key = masked ? buffer.subarray(start, start + 4) : null
+    if (key) start += 4
+    if (buffer.length < start + size) break
+    const payload = Buffer.from(buffer.subarray(start, start + size))
+    if (key) for (let i = 0; i < payload.length; i++) payload[i]! ^= key[i % 4]!
+    frames.push({ fin: (buffer[at]! & 0x80) !== 0, opcode: buffer[at]! & 0x0f, payload })
+    at = start + size
+  }
+  return { frames, rest: buffer.subarray(at) }
 }

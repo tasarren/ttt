@@ -19,6 +19,7 @@ import { canonicalJson } from "@ttt/board"
 import { DEFAULT_TMUX_OPTIONS, Tmux, TmuxError, TmuxFailure, createRunner } from "@ttt/tmux"
 import type { TmuxOptions } from "@ttt/tmux"
 import { Delivery, DeliveryKind, DeliveryStaleError } from "../src/daemon/delivery.ts"
+import { wsFrame, wsFrames } from "../src/daemon/wake.ts"
 import { ALICE, BOB, connect, dispose, pids, released, seededHome, send, status, ttt } from "./fixtures/daemon.ts"
 
 const exec = promisify(execFile)
@@ -292,7 +293,30 @@ test("ACC-62/63/66 a routed chat is woken instead of pasted; a refusal logs once
   })
   await new Promise<void>((resolve) => service.listen(0, "127.0.0.1", resolve))
   const fake = join(home, "fake")
-  const control = createNetServer()
+  // ACC-68 (TASK-61): the control socket speaks WebSocket JSON-RPC; turn/start answers a turn id or, when `rpcFail`, an error.
+  const rpcs: { method: string; params?: { threadId?: string; input?: { text: string }[] } }[] = []
+  let rpcFail = false
+  const control = createNetServer((conn) => {
+    let buffer: Buffer = Buffer.alloc(0), open = false
+    conn.on("data", (chunk: Buffer) => {
+      buffer = Buffer.concat([buffer, chunk])
+      if (!open) {
+        const end = buffer.indexOf("\r\n\r\n")
+        if (end < 0) return
+        conn.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+        buffer = buffer.subarray(end + 4); open = true
+      }
+      const { frames, rest } = wsFrames(buffer)
+      buffer = rest
+      for (const { payload } of frames) {
+        const rpc = JSON.parse(payload.toString()) as { id?: number; method: string }
+        rpcs.push(rpc)
+        if (rpc.id === undefined) continue
+        const reply = rpc.method === "turn/start" && rpcFail ? { error: { code: -32600, message: "thread not found: t1" } } : { result: { turn: { id: "turn-1" } } }
+        conn.write(wsFrame(JSON.stringify({ id: rpc.id, ...reply }), false))
+      }
+    })
+  })
   const path = process.env["PATH"]
   try {
     await mkdir(join(fake, "app-server-control"), { recursive: true })
@@ -342,14 +366,20 @@ test("ACC-62/63/66 a routed chat is woken instead of pasted; a refusal logs once
     chat("codex", "t1", { codexHome: fake, cwd: "/work" })
     await new Promise<void>((resolve) => control.listen(join(fake, "app-server-control", "app-server-control.sock"), resolve))
     await notified(await post(ALICE))
+    await notified(await post(ALICE, "urgent"))
+    rpcFail = true
+    await notified(await post(ALICE, "urgent"))
+    assert.deepEqual(rpcs.map((r) => [r.method, r.params?.threadId, r.params?.input?.[0]?.text.startsWith("ttt: URGENT from Bob")]),
+      Array(2).fill([["initialize", undefined, undefined], ["initialized", undefined, undefined], ["turn/start", "t1", true]]).flat(), "urgent steers by turn/start")
     await writeFile(join(fake, "fail"), "")
     await notified(await post(ALICE))
     await new Promise((resolve) => control.close(resolve))
     await notified(await post(ALICE))
     assert.deepEqual((await readFile(join(fake, "calls"), "utf8")).split("\n").filter(Boolean).map((line) => line.replace(/--message .*/, "--message")),
-      Array(2).fill(`${fake} queue --thread t1 --cd /work --message`), "no call without the control socket")
+      Array(3).fill(`${fake} queue --thread t1 --cd /work --message`), "a failed turn/start queues; no call without the control socket")
     assert.deepEqual((await log()).slice(1), ["ttt: wake for Alice refused: codex queue failed (1)", `ttt: wake for Alice refused: no Codex app-server control socket at ${join(fake, "app-server-control", "app-server-control.sock")}`])
     const logged = await readFile(join(home, "logs", "daemon.log"), "utf8")
+    assert.match(logged, /ttt: codex turn\/start failed \(turn\/start: thread not found: t1\); queueing the urgent wake/)
     assert.ok(!/pw-secret|BODY-SECRET/.test(logged), "no secret or body in the log")
 
     // ACC-66: wake off; the routed chat is never called and the pane gets the v0.2.3 paste.
