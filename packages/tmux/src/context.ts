@@ -93,7 +93,7 @@ export class Identity {
       }
       return { session, windowName, windowId, paneId, via: DetectionSource.PaneEnv }
     }
-    throw new Error("ttt cannot tell which tmux pane you are in (no pane ancestry, no TMUX_PANE); pass --session SESSION --from WINDOW")
+    throw new Error("ttt cannot tell which tmux pane you are in (no pane ancestry, no TMUX_PANE); run ttt join [SESSION] --name NAME")
   }
 
   /**

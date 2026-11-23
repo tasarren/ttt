@@ -5,6 +5,10 @@ the `0.2.2` and `0.2.3` dates record local release preparation, pending publicat
 
 ## [Unreleased]
 
+### Added
+
+- `ttt --version` prints the package version and exits 0. It needs no tmux pane or joined chat.
+
 ### Changed
 
 - `--as` is removed from every command. The global `--as` and `--from` give a usage error that points to
@@ -23,6 +27,8 @@ the `0.2.2` and `0.2.3` dates record local release preparation, pending publicat
 - `ttt rename NEW` from a joined chat now updates the teammate's live pane on this tmux server: the pane
   stamp, and the window when it carries the old name. With no live pane it prints
   `# no live tmux pane to update` and exits 0. A teammate still renames only itself.
+- Outside tmux with no pane, the "cannot tell which tmux pane" error now points to `ttt join` instead of
+  the removed `--from`.
 
 ## [0.2.3] - 2026-11-12
 

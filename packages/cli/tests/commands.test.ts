@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -133,6 +133,7 @@ test("every root command answers --help locally without a runtime", async() => {
     assert.match(out.stdout, /^usage: ttt /, command)
     assert.equal(out.stderr, "", command)
   }
+  assert.equal((await cli(home, { PATH: "", TMUX: "", TMUX_PANE: "" }, "--version")).stdout, `${JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")).version}\n`, "--version needs no caller")
   assert.deepEqual((await readdir(home)).sort(), before, "help writes nothing")
   assert.deepEqual(splitAtTerminator(["ack", "M", "--", "--help"]).body, ["--help"])
   assert.deepEqual(splitAtTerminator(["B", "--", "--help"]), { head: ["B"], body: ["--help"] }, "send treats -- --help as body data")

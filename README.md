@@ -31,6 +31,7 @@ From the registry (no checkout needed):
 ```sh
 pnpm add -g @tasarren/ttt   # or: npm install -g @tasarren/ttt
 ttt --help
+ttt --version               # prints the package version; needs no tmux pane or joined chat
 ```
 
 One-shot, without installing:

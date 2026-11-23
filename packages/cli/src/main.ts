@@ -14,6 +14,7 @@ import { whoami } from "./commands/whoami.ts"
 import { createContext, closeContext } from "./context.ts"
 import type { Handler } from "./context.ts"
 import { COMMAND_USAGE } from "./commands/usage.ts"
+import { TTT_VERSION } from "./version.ts"
 
 /** Commands that only read: no receipt changes, so no badge to refresh. */
 const READ_ONLY = new Set(["inbox", "status", "thread", "threads", "capture", "windows", "panes", "whoami", "migrate"])
@@ -73,6 +74,7 @@ usage:
   ttt --daemon                                  run the owner in the foreground
   ttt config show|validate                       read-only local configuration diagnostics
   ttt recover list|show|retry                    inspect or retry exact saved requests
+  ttt --version                                 print the package version
 
 ${TMUX_USAGE}
 
@@ -108,6 +110,10 @@ export async function main(argv: string[], binPath: string): Promise<void> {
   const first = rest[0]
   if (first === undefined || first === "-h" || first === "--help" || first === "help") {
     process.stdout.write(`${USAGE}\n`)
+    return
+  }
+  if (first === "--version") {
+    process.stdout.write(`${TTT_VERSION}\n`)
     return
   }
 
