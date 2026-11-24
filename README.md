@@ -201,8 +201,7 @@ For tmux delivery, a teammate gets notices in its bound pane (its *seat*). A reg
 carries the `@ttt_agent` stamp. A window is only a place for
 panes; a window name with no registered agent is an unknown target. A window can hold several agents,
 each messageable by its own name. A new pane that runs ttt takes the window name when no agent in
-the session has it, else `WINDOW-N`; that is only a naming default. A *scratch* name is a hook-named
-`W-N`; the only names `broadcast --all` skips.
+the session has it, else `WINDOW-N`; that is only a naming default. Scratch names have the form `W-N`.
 
 ## Identity
 
@@ -211,8 +210,8 @@ Identity is automatic for a plain shell in tmux.
 before it runs ttt. `--standalone` creates a plain window or pane with no teammate. Your first ttt
 run in any other pane registers it, `ttt whoami` and `ttt inbox` included.
 `--as` is removed from every command; `--as` and the old global `--from` fail with a usage error that
-points to `ttt join`. `ttt inbox --from NAME` remains a sender filter. Cross-session sends keep
-`SESSION:NAME` targets.
+points to `ttt join`. `ttt inbox --detail --from NAME` filters incoming mail by sender. Cross-session sends
+use `SESSION:NAME` targets.
 
 ### Join a chat
 
@@ -301,12 +300,23 @@ The [Docker harness lab](.orchestrator/findings/harness-lab.md) verified two idl
 Codex can accept a queued notice for a thread that is not loaded. The notice waits until you open
 the thread again. TTT does not resume the thread. Once TTT records acceptance, it does not warn the
 sender about that notice.
-GUI clients, Cursor, Grok and Claude Code background sessions (`claude --bg`) are outside native wake support.
+
+In the lab, Claude Code showed the wake notice after `Stop hook blocking error from command "FileChanged":`.
+If the notice says `Run: ttt read`, run `ttt read` to get the mail.
+
+Native wake does not support GUI clients, Cursor, Grok, or Claude Code background sessions (`claude --bg`).
+Use one of the terminal modes above for native wake.
+
+`ttt join` saves the wake route address, not credentials:
+
+- OpenCode: path to the shared service registration file that serves the chat.
+- Codex: `CODEX_HOME` (default `~/.codex`) and the chat's working directory.
+- Claude Code: the chat's trigger path at `<TTT_HOME>/wake/<session_id>`.
 
 On start, the daemon upgrades v0.2.3 stores to schema 6. It keeps chat bindings but does not fill their
-wake routes. From each existing chat, run `ttt join SESSION --name NAME` with its current session and
-teammate name. This saves the wake route address, not credentials. A bare `ttt join` only reports the
-existing binding. Use the explicit command again if the route address changes.
+wake routes. From each existing supported chat, run `ttt join SESSION --name NAME` with its current
+session and teammate name. A bare `ttt join` only reports the existing binding. Use the explicit command
+again if the route address changes.
 
 An OpenCode chat can still join if no service registration serves it. `ttt join` prints
 `no OpenCode service registration serves this chat; it gets no native wake`.
@@ -319,9 +329,9 @@ message as read.
 
 ### Sender warnings
 
-This warning applies to a message you sent that is at least `wake.warnSeconds` seconds old
-(default 300). The message must still be unread and unexpired, with no wake or pane paste recorded
-as accepted for the recipient:
+This warning applies to a message you sent to another teammate. The message must be at least
+`wake.warnSeconds` seconds old (default 300), unread, and unexpired. TTT must not have recorded an
+accepted wake or pane paste for that recipient:
 
 ```text
 ttt: could not wake NAME for MESSAGE_ID; it waits for NAME's next prompt
@@ -357,11 +367,11 @@ Ways to send something:
 
 | Command | What it does |
 |---|---|
-| `ttt send TARGET [options] -- MESSAGE` | Queue a message for window `TARGET`. `ttt TARGET -- MESSAGE` is a shorthand. |
+| `ttt send TARGET [options] -- MESSAGE` | Queue a message for teammate `TARGET`. `ttt TARGET -- MESSAGE` is a shorthand. |
 | `ttt send TARGET [options] --file PATH` | Same, body read from a file. With neither `--` nor `--file`, the body is read from stdin. |
 | `ttt reply MESSAGE_ID [--to sender\|receiver\|both\|thread] [--reopen] [options] -- MESSAGE` | Reply in the same thread. Default audience is the original sender; `--to thread` reaches every participant. Open group threads with `broadcast` + `--subject`, continue with `--to thread`. A plain reply to a closed thread fails `THREAD_CLOSED` and changes nothing; `--reopen` reopens it and replies in one step (participants only, else `NOT_PARTICIPANT`). |
 | `ttt broadcast TARGET... [options] -- MESSAGE` | One message, several recipients. |
-| `ttt broadcast --all [options] -- MESSAGE` | Every other window in the session. |
+| `ttt broadcast --all [options] -- MESSAGE` | Target teammate names from tmux pane stamps in the sender's session. Skip the sender and scratch `W-N` names. To include chat-only teammates, list recipients by name without `--all`. |
 
 Ways to catch up. Reading marks messages read; triage does not:
 
@@ -424,7 +434,7 @@ Thread and name errors (exit 1, nothing is sent or changed):
 | `THREAD_CLOSED` | Plain reply to a closed thread. Use `ttt reply ID --reopen`. |
 | `NOT_PARTICIPANT` | Title, close or reopen of a thread you never sent to or received from. |
 | `RENAMED` | The target is a previous name; the error names the current name and ID. |
-| `IDENTITY_CONFLICT` | Rename to a current or previous name of another teammate in the session; `ttt join` of a teammate held by a live tmux pane, or from a chat already joined as another teammate. |
+| `IDENTITY_CONFLICT` | Rename to a current or previous name of another teammate in the session. Join with a reserved previous name. Without `--replace`, join a teammate held by another chat or join from a chat already bound to another teammate. A pane binding alone does not block join. |
 
 ## How it works
 
@@ -734,8 +744,9 @@ live windows and mailbox directories. A window named by its creator (`new-window
 keeps the name. The hook never stamps; the first ttt run inside registers the seat.
 
 `ttt send W-1 -- hi` to a window with no registered agent fails with `unknown target: W-1; names may have changed: run ttt tmux tree`.
-`broadcast --all` reaches every agent seated in the session except you, and skips scratch names,
-printing `ttt: skipping W-1: scratch name` on stderr.
+`ttt broadcast --all` gets its recipients from `@ttt_agent` pane stamps in your session. It skips your
+own name and scratch names. It reports scratch names on stderr, for example `ttt: skipping W-1: scratch name`.
+To include teammates without a stamped pane, list recipients by name without `--all`.
 
 | Command | What it does |
 |---|---|
@@ -793,14 +804,20 @@ given on the command line skip their question. `--non-interactive` or a non-TTY 
 
 ## Waiting for messages
 
+If native wake works for your chat, you can end your turn when idle. No `ttt read --wait` is needed for wake.
+Otherwise, use one `ttt read --wait` per idle period rather than polling.
+
 `--wait` turns a send or a read into a blocking call, so an agent stops instead of polling:
 
 | Command | Effect |
 |---|---|
-| `ttt send B --wait [--timeout SECONDS] -- question` | Print the usual `queued ...` line, then block until a message lands in this thread. That message prints in full (same format as `ttt read`) and only it is marked read, followed by `1 message shown, N unread messages still unread.` and a headers block for the rest, which stay unread. |
+| `ttt send B --wait [--timeout SECONDS] -- question` | Print the send status, then wait for unread mail in this thread. Print the returned batch in full and mark only those messages read. |
 | `ttt reply MESSAGE_ID --wait [--timeout SECONDS] -- answer` | Same, in-thread. |
-| `ttt broadcast ... --wait` | Same; wakes on the first reply in the thread. |
-| `ttt read --wait [--timeout SECONDS]` | Block until anything is unread, then print the batch exactly like `ttt read` (marks read). The recommended idle state: one wait per idle period. Without `--timeout` the wait ramps: consecutive empty waits last `wait.seconds + 60 * streak`, capped at `wait.maxSeconds` (120, 180, 240, 300 with defaults — the third empty wait hits the cap), and any arrival resets the streak. Ramped waits announce it on stderr: `ttt: waiting 180s after 1 empty wait; any arrival resets it`. After `wait.maxIdle` (default 5) consecutive empty waits the next wait exits at once with `ttt: nothing arrived after 5 empty waits. End your turn here. ...` — end the turn, do not loop waits; pending mail still delivers through a re-run. Cannot combine with `--peek`, `--latest`, or `--headers-only`. |
+| `ttt broadcast ... --wait` | Same, for the broadcast thread. |
+| `ttt read --wait [--timeout SECONDS]` | Block until anything is unread, then print the batch exactly like `ttt read` (marks read). Without `--timeout`, consecutive empty waits last `wait.seconds + 60 * streak`, capped at `wait.maxSeconds` (120, 180, 240, then 300 seconds with defaults). An arrival resets the streak. Ramped waits announce it on stderr: `ttt: waiting 180s after 1 empty wait; any arrival resets it`. After `wait.maxIdle` (default 5) consecutive empty waits, the next wait tells you to end your turn. Do not loop waits. Cannot combine with `--peek`, `--latest`, or `--headers-only`. |
+
+Reply waits do not print headers from other threads. Use `ttt inbox --detail` to see other unread mail
+without marking it read.
 
 `--timeout` is an integer between 1 and `wait.maxSeconds` (default `wait.seconds`, 120; cap 300); out
 of range exits 2. An explicit `--timeout` skips the ramp and keeps the range check; `--timeout`

@@ -7,7 +7,7 @@ the `0.2.2` and `0.2.3` dates record local release preparation, pending publicat
 
 ### Added
 
-- Native wake starts turns in joined, idle chats without a pane paste. Verified with OpenCode 2.2.7
+- Native wake can start a turn in a joined, idle chat without a pane paste. Verified with OpenCode 2.2.7
   (shared service), Codex 0.167.2 (shared app-server daemon), and Claude Code 2.1.322 (wake hooks).
   See [Native wake](README.md#native-wake) for setup and limits.
 - For normal mail, the daemon asks joined OpenCode and Codex chats with a stored wake route to queue
@@ -15,7 +15,8 @@ the `0.2.2` and `0.2.3` dates record local release preparation, pending publicat
   steer a turn. Wake notices have no message subject or body.
 - Codex requires its app-server control socket for both modes. If `turn/start` fails while the wake
   attempt is still active, the daemon logs `ttt: codex turn/start failed (REASON); queueing the urgent wake`
-  and tries `codex queue`.
+  and tries `codex queue`. A queued notice for an unloaded thread waits for the thread to open again.
+  TTT does not resume it.
 - `ttt setup claude` adds `ttt hook claude --watch` on `SessionStart` and `ttt hook claude --wake`
   on `FileChanged` with `asyncRewake: true`. If you already installed the prompt hook, rerun setup
   in the same scope to add the new hooks.
@@ -36,15 +37,16 @@ the `0.2.2` and `0.2.3` dates record local release preparation, pending publicat
 - On start, the daemon upgrades v0.2.3 stores to schema 6 and preserves existing chat bindings.
   `ttt join` saves wake route addresses, not credentials. To save an address for an existing chat, run
   `ttt join SESSION --name NAME` with its current session and teammate name.
-- If no OpenCode service registration serves the chat, `ttt join` can still join it and prints
+- OpenCode `--standalone`, `--server`, and a disabled service are outside native wake support.
+  If no OpenCode service registration serves the chat, `ttt join` can still join it and prints
   `no OpenCode service registration serves this chat; it gets no native wake`.
 - When `ttt join --replace` replaces a Claude Code chat, it removes that chat's trigger and `.fired` files.
 - `ttt setup claude --remove` removes the three TTT hooks from the selected settings file. It also
   deletes `<TTT_HOME>/wake/`, even during project-scoped removal or when no settings change.
-- If a wake route accepts the notice, the daemon skips the pane paste. If it refuses, the daemon logs
-  `ttt: wake for NAME refused: REASON` and tries a bound pane if tmux delivery is enabled. A wake or
-  pane paste does not mark the mail as read. Without either, the next prompt hook can still show an
-  unread notice.
+- If a wake route accepts the notice, the daemon skips the pane paste. If the route is missing or refuses,
+  the daemon tries an eligible bound pane when tmux delivery is enabled. It logs a refusal as
+  `ttt: wake for NAME refused: REASON`. Neither a wake nor a paste marks mail read. Without either,
+  the next prompt hook can still show an unread notice.
 
 ## [0.2.3] - 2026-11-23
 

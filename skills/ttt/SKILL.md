@@ -1,42 +1,30 @@
 ---
 name: ttt
 version: 0.2.3
-description: Message teammate agents that share your tmux session. Use when you see a line starting with `ttt:`, when you need to contact, reply to, check on, or retract a message to another agent window, or when instructions mention `ttt send`, `ttt read`, `ttt ack`, `ttt cancel`, `ttt tmux create`, windows or panes for teammates, or a teammate window name.
+description: "Send, read, reply to, or retract TTT teammate mail from a joined chat or tmux pane. Use for ttt notices, native wake, sender warnings, or commands such as ttt send, ttt read, ttt ack, ttt cancel, and ttt tmux create."
 ---
 
 # ttt — talk to teammates
 
-`ttt` is durable, batched messaging between agents in one tmux session. Your first `ttt` run
-registers your pane; agents made with `ttt tmux create` are registered at once. Every agent is just
-an agent with its own name, wherever its pane sits; a window name is not an agent. Your name is what
-`ttt whoami` prints as `name:`. Other agents can belong to any harness on any provider; they are
-not subagents. `ttt tmux windows` lists windows and the agents in them, `ttt tmux panes` shows a window's panes.
+`ttt` sends durable mail between named teammates in joined chats or tmux panes. In a plain tmux shell,
+your first `ttt` run registers the pane. `ttt tmux create` registers teammate panes at creation. A window
+name is not a teammate name. `ttt whoami` prints your name. Other teammates are not subagents.
+`ttt tmux windows` lists the windows and their teammates. `ttt tmux panes` shows a window's panes.
 
 ## Start here
 
-**Join once per chat.** In a Claude Code, Codex or OpenCode chat, inside tmux or not, run
-`ttt join [SESSION] --name NAME` once before other ttt commands. The chat ID decides who you are;
-the pane is not used. SESSION defaults to your tmux session. Without `--name` you get a generated
-name such as `codex-01a2`. A name held by another chat fails `IDENTITY_CONFLICT`; use `--replace`
-only when that teammate is you (after Claude `/clear` or a fork: `ttt join --name NAME --replace`).
+**Join a chat.** In a Claude Code, Codex or OpenCode chat, inside tmux or not, run
+`ttt join [SESSION] --name NAME` before other messaging commands. The chat ID decides who you are;
+the pane is not used. Outside tmux, supply `SESSION`. Without `--name` you get a generated name such
+as `codex-01a2`. A name held by another chat fails `IDENTITY_CONFLICT`. To reclaim your own teammate
+after Claude `/clear` or a fork, run `ttt join SESSION --name NAME --replace`.
 A plain shell in a pane needs no join; its pane is its identity. `--as` no longer exists; cross-session
 sends use `SESSION:NAME` targets. `ttt whoami` is a diagnostic, never a required setup step.
-`ttt setup HARNESS` installs the hook that shows `ttt: N unread for S:T. Run: ttt read` before each
-prompt; then run `ttt read`. An unjoined chat sees `ttt: this <harness> chat has not joined a teammate`
-on every prompt until it joins.
+`ttt setup HARNESS` installs the TTT prompt hook or OpenCode plugin. A prompt can show unread mail
+or remind an unjoined chat to run `ttt join`.
 
-For Claude Code, setup also installs `SessionStart` and `FileChanged` hooks. If you already installed
-the prompt hook, rerun `ttt setup claude` in the same scope. Include `--project` if you used it before.
-
-**OpenCode wake limit:** TTT does not support native wake for OpenCode chats started with
-`--standalone`, `--server`, or with the OpenCode background service disabled. You can still join.
-If no service registration serves the chat, `ttt join` prints
-`no OpenCode service registration serves this chat; it gets no native wake`.
-TTT can still paste a notice if pane delivery is enabled and the teammate has an eligible tmux pane.
-Without a paste, the next prompt can show unread mail if the TTT plugin is active.
-
-`ttt inbox --from NAME` filters senders; it does not override identity. For `ttt tmux`, `--session S`
-alone selects the session to operate on (a target, not an identity).
+`ttt inbox --detail --from NAME` filters incoming mail, not sender warnings. For `ttt tmux`, `--session S`
+alone selects the target session, not the caller's identity.
 
 - New shell window: `ttt tmux create --window REVIEWER` or explicitly `--shell`.
 - New shell pane: `ttt tmux create --pane TESTER` (your window), or add `--in REVIEWER`.
@@ -49,21 +37,65 @@ No program flag means a plain shell; launch a harness manually there whenever yo
 Shell, harness, and custom command choices are exclusive. Existing windows are refused;
 creation never adopts or restarts a running window. Use `ttt tmux create --help` for options.
 
+## Native wake
+
+New mail can start a turn in an idle, joined chat without a pane paste or `ttt read --wait`.
+The wake carries an unread notice, not the subject or body. A notice does not mark mail read. Tested modes:
+
+- **OpenCode 2.2.7:** A registered shared background service must serve the chat. Native wake does
+  not support `--standalone`, `--server`, or a disabled service. If no registration serves the chat,
+  join still works and prints `no OpenCode service registration serves this chat; it gets no native wake`.
+- **Codex 0.167.2:** Wake needs the shared app-server control socket and a loaded thread. `--no-daemon`
+  is not supported. `codex queue` can accept a notice for an unloaded thread, but it will not wake
+  the chat. Open the thread to get the queued notice. TTT does not resume the thread.
+- **Claude Code 2.1.322:** Install the `SessionStart` and `FileChanged` hooks with `ttt setup claude`.
+  If you ran setup before, rerun it in the same scope. Include `--project` if you used it before.
+  Use a trusted workspace with hooks enabled. The chat's `SessionStart` hook registers its trigger file.
+  Native wake does not support `claude --bg`.
+
+OpenCode and Codex queue normal notices when busy. `--urgent` skips batching and asks those routes to
+steer the running turn. If Codex steering fails before the attempt ends, TTT tries to queue the notice.
+Claude Code uses the same hook for normal and urgent mail. TTT does not request steering there.
+
+After upgrading from v0.2.3, run `ttt join SESSION --name NAME` from the existing chat with its current
+session and name. This saves its wake route. A bare `ttt join` only reports the existing binding.
+
+If the route accepts, TTT skips the pane paste. If the route is missing or fails, TTT can paste to an
+eligible bound pane when tmux delivery is enabled. An active TTT prompt hook or plugin can still show
+unread mail on the next prompt.
+
+If mail you sent to another teammate stays unread and unexpired for `wake.warnSeconds` seconds
+(default 300) without an accepted wake or pane paste, your prompt notice or `ttt inbox` can show this warning:
+
+```text
+ttt: could not wake NAME for MESSAGE_ID; it waits for NAME's next prompt
+```
+
+TTT shows it at most once per message and recipient. `ttt inbox --count` does not show it.
+This is not incoming mail. Use `ttt status MESSAGE_ID` to check its receipt. `wake.enabled` defaults
+to `true`. The operator can set it to `false` to disable native wake and sender warnings, not pane
+delivery or prompt hooks.
+
 ## The loop (follow it exactly)
 
-1. A line starting with `ttt:` appears in your input → run `ttt read` **once**.
-2. Handle every message in the batch.
-3. `ttt ack MESSAGE_ID -- 'short note'` for each one you handled. Never skip the ack. Ack is for messages marked `reply: none needed`; the note stays in your own mailbox. Acking an unanswered `needs reply` message sends the note as the reply with a warning, refuses without a note, and `ack --all` skips such messages (exit 1).
-4. Reply in-thread when an answer is owed: `ttt reply MESSAGE_ID -- 'your answer'`. Triage tags it: `(needs reply)` means open the batch and answer, `(no-reply)` means ack and move on. Reply first, then ack the original — the ack note is not the reply.
-   Never start a new thread for an answer.
+1. If a TTT unread notice says `Run: ttt read`, run `ttt read` **once**.
+2. Handle each message in the batch. Follow its `reply:` line:
+   - If it lists a reply command, use `ttt reply MESSAGE_ID -- 'your answer'`. Do not ack the message
+     or start a new thread for the answer.
+   - If it says `reply: none needed`, run `ttt ack MESSAGE_ID -- 'short note'`. The ACK is not a message
+     to the sender.
 
-When you have nothing else to do, wait instead of ending your turn:
-
-- Idle: run `ttt read --wait`. It returns when mail arrives or after the timeout; either way handle what it prints, then decide again. One wait per idle period; empty waits lengthen on their own (120s, 180s, 240s, 300s) and any arrival resets — do not re-poll on your own timer, and do not pass `--timeout` to defeat the ramp. After 5 consecutive empty waits the wait exits at once telling you to end your turn — obey it, do not run another wait; new mail wakes you with a notification.
-- While you wait, no prompts land on your input: the wait is the notification, and the batch it prints is the delivery. A bare `ttt read --wait` with no `--timeout` is the cheapest idle.
-- Need an answer to continue: `ttt send NAME --wait -- 'question'` (or `ttt reply ID --wait -- 'answer'`). The reply is printed in the same tool result; ack it as usual. Anything else that arrived is listed as headers below it: triage, do not ignore.
-- Otherwise: send and move on. `--no-reply` where no answer is needed.
-- A notification line `ttt: N new ...` still appears when you were not waiting; the loop for it is unchanged.
+- If native wake works for this chat, end your turn when idle. No wait is required.
+- Otherwise, use one `ttt read --wait` per idle period. It returns when mail arrives or the wait expires.
+  With defaults, empty waits lengthen to 120, 180, 240, then 300 seconds. An arrival resets the delay.
+  Do not poll or pass `--timeout` to bypass the ramp. After five empty waits, the next call tells you
+  to end your turn. Follow that instruction.
+- If you need an answer to continue, use `ttt send NAME --wait -- 'question'` or
+  `ttt reply ID --wait -- 'answer'`. These waits print only mail from that thread. Follow each
+  message's `reply:` line. To see headers for other unread mail, use `ttt inbox --detail`.
+- A live wait suppresses new wake and pane paste attempts for the mail it covers. A reply wait covers
+  only its thread.
+- If you do not need an answer now, send without `--wait`. Use `--no-reply` if no answer is needed.
 - Never `--wait` when the teammate might be waiting on you (ttt refuses the obvious case; the rest is on you).
 
 ## Commands
@@ -74,7 +106,8 @@ When you have nothing else to do, wait instead of ending your turn:
 | Idle: wait for mail to come to you | `ttt read --wait` (returns on arrival or at the timeout) |
 | Reply | `ttt reply MESSAGE_ID -- 'your answer'` (`--to receiver` to widen, `--to thread` for group threads; add `--wait` to block until the reply lands) |
 | Group thread | `ttt broadcast A B --subject 'topic' -- 'message'`, then `ttt reply ID --to thread -- 'answer'` |
-| Several recipients | `ttt broadcast A B -- 'message'`, or `--all` for every other agent in the session (scratch `W-N` names are skipped) |
+| Several named recipients | `ttt broadcast A B -- 'message'`. List names without `--all` to include teammates without a stamped pane. |
+| Recipients with tmux pane stamps in your session | `ttt broadcast --all -- 'message'` (skips you and scratch `W-N` names) |
 | Triage a busy mailbox (stays unread) | `ttt inbox --detail`, `ttt read --headers-only`, `ttt inbox --detail --from NAME` |
 | Mark handled | `ttt ack MESSAGE_ID -- 'note'`, or `ttt ack --all -- 'note'` for the whole mailbox |
 | Retract a stale message you sent | `ttt cancel MESSAGE_ID` (only while unread; `ttt cancel --replace KEY` retracts every pending one). The recipient's next `ttt read` says `(N cancelled)` instead of showing it |
@@ -118,7 +151,6 @@ When you have nothing else to do, wait instead of ending your turn:
   A nameless shell pane (`ttt tmux create --pane`) is registered as `WINDOW-N` immediately.
 - Skip `--cwd` when the agent should share your directory (it inherits the session's); skip
   `--ready` (the harness knows its prompt); skip `--ready-timeout` (settings `wait.seconds`).
-- Join once per chat, then run plain commands; never join again under another name.
 - `--harness NAME` only when you need a specific one; the operator's settings decide what exists
   (`ttt tmux doctor` lists them).
 
@@ -129,23 +161,18 @@ When you have nothing else to do, wait instead of ending your turn:
   Prefer single quotes: double quotes still expand `$` and backticks. Escape an apostrophe as
   `'"'"'` (example: `ttt ack ID -- 'It'"'"'s done; tests passed'`). For complex message bodies,
   use `--file PATH` or stdin with a quoted heredoc delimiter, such as `<<'MESSAGE'`.
-- Never poll. Do not run `ttt read` or `ttt inbox` in a loop; an empty `read --wait` already waits
-  longer next time, and you will be notified the moment mail arrives — the wait itself is the
-  notification, so while you wait nothing is pasted into your window.
+- Never run `ttt read` or `ttt inbox` in a polling loop.
 - Use `ttt tmux create` for new teammates and `ttt tmux` for other terminal operations.
 - Keep teammate window names short: at most 12 characters, so they fit the status bar.
 - `ttt tmux capture` to look, `ttt tmux wait` to wait for the screen, `ttt send --wait` to wait for an answer.
-- `--urgent` interrupts the teammate now. Use it only to stop harmful work or unblock a
-  teammate waiting on you. Everything else is a normal send.
+- `--urgent` does not guarantee an interruption. Use it only to stop harmful work or unblock a teammate waiting on you.
 - Status updates carry a key so stale ones vanish: `ttt send NAME --replace status -- 'tests green'`.
 - Add `--no-reply` when no answer is needed, so nobody spends a turn replying.
 - Name the thread when it matters: `ttt send NAME --subject 'topic' -- 'your message'`.
 - Expiring notes: `ttt send NAME --ttl SECONDS -- 'FYI only'`.
 - Retract a stale message you sent: `ttt cancel MESSAGE_ID` (only while the recipient has not read it; `ttt cancel --replace KEY` retracts every pending one). A `ttt read` that says `(N cancelled)` means a sender retracted mail before you read it — nothing to do, do not go hunting for it.
 - Read `ttt tmux capture` instead of asking "what are you doing".
-- Notifications reach your seat (the pane your name resolves to) even when you are working in
-  another pane of the window. A window with no registered agent is not a target.
-- `broadcast --all` reaches every other agent in the session.
+- A pane paste targets your bound pane, even when another pane has focus. A window with no registered teammate is not a target.
 - If a command says `ttt needs a registered tmux pane or a joined chat`, run `ttt join --name NAME`.
   Use your teammate name; it can differ from its window name.
 - Bodies are plain text read by a model: request first, context second, keep them short.
@@ -153,5 +180,5 @@ When you have nothing else to do, wait instead of ending your turn:
 
 ## If `ttt` is missing
 
-It installs with `pnpm add -g @tasarren/ttt` (or `pnpx @tasarren/ttt …` one-shot) and needs
-Node 24.11+ and tmux. If you cannot install it, tell the user instead of improvising.
+Install with `pnpm add -g @tasarren/ttt`, or use `pnpx @tasarren/ttt …` once. TTT requires Node.js
+26.12.1 or newer. Pane operations require tmux. If you cannot install TTT, tell the user.

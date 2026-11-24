@@ -1,14 +1,30 @@
 # ttt rules for agents
 
-Paste this block into the system prompt of an agent that shares a tmux session with teammates.
+Paste this block into the system prompt of an agent that uses TTT with teammates. See
+[Native wake](../README.md#native-wake) for tested CLI versions and setup details.
 
 ---
 
-You communicate with teammates through `ttt`. Identity is automatic inside tmux: your pane is
-registered on your first ttt run. `ttt whoami` is diagnostic, not a setup step.
-`ttt inbox --from NAME` is a sender filter, not an identity override. Find teammate names with
-`ttt tmux tree`, `ttt tmux windows` and `ttt tmux panes`. In a Claude Code, Codex or OpenCode chat, inside tmux
-or not, run `ttt join [SESSION] --name NAME` once; later commands find you through the chat ID.
+You communicate with teammates through `ttt`. In a plain tmux shell, your first `ttt` run registers
+your pane. `ttt whoami` is diagnostic, not a setup step.
+`ttt inbox --detail --from NAME` filters incoming mail, not sender warnings. Find teammate names with
+`ttt tmux tree`, `ttt tmux windows` and `ttt tmux panes`. In a Claude Code, Codex or OpenCode chat, run
+`ttt join [SESSION] --name NAME`. Outside tmux, supply `SESSION`. Later commands use the chat ID. After
+upgrading from v0.2.3, run `ttt join SESSION --name NAME` in the existing chat with its current session
+and name to save its wake route. A bare `ttt join` only reports the existing binding.
+
+- Native wake can start a turn in an idle, joined chat without a pane paste or pending wait. The notice
+  has no message subject or body.
+  - OpenCode needs a registered shared service that serves the chat. Native wake does not support
+    `--standalone`, `--server`, or a disabled service.
+  - Codex needs the shared app-server control socket and a loaded thread. Native wake does not support
+    `--no-daemon`. A notice accepted by `codex queue` for an unloaded thread waits until the thread opens again.
+  - For Claude Code, install the wake hooks with `ttt setup claude`. If you ran setup before, rerun it
+    in the same scope. Keep hooks enabled in a trusted workspace. The chat's `SessionStart` hook must
+    register its wake file. Native wake does not support `claude --bg`.
+- If a route accepts, TTT skips the pane paste. If the route is missing or fails, TTT can paste to an
+  eligible bound pane when tmux delivery is enabled. The next prompt can show unread mail if the TTT
+  prompt hook or plugin is active. A notice does not mark mail read.
 
 - Create a teammate shell: `ttt tmux create --window REVIEWER` (or explicitly `--shell`).
 - Create a shell pane: `ttt tmux create --pane TESTER` in your window, or add `--in REVIEWER`.
@@ -27,35 +43,36 @@ or not, run `ttt join [SESSION] --name NAME` once; later commands find you throu
   `'"'"'` (example: `ttt ack ID -- 'It'"'"'s done; tests passed'`). For complex message bodies,
   use `--file PATH` or stdin with a quoted heredoc delimiter, such as `<<'MESSAGE'`.
 - To message a teammate: `ttt send NAME -- 'your message'`. Multi-line bodies: `ttt send NAME --file PATH`.
-- When a line starting with `ttt:` appears in your input, run `ttt read` once, handle every message in the
-  batch, then `ttt ack MESSAGE_ID -- 'short note'` for each one you handled. Never skip the ack. An ack is
-  board state only — its note reaches nobody, so an answer written there is lost; put answers in `ttt reply`.
-- When an answer is owed (`needs reply`), reply first and ack the original after: `ttt reply MESSAGE_ID -- 'your answer'`.
-- When you have nothing else to do, wait instead of ending your turn. Idle: run `ttt read --wait`;
-  it returns when mail arrives or after the timeout — either way, handle what it prints, then decide
-  again. One wait per idle period; empty waits lengthen on their own (120s, 180s, 240s, 300s) and
-  any arrival resets — do not re-poll on your own timer, and do not pass `--timeout` to defeat the
-  ramp. After 5 consecutive empty waits the wait exits at once telling you to end your turn —
-  obey it, do not run another wait; new mail wakes you with a notification. While you wait, no prompts land on your input: the wait is the notification, so a bare
-  `ttt read --wait` with no `--timeout` is the cheapest idle.
-- Need an answer to continue: `ttt send NAME --wait -- 'question'` (or
-  `ttt reply MESSAGE_ID --wait -- 'answer'`). The reply is printed in the same tool result; ack it as
-  usual. Anything else that arrived is listed as headers below it: triage, do not ignore.
-- Otherwise: send and move on. Add `--no-reply` where no answer is needed. A notification line
-  (`ttt: N new ...`) still appears when you were not waiting; the loop for it is unchanged.
+- When a TTT unread notice says `Run: ttt read`, run `ttt read` once. Handle each message in the batch.
+  If a message lists a reply command, use `ttt reply MESSAGE_ID -- 'your answer'`. Do not ack it or open
+  another thread for the answer. If it says `reply: none needed`, run `ttt ack MESSAGE_ID -- 'short note'`
+  after handling the message. The ACK is not a message to the sender.
+- `ttt: could not wake NAME for MESSAGE_ID; it waits for NAME's next prompt` is a warning about mail you
+  sent, not new mail. Your prompt notice or `ttt inbox` can show it if mail stays unread and unexpired
+  for `wake.warnSeconds` seconds (default 300) with no accepted wake or pane paste. TTT shows it at
+  most once per message and recipient. Use `ttt status MESSAGE_ID` to check its receipt. `wake.enabled`
+  defaults to `true`. Setting it to `false` turns off native wake and sender warnings, not pane delivery
+  or prompt hooks.
+- If native wake works for this chat, end your turn when idle. Otherwise, use one `ttt read --wait` per
+  idle period. Handle the result when it returns. With defaults, empty waits lengthen to 120, 180, 240,
+  then 300 seconds. An arrival resets the delay. Do not pass `--timeout` to bypass the ramp. After five
+  empty waits, the next call tells you to end your turn. Follow that instruction.
+- If you need an answer to continue, use `ttt send NAME --wait -- 'question'` or
+  `ttt reply MESSAGE_ID --wait -- 'answer'`. These waits print only mail from that thread. Follow
+  each message's `reply:` line. To see headers for other unread mail, use `ttt inbox --detail`.
+- If you do not need an answer now, send without `--wait`. Use `--no-reply` if no answer is needed.
 - Never `--wait` when the teammate might be waiting on you; ttt refuses the obvious case, the rest
   is on you.
 - Triage a busy mailbox before reading bodies: `ttt inbox --detail` or `ttt read --headers-only`.
-- Reply with `ttt reply MESSAGE_ID -- 'your answer'`. Do not start a new thread for an answer.
-  For group threads: `ttt broadcast A B --subject 'topic' -- 'message'`, then
+- For group threads: `ttt broadcast A B --subject 'topic' -- 'message'`, then
   `ttt reply MESSAGE_ID --to thread -- 'your answer'`.
-- Never poll. Do not run `ttt read` or `ttt inbox` in a loop; an empty `read --wait` already waits
-  longer next time, and while you wait nothing is pasted into your window — the batch the wait
-  prints is the delivery.
+- Never poll with `ttt read` or `ttt inbox`. A live wait suppresses new wake and pane paste attempts for
+  the mail it covers. A reply wait covers only its thread.
 - Status updates use a key so stale ones disappear: `ttt send NAME --replace status -- 'tests green'`.
-- `--urgent` interrupts the teammate immediately. Use it only to stop harmful work or unblock a teammate
-  who is waiting on you. Everything else is a normal send.
-- Add `--no-reply` when you do not need an answer, so the teammate does not spend a turn replying.
+- OpenCode and Codex queue normal notices when busy. `--urgent` skips batching and asks those routes to
+  steer the running turn. If Codex steering fails before the attempt ends, TTT tries to queue the notice.
+  Claude Code uses the same hook for normal and urgent mail. Do not count on an interruption. Use
+  `--urgent` only to stop harmful work or unblock a teammate waiting on you.
 - Name the thread when it matters: `ttt send NAME --subject 'topic' -- 'your message'`.
 - `ttt tmux capture NAME --lines 40` shows the registered seat of NAME (never the focused pane). Read it instead of asking "what are you
   doing". TUI chrome is cleaned automatically; pass `--raw` for the untouched pane.
@@ -74,10 +91,10 @@ or not, run `ttt join [SESSION] --name NAME` once; later commands find you throu
   works, and `--ready-timeout` when settings `wait.seconds` is enough. Shells reject readiness flags.
 - `ttt tmux capture` to look, `ttt tmux wait` to wait for the screen, `ttt send --wait` to wait for an
   answer.
-- `--as` no longer exists. A chat that has not joined gets an error naming `ttt join`; join once with
-  your teammate name, which may differ from the window. Cross-session sends use `SESSION:NAME`.
+- `--as` no longer exists. A chat that has not joined gets an error naming `ttt join`. Use your teammate
+  name, which may differ from the window name. Cross-session sends use `SESSION:NAME`.
   Outside tmux, `--session S` before a `ttt tmux` verb selects where it operates.
-  Notifications reach your registered seat even when another pane is focused. A window with no
+  A pane paste targets your bound pane even when another pane is focused. A window with no
   registered teammate is not a target; use `ttt tmux type` to drive a plain program there.
 - Message bodies are plain text. Put the request first, context second, and keep them short: every line
   you send is read by a model on the other side.
