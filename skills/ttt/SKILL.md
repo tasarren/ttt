@@ -28,6 +28,13 @@ on every prompt until it joins.
 For Claude Code, setup also installs `SessionStart` and `FileChanged` hooks. If you already installed
 the prompt hook, rerun `ttt setup claude` in the same scope. Include `--project` if you used it before.
 
+**OpenCode wake limit:** TTT does not support native wake for OpenCode chats started with
+`--standalone`, `--server`, or with the OpenCode background service disabled. You can still join.
+If no service registration serves the chat, `ttt join` prints
+`no OpenCode service registration serves this chat; it gets no native wake`.
+TTT can still paste a notice if pane delivery is enabled and the teammate has an eligible tmux pane.
+Without a paste, the next prompt can show unread mail if the TTT plugin is active.
+
 `ttt inbox --from NAME` filters senders; it does not override identity. For `ttt tmux`, `--session S`
 alone selects the session to operate on (a target, not an identity).
 

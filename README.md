@@ -219,11 +219,11 @@ points to `ttt join`. `ttt inbox --from NAME` remains a sender filter. Cross-ses
 
 A Claude Code, Codex or OpenCode v2 chat, or a plain shell, becomes a teammate with `ttt join`:
 
-1. Run `ttt setup HARNESS` to install the TTT prompt hook. Use `claude`, `codex`, or `opencode`
-   for `HARNESS`. Setup edits only TTT entries. It uses user scope by default. Use `--project`
-   for the current directory.
-   - **Claude Code:** Setup also installs `SessionStart` and `FileChanged` hooks. If you already
-     installed the prompt hook, rerun `ttt setup claude` in the same scope to add them.
+1. Run `ttt setup HARNESS` to add the TTT hooks or OpenCode plugin entry. Use `claude`, `codex`,
+   or `opencode` for `HARNESS`. Setup edits only TTT entries. It uses user scope by default.
+   Use `--project` for the current directory.
+   - **Claude Code:** Setup adds `UserPromptSubmit`, `SessionStart`, and `FileChanged` hooks.
+     If you already ran `ttt setup claude`, rerun it in the same scope to add any missing hooks.
    - **Codex:** Run `/hooks` once to trust the hook. Use one TTT hook location. Codex loads both
      `hooks.json` (what setup writes) and inline `config.toml` hooks, so a second TTT entry gives
      duplicate notices.
@@ -240,6 +240,14 @@ A Claude Code, Codex or OpenCode v2 chat, or a plain shell, becomes a teammate w
 3. A teammate holds one joined chat. The replaced chat gets no notices until it joins again. Claude
    `/clear` and forks start a new session ID, so run `ttt join --name NAME --replace` there;
    `--resume` keeps the ID and the binding.
+
+**OpenCode wake limit:** TTT does not support native wake for OpenCode chats started with
+`--standalone`, `--server`, or with the OpenCode background service disabled. You can still join.
+If no service registration serves the chat, `ttt join` prints
+`no OpenCode service registration serves this chat; it gets no native wake`.
+
+If pane delivery is enabled and the teammate has an eligible tmux pane, TTT can paste a notice there.
+Without a paste, the next prompt can still show unread mail if the TTT plugin is active.
 
 Callers resolve in this order:
 
@@ -335,7 +343,7 @@ Ways to check what happened to something you sent, or to look at another agent's
 | `ttt whoami` | Print `session:`, `name:`, `window:` and `pane:`. Registers an unbound pane; on that run the pane line reads `pane: %id (registered now as NAME: messages to that name land here)`. |
 | `ttt rename NEWNAME` (alias `ttt whoami --rename NEWNAME`) | Rename yourself only. Your ID, mail, threads and bindings stay. If your teammate has a live pane on this tmux server (also when you rename from a joined chat), its stamp takes the new name, and its window too when the window carries the old name. Otherwise ttt makes no tmux call, prints `# no live tmux pane to update` and exits 0; a chat-only teammate never touches any pane. You cannot rename another teammate. Your previous name stays reserved: sending to it fails `RENAMED: OLD is now NEW (ID)` and sends nothing. A current or previous name of another teammate in the session fails `IDENTITY_CONFLICT`. You may take back your own previous name; after a second rename the oldest name is free. Renaming to your current name changes nothing. If the window rename fails after the commit, the rename stays and the error is reported. |
 | `ttt join [SESSION] [--name NAME] [--replace] [--harness claude\|codex\|opencode]` | Bind this chat to a teammate; see [Join a chat](#join-a-chat). Prints `joined as S:T (ID) from HARNESS chat CHAT` (`already joined` on a repeat). A plain shell with no chat ID also gets `export TTT_CHAT=<id>`. Several chat IDs without `--harness`: exit 2. |
-| `ttt setup claude\|codex\|opencode [--project] [--remove]` | Add or remove TTT hook or plugin entries. Prints `updated PATH` or `unchanged`. Refuses a file it cannot parse. Claude `--remove` also deletes `<TTT_HOME>/wake/`, even if no settings changed or `--project` is set. |
+| `ttt setup claude\|codex\|opencode [--project] [--remove]` | Add or remove TTT entries: three hooks for Claude Code, one hook for Codex, or a plugin entry for OpenCode. Prints `updated PATH` or `unchanged`. Refuses a file it cannot parse. Claude `--remove` also deletes `<TTT_HOME>/wake/`, even if no settings changed or `--project` is set. |
 | `ttt hook claude\|codex` (hook JSON on stdin) / `ttt hook opencode SESSION_ID` | Prompt hook commands, not for manual use. Print the unread notice for the joined chat or pane, or the join reminder for an unjoined chat. Exit 0. |
 | `ttt hook claude --watch` / `ttt hook claude --wake` | Claude Code hook commands, not for manual use. See [Join a chat](#join-a-chat) for their events, output, and exit codes. |
 
