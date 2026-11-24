@@ -1,30 +1,33 @@
 # Changelog
 
-User-facing history for `@tasarren/ttt`. Published dates come from GitHub/npm records;
-the `0.2.2` and `0.2.3` dates record local release preparation, pending publication.
+User-facing history for `@tasarren/ttt`. Published dates come from GitHub/npm records.
+The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pending publication.
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-11-24
+
 ### Added
 
-- Native wake can start a turn in a joined, idle chat without a pane paste. Verified with OpenCode 2.2.7
-  (shared service), Codex 0.167.2 (shared app-server daemon), and Claude Code 2.1.322 (wake hooks).
-  See [Native wake](README.md#native-wake) for setup and limits.
+- Native wake can start a turn in a joined, idle chat without a pane paste or a pending `ttt read --wait`.
+  Verified with OpenCode 2.2.7 (shared service), Codex 0.167.2 (shared app-server daemon), and Claude Code
+  2.1.322 (wake hooks in a trusted workspace). See [Native wake](README.md#native-wake) for setup and limits.
 - For normal mail, the daemon asks joined OpenCode and Codex chats with a stored wake route to queue
   a notice. For `--urgent` mail, it asks OpenCode to steer and calls Codex `turn/start` to start or
   steer a turn. Wake notices have no message subject or body.
-- Codex requires its app-server control socket for both modes. If `turn/start` fails while the wake
-  attempt is still active, the daemon logs `ttt: codex turn/start failed (REASON); queueing the urgent wake`
-  and tries `codex queue`. A queued notice for an unloaded thread waits for the thread to open again.
-  TTT does not resume it.
+- Codex requires its shared app-server control socket for both modes. `--no-daemon` is not supported.
+  If `turn/start` fails while the wake attempt is still active, the daemon logs
+  `ttt: codex turn/start failed (REASON); queueing the urgent wake` and tries `codex queue`. A queued
+  notice for an unloaded thread waits for the thread to open again. TTT does not resume it.
 - `ttt setup claude` adds `ttt hook claude --watch` on `SessionStart` and `ttt hook claude --wake`
   on `FileChanged` with `asyncRewake: true`. If you already installed the prompt hook, rerun setup
   in the same scope to add the new hooks.
-- For a Claude Code wake attempt, the daemon writes the same trigger for normal and urgent mail.
-  It accepts the attempt only if the hook writes a new `<trigger>.fired` file within 10 seconds.
+- Claude Code uses the same trigger for normal and urgent mail, with no request to steer. The daemon
+  accepts the attempt only if the hook writes a new `<trigger>.fired` file within 10 seconds.
   If confirmation times out, the refusal reason is `the Claude wake hook did not confirm`.
-- If a sent message stays unread and unexpired for at least `wake.warnSeconds` without an accepted
-  wake or pane paste, the sender can see `ttt: could not wake NAME for MESSAGE_ID; it waits for NAME's next prompt`.
+- If a message sent to another teammate stays unread and unexpired for at least `wake.warnSeconds`
+  without an accepted wake or pane paste, the sender can see
+  `ttt: could not wake NAME for MESSAGE_ID; it waits for NAME's next prompt`.
   TTT shows at most one warning per message and recipient, in the sender's prompt notice or `ttt inbox`
   (including `--detail`). Cross-session names use `SESSION:NAME`. `ttt inbox --count` and
   `ttt hook claude --wake` omit warnings. A warning creates no message and does not mark mail read.
@@ -34,9 +37,9 @@ the `0.2.2` and `0.2.3` dates record local release preparation, pending publicat
 
 ### Changed
 
-- On start, the daemon upgrades v0.2.3 stores to schema 6 and preserves existing chat bindings.
-  `ttt join` saves wake route addresses, not credentials. To save an address for an existing chat, run
-  `ttt join SESSION --name NAME` with its current session and teammate name.
+- On start, the daemon upgrades v0.2.3 stores to schema 6 and preserves mail and chat bindings.
+  `ttt join` saves wake route addresses, not credentials. From an existing chat, run
+  `ttt join SESSION --name NAME` with its current session and teammate name to save its wake route.
 - OpenCode `--standalone`, `--server`, and a disabled service are outside native wake support.
   If no OpenCode service registration serves the chat, `ttt join` can still join it and prints
   `no OpenCode service registration serves this chat; it gets no native wake`.
@@ -46,7 +49,7 @@ the `0.2.2` and `0.2.3` dates record local release preparation, pending publicat
 - If a wake route accepts the notice, the daemon skips the pane paste. If the route is missing or refuses,
   the daemon tries an eligible bound pane when tmux delivery is enabled. It logs a refusal as
   `ttt: wake for NAME refused: REASON`. Neither a wake nor a paste marks mail read. Without either,
-  the next prompt hook can still show an unread notice.
+  an active prompt hook or plugin can still show unread mail on the next prompt.
 
 ## [0.2.3] - 2026-11-23
 

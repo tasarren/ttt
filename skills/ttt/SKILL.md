@@ -1,6 +1,6 @@
 ---
 name: ttt
-version: 0.2.3
+version: 0.2.4
 description: "Send, read, reply to, or retract TTT teammate mail from a joined chat or tmux pane. Use for ttt notices, native wake, sender warnings, or commands such as ttt send, ttt read, ttt ack, ttt cancel, and ttt tmux create."
 ---
 
