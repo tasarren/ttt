@@ -24,7 +24,7 @@ export type NoticesData = { bindings: BindingNotice[] }
  * The one unread-eligibility rule shared by notices, consuming reads and wait admission: the recipient's
  * receipt is unread and its message is not expired at `now`. Aliases: `r` receipts, `m` messages.
  */
-export function eligibleReceipt(recipientId: string, now: string): SQL {
+export function eligibleReceipt(recipientId: string | SQL, now: string): SQL {
   return sql`r.recipient_id=${recipientId} and r.state='unread' and (m.expires_at is null or m.expires_at>${now})`
 }
 

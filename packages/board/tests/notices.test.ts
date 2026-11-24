@@ -147,3 +147,16 @@ test("ACC-27 writer-owned delivery work keeps original batch times and completes
   claim()
   assert.deepEqual(rows(), [])
 })
+
+test("ACC-65 wake warnings fit the caller's byte budget, repeat none and skip a stale binding", async(t) => {
+  const { run, send, wall } = await scenario(t)
+  const ids = [send(ALICE, [BOB, CAROL]), send(ALICE, [BOB])]
+  send(CAROL, [ALICE])
+  wall.ms += 20_000
+  const warn = (actor: ActorRef, bindingId: string, maxBytes: number | null) =>
+    (run("warnings", { actor, warnSeconds: 10, bindingId, maxBytes })["warnings"] as { messageId: string; recipient: { teammate: string } }[]).map((w) => `${w.messageId} ${w.recipient.teammate}`)
+  assert.deepEqual(warn(CAROL, BS, null), [], "a replaced binding marks nothing")
+  const line = Buffer.byteLength(`ttt: could not wake Bob for ${ids[0]}; it waits for Bob's next prompt\n`)
+  assert.deepEqual([warn(ALICE, BA, 2 * line + 4), warn(ALICE, BA, 0), warn(ALICE, BA, null), warn(ALICE, BA, null)],
+    [[`${ids[0]} Bob`, `${ids[0]} Carol`], [], [`${ids[1]} Bob`], []], "only whole lines that fit are marked; the rest come later, once")
+})

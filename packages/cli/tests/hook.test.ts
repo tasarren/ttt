@@ -142,3 +142,46 @@ test("ACC-64/70 Claude wake: the daemon writes the trigger, only the own hook's 
     await dispose(home)
   }
 }, 120_000)
+
+test("ACC-65 the sender's next prompt notice and inbox say once that no wake reached a recipient", async() => {
+  const home = await tempHome()
+  await writeFile(join(home, "config.json"), JSON.stringify({ wake: { warnSeconds: 10 } }))
+  const outside: NodeJS.ProcessEnv = { TMUX: "", TMUX_PANE: "", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "", OPENCODE_SESSION_ID: "" }
+  const s = { ...outside, CODEX_THREAD_ID: "s1" }
+  const t = { ...outside, CODEX_THREAD_ID: "t1" }
+  const sql = (query: string): unknown => {
+    const db = new DatabaseSync(join(home, "ttt.sqlite"), { readOnly: true })
+    try { return db.prepare(query).all().map((row) => Object.values(row).join(" ")) } finally { db.close() }
+  }
+  try {
+    // A's Codex route has no control socket, so it refuses; K's Claude hook never writes .fired.
+    for (const [env, name] of [[s, "S"], [t, "T"], [{ ...outside, CODEX_THREAD_ID: "a1", CODEX_HOME: join(home, "none") }, "A"], [{ ...outside, CLAUDE_CODE_SESSION_ID: "k1" }, "K"]] as const) {
+      assert.equal((await tttEnv(home, env, "join", "W", "--name", name)).code, 0)
+    }
+    const m1 = (await tttEnv(home, s, "broadcast", "A", "K", "--no-reply", "--", "m1")).stdout.match(/ttt-\S+/)?.[0]
+    const m2 = (await tttEnv(home, t, "send", "A", "--no-reply", "--", "m2")).stdout.match(/ttt-\S+/)?.[0]
+    // A valid 8,000-character name: its notice header shortens the label, and mail plus warnings stay in budget.
+    const l = { ...outside, CODEX_THREAD_ID: "l1", CODEX_HOME: join(home, "none") }
+    const long = "L".repeat(8000)
+    assert.equal((await tttEnv(home, l, "join", "W", "--name", long)).code, 0)
+    assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "k1" }, "send", long, "--no-reply", "--", "to-l")).code, 0)
+    assert.equal((await tttEnv(home, l, "send", "A", "--no-reply", "--", "from-l")).code, 0)
+    await sleep(11_000)
+    const messages = sql("select count(*) from messages")
+    const prompt = async(): Promise<string> => (await hook(home, outside, "codex", JSON.stringify({ session_id: "s1" }))).stdout
+    const line = (name: string, id = m1): string => `ttt: could not wake ${name} for ${String(id)}; it waits for ${name}'s next prompt\n`
+    assert.deepEqual([await prompt(), await prompt()], [line("A") + line("K"), ""])
+    // A refused option consumes no warning: the next inbox still shows it.
+    assert.equal((await tttEnv(home, t, "inbox", "--detail", "--max", "0")).stdout, "")
+    const inbox = async(): Promise<string> => (await tttEnv(home, t, "inbox")).stdout
+    assert.deepEqual([await inbox(), await inbox()].map((out) => out.replace(/ttt inbox for T:.*\n/, "")), [line("A", m2), ""])
+    assert.deepEqual([sql("select count(*) from messages"), sql("select state from receipts")], [messages, Array(5).fill("unread")])
+    for (const wake of [true, false]) {
+      await writeFile(join(home, "config.json"), JSON.stringify({ wake: { enabled: wake, warnSeconds: 10 } }))
+      const { stdout, stderr } = await hook(home, outside, "codex", JSON.stringify({ session_id: "l1" }))
+      assert.deepEqual([stderr, stdout.startsWith("ttt: 1 unread for W:LLL"), stdout.includes("could not wake A"), Buffer.byteLength(stdout) <= 8000], ["", true, wake, true])
+    }
+  } finally {
+    await dispose(home)
+  }
+}, 120_000)

@@ -34,5 +34,6 @@ export type { ActorRef, AuditV1, BodyReferenceV1, IdentityViewV1, MessageHeaderV
 export type { DirectoryBindingV1, DirectoryDataV1, DirectorySessionV1, DirectoryTeammateV1, QueryV1, ObservedResultV1 } from "./operations/queries.ts"
 export { ThreadFilterState } from "./operations/threads.ts"
 export type { ThreadListInput, ThreadListItemV1, ThreadsDataV1 } from "./operations/threads.ts"
+export { wakeWarningLine } from "./operations/warnings.ts"
 export { DELIVERY_RECIPIENT_LIMIT, DELIVERY_REF_LIMIT, NOTICE_BINDING_LIMIT, NOTICE_THREAD_LIMIT } from "./operations/notices.ts"
 export type { BindingNotice, DeliveryAttempt, DeliveryJob, DeliveryResult, DeliveryWindows, NoticesData, NoticesInput } from "./operations/notices.ts"

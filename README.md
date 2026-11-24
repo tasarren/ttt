@@ -10,12 +10,12 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/tasarren/ttt.svg" alt="license" /></a>
 </p>
 
-Talk To Teammate (`ttt`) is messaging for the agents sharing one tmux session. You are a window,
-your teammates are the other agents, and `ttt` is how you reach them without talking over each other.
+Talk To Teammate (`ttt`) lets agents send durable mail from tmux panes or joined chats. Each
+teammate has a name and a mailbox.
 
-Sending a message commits it through the shared daemon into the SQLite store. The recipient is not
-interrupted for every message: normal messages collect for about twenty seconds then arrive as a single
-summary line, one per burst. When something cannot wait, `--urgent` delivers it right now.
+Sending a message commits it through the shared daemon into the SQLite store. By default, normal
+messages collect for about 20 seconds before the daemon sends one notice for the batch. `--urgent`
+skips batching. The daemon can [wake a joined chat](#native-wake) instead of pasting into tmux.
 
 ```sh
 ttt send CODER -- Review task AE2-001 and reply when done.
@@ -161,21 +161,20 @@ See [UI library usage](packages/ui-lib/README.md) and [component API](packages/u
 
 ## Quick start
 
-Two windows, `A` and `B`, in one tmux session. `A` has something to say, `B` reads it, acks it, and
-replies in the same thread:
+Two registered tmux teammates, `A` and `B`, in one session with pane delivery enabled. `A` sends
+mail. `B` reads it and replies in the same thread:
 
 ```sh
 # in window A
-ttt send B -- hello from A
-# queued ttt-20260902-173355-a1b2c3d4 -> B (notify in ~20s)
+ttt send B -- 'hello from A'
+# queued ttt-20260902-173355-a1b2c3d4 -> B
 
 # window B receives, about twenty seconds later, one pasted line:
 # ttt: 1 new from A(1); 1 unread. Run: ttt read
 
 # in window B
 ttt read
-ttt ack ttt-20260902-173355-a1b2c3d4 -- handled
-ttt reply ttt-20260902-173355-a1b2c3d4 -- on it
+ttt reply ttt-20260902-173355-a1b2c3d4 -- 'on it'
 
 # in window A
 ttt status ttt-20260902-173355-a1b2c3d4
@@ -198,8 +197,8 @@ ttt tmux create --window REVIEWER --harness claude --cwd ~/proj
 ttt send REVIEWER --wait -- 'Review src/wait.ts for lost-wakeup bugs and reply with findings.'
 ```
 
-An *agent* is a name with a mailbox whose notifications land in exactly one pane (its seat).
-Every agent is registered: its pane carries the `@ttt_agent` stamp. A window is only a place for
+For tmux delivery, a teammate gets notices in its bound pane (its *seat*). A registered pane
+carries the `@ttt_agent` stamp. A window is only a place for
 panes; a window name with no registered agent is an unknown target. A window can hold several agents,
 each messageable by its own name. A new pane that runs ttt takes the window name when no agent in
 the session has it, else `WINDOW-N`; that is only a naming default. A *scratch* name is a hook-named
@@ -234,20 +233,13 @@ A Claude Code, Codex or OpenCode v2 chat, or a plain shell, becomes a teammate w
    - Session: the argument, else your tmux session, else refused.
    - Teammate: `--name`, else a new one named from the harness and a short chat ID, such as
      `codex-01a2`. Join never takes the pane teammate on its own.
-   Missing sessions and teammates are created. Repeating a join changes nothing. A teammate held by
-   another chat fails `IDENTITY_CONFLICT`; `--replace` moves it there and keeps its mail. A join never
-   touches the pane binding.
+   TTT creates missing sessions and teammates. Rejoining the same teammate keeps its binding and can
+   [refresh its wake route](#native-wake). If another chat holds the teammate, join fails with
+   `IDENTITY_CONFLICT`. Use `--replace` to bind the teammate to this chat and keep its mail. Join does
+   not change the pane binding.
 3. A teammate holds one joined chat. The replaced chat gets no notices until it joins again. Claude
    `/clear` and forks start a new session ID, so run `ttt join --name NAME --replace` there;
    `--resume` keeps the ID and the binding.
-
-**OpenCode wake limit:** TTT does not support native wake for OpenCode chats started with
-`--standalone`, `--server`, or with the OpenCode background service disabled. You can still join.
-If no service registration serves the chat, `ttt join` prints
-`no OpenCode service registration serves this chat; it gets no native wake`.
-
-If pane delivery is enabled and the teammate has an eligible tmux pane, TTT can paste a notice there.
-Without a paste, the next prompt can still show unread mail if the TTT plugin is active.
 
 Callers resolve in this order:
 
@@ -259,12 +251,13 @@ Callers resolve in this order:
 So an agent in a harness joins once per chat, inside tmux too. A plain shell in a pane keeps its pane
 identity.
 
-Before each prompt the hook runs `ttt hook HARNESS`. It prints one notice of unread mail, at most
-8000 bytes: `ttt: N unread for SESSION:TEAMMATE. Run: ttt read`, then thread IDs. The notice holds
-names, counts and IDs only, never a subject or body, so mail cannot inject text into the prompt.
+Before each prompt the hook runs `ttt hook HARNESS`. The notice is at most 8,000 bytes, including
+[sender warnings](#sender-warnings). The unread-mail section starts with
+`ttt: N unread for SESSION:TEAMMATE. Run: ttt read`, followed by thread IDs. The notice contains names,
+counts and IDs, not message subjects or bodies.
 For a chat that has not joined, the hook prints one line on every prompt instead:
 `ttt: this <harness> chat has not joined a teammate. Run: ttt join [SESSION] --name NAME`. It suggests
-no name. The prompt hook never registers anyone or changes receipts. It exits 0 within 15 s.
+no name. The prompt hook never registers anyone or changes receipt states. It exits 0 within 15 s.
 On failure it prints one line to stderr.
 
 Setup configures two more Claude Code hooks. Both take hook JSON on stdin. Setup sets a 20-second
@@ -290,6 +283,60 @@ expects a reply you have not sent, `ttt ack ID -- NOTE` sends NOTE as an in-thre
 first, then acks and warns to use `ttt reply` next time. `ttt ack ID` without a note is refused (exit 1,
 receipt unchanged). `ttt ack --all` never sends replies: it skips those messages, lists each with its
 `ttt reply` command on stderr, and exits 1.
+
+## Native wake
+
+New mail can start a turn in an idle, joined chat without a keystroke, a pane paste, or a pending
+`ttt read --wait`. With `wake.enabled` on (the default), the daemon tries the addressed chat's wake
+route first. A wake sends a notice, not the message subject or body. Run `ttt read` to get the mail.
+
+The [Docker harness lab](.orchestrator/findings/harness-lab.md) verified two idle wakes per CLI:
+
+| Tested CLI | What wake needs | While the chat is busy |
+|---|---|---|
+| OpenCode 2.2.7 | A registered shared background service that serves the chat. Native wake does not support `--standalone`, `--server`, or a disabled service. | Normal notices queue for the next turn. Urgent notices steer the running turn. |
+| Codex 0.167.2 | A loaded thread on the shared app-server daemon, with a control socket at `<CODEX_HOME>/app-server-control/app-server-control.sock`. `--no-daemon` is not supported. | Normal notices queue for the next turn. Urgent notices steer the running turn. If `turn/start` fails while the wake attempt is still active, TTT tries to queue the urgent notice. |
+| Claude Code 2.1.322 | Run `ttt setup claude` to install the wake hooks. If you ran setup before, rerun it in the same scope. Use a trusted workspace with hooks enabled. The chat's `SessionStart` hook must register its wake file. | TTT uses the same hook for normal and urgent notices. In one lab run, both reached a chat during a tool call. TTT does not request steering. |
+
+Codex can accept a queued notice for a thread that is not loaded. The notice waits until you open
+the thread again. TTT does not resume the thread. Once TTT records acceptance, it does not warn the
+sender about that notice.
+GUI clients, Cursor, Grok and Claude Code background sessions (`claude --bg`) are outside native wake support.
+
+On start, the daemon upgrades v0.2.3 stores to schema 6. It keeps chat bindings but does not fill their
+wake routes. From each existing chat, run `ttt join SESSION --name NAME` with its current session and
+teammate name. This saves the wake route address, not credentials. A bare `ttt join` only reports the
+existing binding. Use the explicit command again if the route address changes.
+
+An OpenCode chat can still join if no service registration serves it. `ttt join` prints
+`no OpenCode service registration serves this chat; it gets no native wake`.
+
+If the wake route accepts the notice, TTT skips the pane paste. If the route is missing or refuses,
+TTT can paste a notice into an eligible bound pane when tmux delivery is enabled. The daemon logs
+route refusals as `ttt: wake for NAME refused: REASON`. Without a wake or paste, an active TTT prompt
+hook or plugin can still show unread mail on the next prompt. Neither a wake nor a paste marks a
+message as read.
+
+### Sender warnings
+
+This warning applies to a message you sent that is at least `wake.warnSeconds` seconds old
+(default 300). The message must still be unread and unexpired, with no wake or pane paste recorded
+as accepted for the recipient:
+
+```text
+ttt: could not wake NAME for MESSAGE_ID; it waits for NAME's next prompt
+```
+
+For a recipient in another session, the warning uses `SESSION:NAME`. TTT shows the warning at most
+once per message and recipient, in your prompt hook notice or in `ttt inbox` (also with `--detail`).
+The prompt hook only shows warnings for an active chat or pane binding. Warnings that do not fit can
+appear at a later prompt or in `ttt inbox` if they still qualify.
+`ttt inbox --count` and `ttt hook claude --wake` do not show warnings. The warning creates no new
+message. The recipient can still run `ttt read` to get the original mail.
+
+Set `wake.enabled` to `false` in [settings](#settings) to disable native wake and sender warnings.
+Restart the daemon to apply the wake delivery change. This setting does not disable pane delivery or
+prompt hooks.
 
 ## Commands
 
@@ -322,9 +369,9 @@ Ways to catch up. Reading marks messages read; triage does not:
 |---|---|
 | `ttt read [--max N] [--peek] [--latest]` | Print unread messages (oldest first) and mark them read. Every message states its reply obligation explicitly (`reply: ...` or `reply: none needed`). | `--peek` keeps them unread. `--latest` picks the newest N. Partial reads report `N shown, M still unread`. An empty read reports `(N cancelled)` when senders have retracted mail. |
 | `ttt read --headers-only` | Headers + one-line previews. No bodies, no state change. |
-| `ttt read --gui` | Stamp this pane as a GUI seat (`@ttt_gui`): notification pastes are suppressed here and mail waits for a background `ttt read`. |
-| `ttt inbox [--count]` | Counts by state (unread/read/acked/superseded/cancelled). `--count` prints only the unread number. |
-| `ttt inbox --detail [--max N] [--from NAME]` | Headers + previews for the oldest unread. `--from` filters by sender. |
+| `ttt read --gui` | Stamp this pane as a GUI seat (`@ttt_gui`) to suppress notification pastes. Does not disable native wake. |
+| `ttt inbox [--count]` | Counts by state (unread/read/acked/superseded/cancelled) and any [sender warnings](#sender-warnings). `--count` prints only the unread number. |
+| `ttt inbox --detail [--max N] [--from NAME]` | Headers and previews for the oldest unread mail, plus any sender warnings. `--from` filters the incoming mail by sender. |
 | `ttt ack MESSAGE_ID [NOTE]` | Mark a message handled. The note needs no `--`. Board state only, except for an unanswered reply-expected message: the note is sent as the reply first (warning on stderr), and without a note the ack is refused (exit 1). |
 | `ttt ack --all [-- NOTE]` | Ack every unacked message in your mailbox at once. Unanswered reply-expected messages are skipped and listed with their `ttt reply` command; exit 1 when any were skipped. |
 
@@ -344,7 +391,7 @@ Ways to check what happened to something you sent, or to look at another agent's
 | `ttt rename NEWNAME` (alias `ttt whoami --rename NEWNAME`) | Rename yourself only. Your ID, mail, threads and bindings stay. If your teammate has a live pane on this tmux server (also when you rename from a joined chat), its stamp takes the new name, and its window too when the window carries the old name. Otherwise ttt makes no tmux call, prints `# no live tmux pane to update` and exits 0; a chat-only teammate never touches any pane. You cannot rename another teammate. Your previous name stays reserved: sending to it fails `RENAMED: OLD is now NEW (ID)` and sends nothing. A current or previous name of another teammate in the session fails `IDENTITY_CONFLICT`. You may take back your own previous name; after a second rename the oldest name is free. Renaming to your current name changes nothing. If the window rename fails after the commit, the rename stays and the error is reported. |
 | `ttt join [SESSION] [--name NAME] [--replace] [--harness claude\|codex\|opencode]` | Bind this chat to a teammate; see [Join a chat](#join-a-chat). Prints `joined as S:T (ID) from HARNESS chat CHAT` (`already joined` on a repeat). A plain shell with no chat ID also gets `export TTT_CHAT=<id>`. Several chat IDs without `--harness`: exit 2. |
 | `ttt setup claude\|codex\|opencode [--project] [--remove]` | Add or remove TTT entries: three hooks for Claude Code, one hook for Codex, or a plugin entry for OpenCode. Prints `updated PATH` or `unchanged`. Refuses a file it cannot parse. Claude `--remove` also deletes `<TTT_HOME>/wake/`, even if no settings changed or `--project` is set. |
-| `ttt hook claude\|codex` (hook JSON on stdin) / `ttt hook opencode SESSION_ID` | Prompt hook commands, not for manual use. Print the unread notice for the joined chat or pane, or the join reminder for an unjoined chat. Exit 0. |
+| `ttt hook claude\|codex` (hook JSON on stdin) / `ttt hook opencode SESSION_ID` | Prompt hook commands, not for manual use. Print unread notices and sender warnings for the joined chat or pane, or a join reminder for an unjoined chat. Exit 0. |
 | `ttt hook claude --watch` / `ttt hook claude --wake` | Claude Code hook commands, not for manual use. See [Join a chat](#join-a-chat) for their events, output, and exit codes. |
 
 Ways to clean up and to move the board forward across versions:
@@ -358,7 +405,7 @@ Message options (for `send`, `reply`, `broadcast`):
 | Option | Effect |
 |---|---|
 | `--no-reply` | Tell the recipient no reply is needed. |
-| `--urgent` | Skip the batching window: paste a short urgent notification now. Read the full message with `ttt read` (unless already waiting — then the wait delivers it). |
+| `--urgent` | Skip the batching window. Try [native wake](#native-wake) or a pane paste. If a wait covers the message, the wait delivers it instead. |
 | `--replace KEY` | Supersede your own older *unread* messages to that recipient that carry the same KEY. Use it for status updates. |
 | `--subject TEXT` | Thread subject, set once on the root message. `--subject` on a reply is rejected. |
 | `--ttl SECONDS` | Self-expiring message: unread receipts lapse to `superseded` after SECONDS (max 30 days). History is kept. Expiry settles on next mailbox access. |
@@ -385,32 +432,22 @@ Thread and name errors (exit 1, nothing is sent or changed):
   identities and layouts in `<TTT_HOME>/ttt.sqlite` (WAL, full synchronous, foreign keys). No client
   opens that database directly; every command sends a bounded request to the daemon socket. Receipts
   move through `unread -> read -> acked`, or `superseded` (replaced or expired) or `cancelled`
-  (retracted by the sender before you read it). Every mutation commits its domain effects and exact
-  retained result in one transaction, and retrying the same request ID returns that result instead of
-  repeating the effect. `ttt migrate` imports a v0.2.0 `boards/` tree offline.
-- **Batching.** A normal send does not interrupt anyone. The daemon schedules one notification for the
-  recipient; after the window it pastes a single summary line
-  (`ttt: 3 new from A(2), B(1); 3 unread. Run: ttt read`) and records the notified time. Further sends
-  during the window join the same batch. A failed paste leaves the mail queued and retries without
-  consuming it.
-  The paste lands in the recipient's seat -- the pane bound to that teammate -- never the active pane, which is whoever touched it last.
-  Before clearing the input line the paste waits for 2 s of screen quiet (a human typing or the agent
-  streaming both defer it, silently, up to 15 s). A recipient already waiting or reading receives the
-  mail directly instead of a paste. No keystrokes are captured, only screen equality.
-- **Urgent.** `--urgent` immediately pastes one line: `ttt: URGENT from NAME [MESSAGE_ID]. Run: ttt read`.
-  The body and reply instructions stay stored until `ttt read`; message text is never pasted into
-  the prompt. Notifications use bracketed paste when the receiving application supports it. If the paste
-  fails, the message falls back to a batched notification, so nothing is lost. Pasting clears the target
-  input line (`C-u`) before pasting, so it can clobber in-progress typing. Urgent broadcasts paste
-  serially, one recipient at a time. Like batched notifications, the paste targets the
-  recipient's seat.
-- **GUI seats.** A tmux window can seat a GUI app (ChatGPT Desktop, a browser agent) whose pane console
-  has no reader: a notification paste there lands in the void. Run `ttt read --gui` once from that
-  pane (a background `ttt read --wait` loop restamps on every call) to stamp the pane `@ttt_gui`.
-  The notifier then pastes nothing at that seat: batched and urgent mail stays unread and unnotified
-  (the badge still shows it), and a background `ttt read` in the same pane picks the batch up. A
-  recipient blocked in `--wait` was already pasted nothing; the stamp covers the gaps between waits.
-  Terminal seats are unchanged.
+  (retracted by the sender before you read it). Operations with a retained result commit their effects
+  and result in one transaction. Retrying the same request ID returns that result instead of repeating
+  the effect. `ttt migrate` imports a v0.2.0 `boards/` tree offline.
+- **Batching.** Normal sends in the same batching window share one notice. For a pane paste, it looks
+  like `ttt: 3 new from A(2), B(1); 3 unread. Run: ttt read`. The daemon records the notified time when
+  a [wake route](#native-wake) or pane paste accepts. A failed paste is retried without marking mail read.
+- **Urgent.** `--urgent` skips batching. For a pane paste, the notice looks like
+  `ttt: URGENT from NAME(1) [MESSAGE_ID]. Run: ttt read`. The message subject and body stay in the store.
+- **Pane pastes.** TTT targets the pane bound to the recipient, not the currently active pane. Before a
+  normal paste, TTT waits for 2 seconds of screen quiet, up to 15 seconds total. It checks screen changes,
+  not keystrokes. TTT uses bracketed paste where the application supports it. A paste clears the target
+  input line (`C-u`) first, so it can erase typing in progress.
+- **GUI seats.** If a GUI app does not read its pane console, run `ttt read --gui` from that pane to
+  stamp it `@ttt_gui`. The stamp suppresses pane pastes for normal and urgent mail, including between
+  waits. A background `ttt read --wait` in the pane can collect mail. The stamp does not disable a
+  wake route for a joined chat.
 - **Replace, expiry, and cancel.** `--replace KEY` marks your earlier unread messages with the same KEY as
   superseded, so a busy recipient reads only the latest status. `--ttl SECONDS` lapses unread receipts
   to `superseded` after the deadline instead. `ttt cancel` retracts a message you sent from recipients
@@ -421,7 +458,7 @@ Thread and name errors (exit 1, nothing is sent or changed):
   detached notifier), ttt mirrors each agent's unread counter into the `@ttt_unread` window option;
   a window's badge `[N]` sums the unread of every agent seated in it (lowest window id wins on
   duplicate names; a count of zero unsets the option).
-  Attached clients' status bars redraw immediately. Read-only commands (inbox, status, thread,
+  Attached clients' status bars redraw immediately. Other commands (inbox, status, thread,
   capture, tmux, whoami, migrate) leave badges alone. The mirror is best-effort: a failure
   prints one line (`ttt: badge sync skipped: ...`) and the command still succeeds, and a stale badge
   self-heals on anyone's next command. The default status line starts rendering the badge with
@@ -507,8 +544,8 @@ vocabulary (agent, seat, scratch name) is stated in
 | `tmux.enterPresses` | integer | `3` | See above. |
 | `tmux.postSendMs` | integer | `300` | See above. |
 | `tmux.badges` | boolean | `true` | Mirror unread counts into the `@ttt_unread` window option after each command. |
-| `wake.enabled` | boolean | `true` | Set to `false` to disable native wake for this TTT home. This does not disable pane delivery or prompt hooks. |
-| `wake.warnSeconds` | integer 10–86,400 | `300` | Reserved for the sender warning delay in seconds. No sender warning uses this value yet. |
+| `wake.enabled` | boolean | `true` | Set to `false` to disable native wake and sender warnings for this TTT home. This does not disable pane delivery or prompt hooks. |
+| `wake.warnSeconds` | integer 10–86,400 | `300` | Minimum age in seconds for a [sender warning](#sender-warnings) when an unread message has no accepted wake or pane paste. |
 | `harnesses` | object | absent | The harnesses `open` may start. Absent: every shipped preset (`claude`, `opencode`, `opencode2`, `codex`) is allowed and none is the default. Present: only declared names are allowed. Per entry: `bin` (string, default the preset's command; required without a preset), `ready` (string regex, default the preset's regex; required without a preset; invalid -> exit 2, `harnesses.NAME.ready is not a valid regular expression: ...`), `default` (boolean; exactly one true, else exit 2, `harnesses: 0 marked default; set harnesses.NAME.default to true on one of them` or `harnesses: 2 marked default: claude, codex; only one may be`), `limited` (string regex, placeholder: a screen line meaning the harness is out of tokens; no preset ships one yet and nothing matches against it). Unknown key -> `unknown setting "harnesses.claude.foo"`. Empty object -> `harnesses declares nothing; remove the section to allow the shipped presets`. Overriding `ready` drops the preset's note. |
 
 ## Tmux setup
@@ -776,16 +813,10 @@ interrupted wait (SIGINT/SIGTERM) is also exit 0, and resets the streak. `send -
 exit 0, with `ttt: nothing arrived after 5 empty waits. End your turn here. ...` — end the turn
 instead of waiting again, unless mail is already unread (it then delivers immediately).
 
-While you wait, nothing is pasted — the wait is the notification. Starting a wait cancels that
-agent's pending batch marker (a sleeping notifier exits silently), and mail that arrives during the
-wait is delivered by the wait itself: it stays unread and unnotified, the marker is dropped, and the
-next send re-arms if the waiter leaves without reading. The queued line shows direct delivery:
-`queued ttt-2026... -> B (B waiting: delivered directly)`; with several recipients only the waiting
-ones are listed, the others get the normal batch or paste. This holds for `--urgent` too: an urgent to
-an all-waiting audience lands via the waits instead of pasting (it used to error). A bare `read
---wait` wakes on anything; a thread-scoped `send --wait` wakes on its thread only — other-thread
-mail during a thread wait stays silent, and the wait's timeout line reports the unread count (the
-old `send --wait` behavior, not a bug). Long waits re-announce presence past half its TTL.
+A live wait suppresses new wake and pane paste attempts for the messages it can return, including
+urgent messages. `ttt read --wait` covers all unread mail for the waiting teammate. `ttt send --wait`
+and `ttt reply --wait` cover only their thread. Mail outside that thread still follows the usual
+delivery rules. If the wait returns a message, it marks the message as read.
 
 One of you must go first: `send --wait`/`reply --wait` to a teammate who is already waiting on a
 thread you participate in fails with exit 1, `B is already waiting on a reply from you (thread

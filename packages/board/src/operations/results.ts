@@ -88,7 +88,7 @@ function decode(value: unknown): RetainedResultV1 {
   const o = parseObject(parseJson(value), ["resultVersion", "op", "kind", "data"])
   if (o["resultVersion"] !== 1) fail(OperationCode.UnsupportedVersion)
   const kind = choice(o["kind"], ["snapshot", "body-refs"])
-  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "wait", "wait-claim", "wait-finish", "register", "join", "rename", "thread-update"])
+  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "wait", "wait-claim", "wait-finish", "register", "join", "rename", "warnings", "thread-update"])
   switch (op) {
     case "thread-update": {
       const d = parseObject(o["data"], ["thread", "changed"])
@@ -106,6 +106,13 @@ function decode(value: unknown): RetainedResultV1 {
       const d = parseObject(o["data"], ["actor", "previousName", "changed"])
       if (typeof d["changed"] !== "boolean") fail(OperationCode.InvalidRequest)
       return { resultVersion: 1, op, kind, data: { actor: identityView(d["actor"]), previousName: nullable(d["previousName"], text), changed: d["changed"] } }
+    }
+    case "warnings": {
+      const d = parseObject(o["data"], ["actor", "warnings"])
+      return { resultVersion: 1, op, kind, data: { actor: identityView(d["actor"]), warnings: array(d["warnings"], (item) => {
+        const w = parseObject(item, ["messageId", "recipient"])
+        return { messageId: messageId(w["messageId"]), recipient: identityView(w["recipient"]) }
+      }) } }
     }
     case "wait": {
       const d = parseObject(o["data"], ["actor", "waitId", "outcome", "policy", "durationMs", "deadline", "emptyStreak"])
@@ -267,6 +274,9 @@ export function decodeResult(value: unknown, request: RequestV1, committedAt: st
         break
       case "rename":
         if (request.op !== "rename" || !sameActor(result.data.actor) || result.data.actor.teammate !== request.input.name) fail(OperationCode.InvalidRequest)
+        break
+      case "warnings":
+        if (request.op !== "warnings" || !sameActor(result.data.actor) || result.data.warnings.length > BULK_LIMIT) fail(OperationCode.InvalidRequest)
         break
       case "wait-claim": case "wait-finish":
         if (request.op !== result.op || !sameActor(result.data.actor) || result.data.waitId !== request.input.waitId) fail(OperationCode.InvalidRequest)

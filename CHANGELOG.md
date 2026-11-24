@@ -7,6 +7,9 @@ the `0.2.2` and `0.2.3` dates record local release preparation, pending publicat
 
 ### Added
 
+- Native wake starts turns in joined, idle chats without a pane paste. Verified with OpenCode 2.2.7
+  (shared service), Codex 0.167.2 (shared app-server daemon), and Claude Code 2.1.322 (wake hooks).
+  See [Native wake](README.md#native-wake) for setup and limits.
 - For normal mail, the daemon asks joined OpenCode and Codex chats with a stored wake route to queue
   a notice. For `--urgent` mail, it asks OpenCode to steer and calls Codex `turn/start` to start or
   steer a turn. Wake notices have no message subject or body.
@@ -19,14 +22,19 @@ the `0.2.2` and `0.2.3` dates record local release preparation, pending publicat
 - For a Claude Code wake attempt, the daemon writes the same trigger for normal and urgent mail.
   It accepts the attempt only if the hook writes a new `<trigger>.fired` file within 10 seconds.
   If confirmation times out, the refusal reason is `the Claude wake hook did not confirm`.
-- `wake.enabled` defaults to `true`. Set it to `false` to skip native wake attempts without disabling
-  pane delivery or prompt hooks. `wake.warnSeconds` accepts integers from 10 to 86,400 and defaults
-  to 300 seconds. No sender warning uses it yet.
+- If a sent message stays unread and unexpired for at least `wake.warnSeconds` without an accepted
+  wake or pane paste, the sender can see `ttt: could not wake NAME for MESSAGE_ID; it waits for NAME's next prompt`.
+  TTT shows at most one warning per message and recipient, in the sender's prompt notice or `ttt inbox`
+  (including `--detail`). Cross-session names use `SESSION:NAME`. `ttt inbox --count` and
+  `ttt hook claude --wake` omit warnings. A warning creates no message and does not mark mail read.
+- `wake.warnSeconds` accepts integers from 10 to 86,400 and defaults to 300 seconds. Set `wake.enabled`
+  to `false` to disable native wake and sender warnings without disabling pane delivery or prompt hooks.
+  `wake.enabled` defaults to `true`.
 
 ### Changed
 
-- The daemon upgrades v0.2.3 stores to schema 5 and preserves existing chat bindings. `ttt join` saves
-  wake route addresses, not credentials. To save an address for an existing chat, run
+- On start, the daemon upgrades v0.2.3 stores to schema 6 and preserves existing chat bindings.
+  `ttt join` saves wake route addresses, not credentials. To save an address for an existing chat, run
   `ttt join SESSION --name NAME` with its current session and teammate name.
 - If no OpenCode service registration serves the chat, `ttt join` can still join it and prints
   `no OpenCode service registration serves this chat; it gets no native wake`.

@@ -88,6 +88,7 @@ type RequestInput =
   /** `actor` is an unused placeholder: the joined teammate is named by session and teammate. */
   | { op: "join"; input: { actor: ActorRef; session: string; teammate: string; harness: ChatKind; chat: string; replace: boolean; route: string | null } }
   | { op: "rename"; input: { actor: ActorRef; name: string } }
+  | { op: "warnings"; input: { actor: ActorRef; warnSeconds: number; bindingId: string | null; maxBytes: number | null } }
   | { op: "thread-update"; input: { actor: ActorRef; threadId: string; action: "title" | "close" | "reopen"; title: string | null } }
   | { op: "wait-finish"; input: { actor: ActorRef; waitId: string; outcome: "timed-out" | "interrupted" } }
   | { op: "ack"; input: { actor: ActorRef; messageId: string; note: string | null; audit: AuditV1 } }
@@ -109,6 +110,8 @@ type ResultData =
   | { op: "register"; data: { actor: IdentityViewV1 } }
   | { op: "join"; data: { actor: IdentityViewV1; bindingId: string; changed: boolean } }
   | { op: "rename"; data: { actor: IdentityViewV1; previousName: string | null; changed: boolean } }
+  /** Messages the actor sent that no wake reached within `warnSeconds`; each appears in one result only. */
+  | { op: "warnings"; data: { actor: IdentityViewV1; warnings: { messageId: string; recipient: IdentityViewV1 }[] } }
   | { op: "thread-update"; data: { thread: ThreadSummaryV1; changed: boolean } }
   | { op: "read"; data: { actor: IdentityViewV1; items: { message: MessageViewV1; receipt: ReceiptViewV1 }[]; empty: boolean; remaining: number; cancelled: number; selection: "oldest" | "latest" } }
   | { op: "ack"; data: { receipt: ReceiptViewV1 } }
@@ -254,7 +257,7 @@ export function parseRequest(value: unknown): RequestV1 {
   const caller = parseObject(o["caller"], ["mode"])
   if (caller["mode"] !== "explicit") fail(OperationCode.InvalidRequest, "unsupported caller")
   const common = { v: 1, inputVersion: 1, resultVersion: 1, requestId: uuid(o["requestId"]), incarnation: uuid(o["incarnation"]), configRevision: digest(o["configRevision"]), caller: { mode: "explicit" } } as const
-  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "wait", "wait-claim", "wait-finish", "register", "join", "rename", "thread-update"])
+  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "wait", "wait-claim", "wait-finish", "register", "join", "rename", "warnings", "thread-update"])
   let request: RequestV1
   switch (op) {
     case "send": case "reply": case "broadcast": {
@@ -314,6 +317,12 @@ export function parseRequest(value: unknown): RequestV1 {
     case "rename": {
       const i = parseObject(o["input"], ["actor", "name"])
       request = { ...common, op, input: { actor: actorRef(i["actor"]), name: nameText(i["name"]) } }
+      break
+    }
+    case "warnings": {
+      const i = parseObject(o["input"], ["actor", "warnSeconds", "bindingId", "maxBytes"])
+      request = { ...common, op, input: { actor: actorRef(i["actor"]), warnSeconds: sequence(i["warnSeconds"], 1, 86_400), bindingId: nullable(i["bindingId"], uuid),
+        maxBytes: nullable(i["maxBytes"], (value) => sequence(value, 0, RESULT_LIMIT)) } }
       break
     }
     case "thread-update": {

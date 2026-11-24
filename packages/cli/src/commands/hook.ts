@@ -8,11 +8,14 @@ import { text } from "node:stream/consumers"
 
 import { baseContext, boundTeammate, closeContext, query, seatContext } from "../context.ts"
 import { daemonHome, resolveSettings } from "../settings.ts"
+import { wakeWarnings } from "./inbox.ts"
 
 /** Whole-run budget including autostart (FND-127); the installed hook timeout is 20 s. */
 const HOOK_DEADLINE_MS = 15_000
 const NOTICE_BYTES = 8000
 const NOTICE_THREADS = 50
+/** Names are ASCII, so characters are bytes; this keeps the first line far below NOTICE_BYTES. */
+const LABEL_CHARS = 200
 /** A chat ID that names a file in the wake folder; the same rule `ttt join` applies to the trigger path. */
 const SAFE_FILE = /^[A-Za-z0-9_-]+$/
 
@@ -20,8 +23,9 @@ const SAFE_FILE = /^[A-Za-z0-9_-]+$/
  * `ttt hook claude|codex|opencode [SESSION_ID]`: one receipt-neutral notice of the caller's eligible unread mail
  * for a harness prompt hook (REQ-28). Claude and Codex pass hook JSON on stdin; the OpenCode plugin passes the
  * chat ID. The chat ID decides (DEC-144); an unjoined chat gets one join reminder on every prompt (DEC-146).
- * Without a chat ID the registered pane decides. Never registers, never changes receipts, and always exits 0:
- * a failure is one stderr line, so the prompt always continues.
+ * Without a chat ID the registered pane decides. The prompt notice also shows the caller's wake warnings (REQ-39)
+ * and marks them shown. Never registers, never changes receipt states, and always exits 0: a failure is one stderr
+ * line, so the prompt always continues.
  * Claude wake hooks (REQ-41): `claude --watch` (SessionStart) names the chat's trigger in `watchPaths`;
  * `claude --wake` (FileChanged, asyncRewake) for its own trigger with mail writes `<trigger>.fired`, prints the
  * notice to stderr and exits 2, which wakes the idle chat. Anything else exits 0 with no output.
@@ -83,7 +87,13 @@ async function notice(harness: string, chat: string, binPath: string, remind: bo
       : found.bindings.find((item) => item.teammateId === held?.id && item.kind === "tmux")
     if (binding === undefined) return seat === null ? reminder : ""
     const { bindings: [result] } = await query<NoticesData>(ctx, { op: "notices", input: { bindings: [binding.id], max: NOTICE_THREADS } })
-    return result?.state === "active" && result.eligible > 0 ? render(result) : ""
+    const mail = result?.state === "active" && result.eligible > 0 ? render(result) : ""
+    // Only the prompt notice shows the sender's warnings; a Claude wake fires for mail, not for them.
+    const sessionId = found.teammates.find((item) => item.id === binding.teammateId)?.sessionId
+    // The board checks the binding is still active and marks only the lines that fit beside the mail.
+    return remind && sessionId !== undefined
+      ? mail + await wakeWarnings(ctx, { sessionId, teammateId: binding.teammateId }, binding.id, NOTICE_BYTES - Buffer.byteLength(mail))
+      : mail
   } finally {
     closeContext(ctx)
   }
@@ -100,10 +110,12 @@ function hookInput(input: string): { chat: string; file?: unknown; event?: unkno
   }
 }
 
-/** Plain text, at most NOTICE_BYTES: who, how many, which threads, and the read command. */
+/** Plain text, at most NOTICE_BYTES (the header is bounded, thread lines stop 100 bytes short for the footer): who, how many, which threads, and the read command. */
 function render(notice: Extract<NoticesData["bindings"][number], { state: "active" }>): string {
   const { actor, eligible, threads, remainingThreads } = notice
-  let out = `ttt: ${eligible} unread for ${actor.session}:${actor.teammate}. Run: ttt read\n`
+  // Names have no length limit; a long label is shortened so the count and the read command always fit.
+  const label = `${actor.session}:${actor.teammate}`
+  let out = `ttt: ${eligible} unread for ${label.length > LABEL_CHARS ? `${label.slice(0, LABEL_CHARS - 3)}...` : label}. Run: ttt read\n`
   let shown = 0
   for (const thread of threads) {
     const line = `- thread ${thread.threadId}: ${thread.unread} unread, first ${thread.firstMessageId}\n`

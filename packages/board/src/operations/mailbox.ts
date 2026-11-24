@@ -14,6 +14,7 @@ import { admitRead, admitSendWait, arrived, claimWait, finishWait, openWait, req
 import type { WaitContext } from "./waits.ts"
 import { bodyReferences, bodySlice, fitResult, fitsResult, identity, messageView, receiptView, verifyBody } from "./views.ts"
 import { delivery, deliveryBatch, eligibleReceipt, settleExpired } from "./notices.ts"
+import { wakeWarnings } from "./warnings.ts"
 import type { DeliveryJob, DeliveryResult } from "./notices.ts"
 import { ackable, owesReply, parseQuery, querySnapshot } from "./queries.ts"
 import type { ObservedResultV1 } from "./queries.ts"
@@ -106,6 +107,14 @@ export class MailboxOperations {
         return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null, resolved: applied?.resolved ?? null },
           changed: changed || applied?.created === true }
       }
+      if (request.op === "warnings") {
+        // Never retained: a lost response loses those lines; the warning is advice, and the message still waits.
+        const { applied, actor } = this.registered(tx, request, claimed.registration, time)
+        const warnings = wakeWarnings(tx, { ...request.input, actor }, time)
+        const result: RetainedResultV1 = { resultVersion: 1, op: "warnings", kind: "snapshot", data: { actor: identity(tx, actor), warnings } }
+        return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null, resolved: applied?.resolved ?? null },
+          changed: warnings.length > 0 || applied?.created === true }
+      }
       if (request.op === "thread-update") {
         // Never retained: title/close/reopen are idempotent, so a lost response retries to the same state.
         const { applied, actor } = this.registered(tx, request, claimed.registration, time)
@@ -147,7 +156,7 @@ export class MailboxOperations {
         case "ack-all": case "cancel": result = this.bulk(tx, effective, time); break
         case "wait": ({ result, after } = openWait(tx, effective, time, required(context))); break
         case "wait-finish": result = { resultVersion: 1, op: "wait-finish", kind: "snapshot", data: finishWait(tx, effective, required(context)) }; break
-        case "wait-claim": case "register": case "join": case "rename": case "thread-update": fail(OperationCode.InvalidRequest, "operation is never retained")
+        case "wait-claim": case "register": case "join": case "rename": case "warnings": case "thread-update": fail(OperationCode.InvalidRequest, "operation is never retained")
       }
       fitResult(result, effective.incarnation, effective.requestId, effective.op === "ack-all" || effective.op === "cancel")
       // Decode our own output too: no invalid result may become a durable replay obligation.

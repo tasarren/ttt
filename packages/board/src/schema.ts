@@ -217,6 +217,8 @@ export const receipts = sqliteTable("receipts", {
   mailboxSeq: integer("mailbox_seq"),
   enqueuedAt: text("enqueued_at").notNull(),
   notifiedAt: text("notified_at"),
+  /** When the sender saw "could not wake"; this row is the once-per-message-and-recipient key. */
+  wakeWarnedAt: text("wake_warned_at"),
   readAt: text("read_at"),
   ackedAt: text("acked_at"),
   cancelledAt: text("cancelled_at"),
@@ -241,6 +243,7 @@ export const receipts = sqliteTable("receipts", {
   check("receipts_mailbox_seq", sql`${t.sourceRecord} is not null or (${t.mailboxSeq} is not null and ${t.mailboxSeq} > 0)`),
   check("receipts_enqueued_at", stamp(t.enqueuedAt)),
   check("receipts_notified_at", stamp(t.notifiedAt)),
+  check("receipts_wake_warned_at", stamp(t.wakeWarnedAt)),
   check("receipts_read_at", stamp(t.readAt)),
   check("receipts_acked_at", stamp(t.ackedAt)),
   check("receipts_cancelled_at", stamp(t.cancelledAt)),

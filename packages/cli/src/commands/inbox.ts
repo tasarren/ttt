@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 
-import type { MessageHeaderV1, MessageViewV1, ObservedResultV1, ReceiptViewV1, RetainedResultV1, ThreadSummaryV1, WaitPolicyV1 } from "@ttt/board"
+import { wakeWarningLine } from "@ttt/board"
+import type { ActorRef, MessageHeaderV1, MessageViewV1, ObservedResultV1, ReceiptViewV1, RetainedResultV1, ThreadSummaryV1, WaitPolicyV1 } from "@ttt/board"
 import { OptionScope, UserOption } from "@ttt/tmux"
 
 import { boundedInt, parseCommandArgs, splitAtTerminator } from "../args.ts"
@@ -130,19 +131,36 @@ const INBOX_OPTIONS = {
   from: { type: "string" },
 } as const
 
+/**
+ * REQ-39: one line per message `actor` sent that no route or paste woke within `wake.warnSeconds`. The board
+ * marks each line shown, so the next call does not repeat it. A hook passes its binding, so a replaced chat or
+ * pane marks nothing, and its byte budget, so lines that do not fit wait for a later call. "" when waking is off
+ * or nothing is late.
+ */
+export async function wakeWarnings(ctx: Context, actor: ActorRef, bindingId: string | null = null, maxBytes: number | null = null): Promise<string> {
+  if (!ctx.settings.wake.enabled) return ""
+  const { outcome, complete } = await dispatch(ctx, "warnings", { actor, warnSeconds: ctx.settings.wake.warnSeconds, bindingId, maxBytes }, registrationOf(ctx))
+  await complete()
+  const { actor: self, warnings } = (outcome.result as Extract<RetainedResultV1, { op: "warnings" }>).data
+  return warnings.map((warning) => wakeWarningLine(self, warning)).join("")
+}
+
 export const inbox: Handler = async(argv, ctx) => {
   const { values, positionals } = parseCommandArgs(argv, INBOX_OPTIONS)
   if (positionals.length > 0) throw usageError("inbox takes no positional arguments")
   if (values.count && values.detail) throw usageError("--count cannot be combined with --detail")
   if (values.from !== undefined && !values.detail) throw usageError("--from needs --detail")
+  if (values.max !== undefined && !values.detail) throw usageError("--max needs --detail")
+  const max = boundedInt(values.max, "--max", ctx.settings.readMax, 1_000)
   await ensureRegistered(ctx)
   if (values.count) {
     const summary = await queryInbox(ctx)
     process.stdout.write(`${summary?.counts["unread"] ?? 0}\n`)
     return
   }
+  const self = await actorOfOptional(ctx)
+  if (self !== null) process.stdout.write(await wakeWarnings(ctx, self))
   if (values.detail) {
-    const max = boundedInt(values.max, "--max", ctx.settings.readMax, 1_000)
     const data = await queryPeek(ctx, { max, latest: false, headersOnly: true })
     if (data === null) {
       process.stdout.write(`${formatHeaders([], 0)}\n`)
@@ -153,7 +171,6 @@ export const inbox: Handler = async(argv, ctx) => {
     process.stdout.write(`${formatHeaders(messages, data.remaining, cancelledNote(data.cancelled))}\n`)
     return
   }
-  if (values.max !== undefined) throw usageError("--max needs --detail")
   const summary = await queryInbox(ctx)
   const counts = summary?.counts ?? {}
   process.stdout.write(`ttt inbox for ${ctx.senderName}: unread ${counts["unread"] ?? 0}, read ${counts["read"] ?? 0}, acked ${counts["acked"] ?? 0}, superseded ${counts["superseded"] ?? 0}, cancelled ${counts["cancelled"] ?? 0}\n`)
