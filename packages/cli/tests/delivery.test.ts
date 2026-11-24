@@ -354,6 +354,7 @@ test("ACC-62/63/66 a routed chat is woken instead of pasted; a refusal logs once
       ["/api/session/o1/synthetic", requests[0]!.auth, "steer"]])
     assert.match(requests[0]!.body.text, /^ttt: 1 new from Bob\(1\); 1 unread\. Run: ttt read$/)
     assert.ok(requests.every((r) => !/SUBJ|BODY-SECRET/.test(r.body.text)), "never subject or body")
+    assert.ok(requests.every((r) => /^msg_[0-9a-f]{12}[0-9a-f]{14}$/.test(r.body.id)), "OpenCode message ID shape")
     assert.match(await screenOf(socket, b), /ttt: 1 new from Alice\(1\)/)
     assert.doesNotMatch(await screenOf(socket, a), /ttt:/)
     answer = 500

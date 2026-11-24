@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs"
-import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -9,7 +9,7 @@ import type { Node, ParseError } from "jsonc-parser"
 
 import { parseCommandArgs } from "../args.ts"
 import { CliError, usageError } from "../cli-error.ts"
-import { setupPaths } from "../settings.ts"
+import { daemonHome, setupPaths } from "../settings.ts"
 import type { SetupPaths } from "../settings.ts"
 
 const HARNESSES = ["claude", "codex", "opencode"] as const
@@ -24,8 +24,26 @@ interface Target {
   jsonc: boolean
 }
 
-/** `ttt setup HARNESS [--project] [--remove]`: add or remove only the TTT entry in a harness file. */
-export async function setup(argv: string[], paths: SetupPaths = setupPaths()): Promise<void> {
+/** One hook entry ttt owns under `hooks.<event>`, found again by its command. */
+interface HookEntry {
+  event: string
+  hook: { type: "command"; command: string; timeout: number; asyncRewake?: true }
+}
+
+/** The prompt notice hook; Claude also gets the wake hooks (REQ-41): watch its trigger, then wake on change. */
+function hookEntries(harness: "claude" | "codex"): HookEntry[] {
+  const entry = (event: string, command: string, asyncRewake?: true): HookEntry =>
+    ({ event, hook: { type: "command", command, timeout: HOOK_TIMEOUT, ...(asyncRewake ? { asyncRewake } : {}) } })
+  const prompt = entry("UserPromptSubmit", `ttt hook ${harness}`)
+  if (harness === "codex") return [prompt]
+  return [prompt, entry("SessionStart", "ttt hook claude --watch"), entry("FileChanged", "ttt hook claude --wake", true)]
+}
+
+/**
+ * `ttt setup HARNESS [--project] [--remove]`: add or remove only the TTT entries in a harness file.
+ * `claude --remove` also deletes the wake trigger folder `<TTT_HOME>/wake/`.
+ */
+export async function setup(argv: string[], paths: SetupPaths = setupPaths(), home: string = daemonHome()): Promise<void> {
   if (argv.includes("--help") || argv.includes("-h")) {
     process.stdout.write(`${USAGE}\n`)
     return
@@ -41,6 +59,7 @@ export async function setup(argv: string[], paths: SetupPaths = setupPaths()): P
   const changed = name === "opencode"
     ? await editOpenCode(target, values.remove)
     : await editHooks(target, name, values.remove)
+  if (name === "claude" && values.remove) await rm(join(home, "wake"), { recursive: true, force: true })
 
   if (!changed) {
     process.stdout.write("unchanged\n")
@@ -76,8 +95,8 @@ function opencodeFile(directory: string): string {
 
 async function editHooks(target: Target, harness: "claude" | "codex", remove: boolean): Promise<boolean> {
   const { text } = await read(target.path)
-  const command = `ttt hook ${harness}`
-  const next = remove ? removeHook(text, target, command) : addHook(text, target, command)
+  let next = text
+  for (const entry of hookEntries(harness)) next = remove ? removeHook(next, target, entry) : addHook(next, target, entry)
   if (next === text) return false
   await write(target.path, next)
   return true
@@ -150,26 +169,26 @@ function shape(target: Target, detail: string): CliError {
   return new CliError(`${target.path}: ${detail}; not changed`, 2)
 }
 
-function addHook(text: string, target: Target, command: string): string {
+function addHook(text: string, target: Target, { event, hook }: HookEntry): string {
   const tree = parseDocument(text, target)
   if (tree.type !== "object") throw shape(target, "expected a JSON object")
-  const entry = JSON.stringify({ hooks: [{ type: "command", command, timeout: HOOK_TIMEOUT }] })
-  if (findHook(tree, command) !== undefined) return text
+  const entry = JSON.stringify({ hooks: [hook] })
+  if (findHook(tree, event, hook.command) !== undefined) return text
 
   const hooks = findNodeAtLocation(tree, ["hooks"])
-  if (hooks === undefined) return insertProperty(text, tree, "hooks", `{"UserPromptSubmit": [${entry}]}`)
+  if (hooks === undefined) return insertProperty(text, tree, "hooks", `{${JSON.stringify(event)}: [${entry}]}`)
   if (hooks.type !== "object") throw shape(target, "hooks must be an object")
-  const list = findNodeAtLocation(tree, ["hooks", "UserPromptSubmit"])
-  if (list === undefined) return insertProperty(text, hooks, "UserPromptSubmit", `[${entry}]`)
-  if (list.type !== "array") throw shape(target, "hooks.UserPromptSubmit must be an array")
+  const list = findNodeAtLocation(tree, ["hooks", event])
+  if (list === undefined) return insertProperty(text, hooks, event, `[${entry}]`)
+  if (list.type !== "array") throw shape(target, `hooks.${event} must be an array`)
   return insertChild(text, list, entry)
 }
 
-function removeHook(text: string, target: Target, command: string): string {
+function removeHook(text: string, target: Target, { event, hook: { command } }: HookEntry): string {
   let current = text
   for (;;) {
     const tree = parseDocument(current, target)
-    const list = findNodeAtLocation(tree, ["hooks", "UserPromptSubmit"])
+    const list = findNodeAtLocation(tree, ["hooks", event])
     if (list === undefined || list.type !== "array") break
     const matcher = list.children?.find((item) =>
       findNodeAtLocation(item, ["hooks"])?.children?.some((hook) => findNodeAtLocation(hook, ["command"])?.value === command),
@@ -182,10 +201,10 @@ function removeHook(text: string, target: Target, command: string): string {
   }
 
   let tree = parseDocument(current, target)
-  const list = findNodeAtLocation(tree, ["hooks", "UserPromptSubmit"])
+  const list = findNodeAtLocation(tree, ["hooks", event])
   if (list !== undefined && isEmpty(list)) {
     const hooks = findNodeAtLocation(tree, ["hooks"])
-    if (hooks !== undefined) current = removeProperty(current, hooks, "UserPromptSubmit")
+    if (hooks !== undefined) current = removeProperty(current, hooks, event)
     tree = parseDocument(current, target)
     const after = findNodeAtLocation(tree, ["hooks"])
     if (after !== undefined && isEmpty(after)) current = removeProperty(current, tree, "hooks")
@@ -193,8 +212,8 @@ function removeHook(text: string, target: Target, command: string): string {
   return current
 }
 
-function findHook(tree: Node, command: string): Node | undefined {
-  const list = findNodeAtLocation(tree, ["hooks", "UserPromptSubmit"])
+function findHook(tree: Node, event: string, command: string): Node | undefined {
+  const list = findNodeAtLocation(tree, ["hooks", event])
   if (list?.type !== "array") return undefined
   for (const matcher of list.children ?? []) {
     for (const hook of findNodeAtLocation(matcher, ["hooks"])?.children ?? []) {

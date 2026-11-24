@@ -13,6 +13,12 @@ the `0.2.2` and `0.2.3` dates record local release preparation, pending publicat
 - Codex requires its app-server control socket for both modes. If `turn/start` fails while the wake
   attempt is still active, the daemon logs `ttt: codex turn/start failed (REASON); queueing the urgent wake`
   and tries `codex queue`.
+- `ttt setup claude` adds `ttt hook claude --watch` on `SessionStart` and `ttt hook claude --wake`
+  on `FileChanged` with `asyncRewake: true`. If you already installed the prompt hook, rerun setup
+  in the same scope to add the new hooks.
+- For a Claude Code wake attempt, the daemon writes the same trigger for normal and urgent mail.
+  It accepts the attempt only if the hook writes a new `<trigger>.fired` file within 10 seconds.
+  If confirmation times out, the refusal reason is `the Claude wake hook did not confirm`.
 - `wake.enabled` defaults to `true`. Set it to `false` to skip native wake attempts without disabling
   pane delivery or prompt hooks. `wake.warnSeconds` accepts integers from 10 to 86,400 and defaults
   to 300 seconds. No sender warning uses it yet.
@@ -25,6 +31,8 @@ the `0.2.2` and `0.2.3` dates record local release preparation, pending publicat
 - If no OpenCode service registration serves the chat, `ttt join` can still join it and prints
   `no OpenCode service registration serves this chat; it gets no native wake`.
 - When `ttt join --replace` replaces a Claude Code chat, it removes that chat's trigger and `.fired` files.
+- `ttt setup claude --remove` removes the three TTT hooks from the selected settings file. It also
+  deletes `<TTT_HOME>/wake/`, even during project-scoped removal or when no settings change.
 - If a wake route accepts the notice, the daemon skips the pane paste. If it refuses, the daemon logs
   `ttt: wake for NAME refused: REASON` and tries a bound pane if tmux delivery is enabled. A wake or
   pane paste does not mark the mail as read. Without either, the next prompt hook can still show an

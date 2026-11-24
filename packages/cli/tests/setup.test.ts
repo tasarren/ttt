@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { afterAll, test } from "vitest"
@@ -78,7 +78,7 @@ async function run(paths: SetupPaths, ...args: string[]): Promise<{ code: number
   const write = process.stdout.write.bind(process.stdout)
   process.stdout.write = (chunk: string | Uint8Array) => { chunks.push(String(chunk)); return true }
   try {
-    await setup(args, paths)
+    await setup(args, paths, join(paths.home, ".ttt"))
     return { code: 0, out: chunks.join("") }
   } catch(error) {
     if (!(error instanceof CliError)) throw error
@@ -107,6 +107,13 @@ async function installedEquals(paths: SetupPaths, harness: "claude" | "codex" | 
     assert.ok(entry)
     assert.equal(entry.command, `ttt hook ${harness}`)
     assert.equal(entry.timeout, 20)
+    // REQ-41: Claude also watches its trigger at SessionStart and wakes on FileChanged.
+    const events = Object.keys((JSON.parse(installed) as { hooks: object }).hooks)
+    assert.deepEqual(events, harness === "claude" ? ["UserPromptSubmit", "SessionStart", "FileChanged"] : ["UserPromptSubmit"])
+    if (harness === "claude") {
+      assert.match(installed, /\{"hooks":\[\{"type":"command","command":"ttt hook claude --watch","timeout":20\}\]\}/)
+      assert.match(installed, /\{"hooks":\[\{"type":"command","command":"ttt hook claude --wake","timeout":20,"asyncRewake":true\}\]\}/)
+    }
   }
   assert.deepEqual(await run(paths, ...args), { code: 0, out: "unchanged\n" })
   assert.equal((await run(paths, ...args, "--remove")).code, 0)
@@ -119,6 +126,10 @@ test("ACC-52 setup installs once, removes byte-exactly and leaves unrelated file
   for (const harness of ["claude", "codex", "opencode"] as const) await installedEquals(paths, harness, user[harness])
   assert.equal(await readFile(join(paths.home, ".codex", "config.toml"), "utf8"), CONFIG_TOML)
   assert.match((await run(paths, "codex")).out, /run \/hooks in Codex once to trust the TTT hook/)
+  // ACC-64/70: removal deletes the wake folder even when no file changed.
+  await mkdir(join(paths.home, ".ttt", "wake"), { recursive: true })
+  assert.deepEqual(await run(paths, "claude", "--remove"), { code: 0, out: "unchanged\n" })
+  assert.equal(await stat(join(paths.home, ".ttt", "wake")).catch(() => null), null)
   assert.equal((await run(paths, "codex", "--remove")).code, 0)
 })
 

@@ -219,11 +219,14 @@ points to `ttt join`. `ttt inbox --from NAME` remains a sender filter. Cross-ses
 
 A Claude Code, Codex or OpenCode v2 chat, or a plain shell, becomes a teammate with `ttt join`:
 
-1. `ttt setup claude|codex|opencode` installs the prompt hook (user scope; `--project` for the current
-   directory, `--remove` to take it out). It edits only the TTT entry and prints each changed file.
-   Codex then needs `/hooks` once to trust the hook. Use one Codex hook location: Codex loads both
-   `hooks.json` (what setup writes) and inline `config.toml` hooks, so a hand-written inline TTT hook
-   as well gives duplicate notices.
+1. Run `ttt setup HARNESS` to install the TTT prompt hook. Use `claude`, `codex`, or `opencode`
+   for `HARNESS`. Setup edits only TTT entries. It uses user scope by default. Use `--project`
+   for the current directory.
+   - **Claude Code:** Setup also installs `SessionStart` and `FileChanged` hooks. If you already
+     installed the prompt hook, rerun `ttt setup claude` in the same scope to add them.
+   - **Codex:** Run `/hooks` once to trust the hook. Use one TTT hook location. Codex loads both
+     `hooks.json` (what setup writes) and inline `config.toml` hooks, so a second TTT entry gives
+     duplicate notices.
 2. In the chat, run `ttt join [SESSION] [--name NAME] [--replace] [--harness claude|codex|opencode]`.
    - Chat: `--harness`, else the one chat ID in the environment (`CLAUDE_CODE_SESSION_ID`,
      `CODEX_THREAD_ID`, `OPENCODE_SESSION_ID` or `TTT_CHAT`). A plain shell with none gets a new
@@ -253,8 +256,17 @@ Before each prompt the hook runs `ttt hook HARNESS`. It prints one notice of unr
 names, counts and IDs only, never a subject or body, so mail cannot inject text into the prompt.
 For a chat that has not joined, the hook prints one line on every prompt instead:
 `ttt: this <harness> chat has not joined a teammate. Run: ttt join [SESSION] --name NAME`. It suggests
-no name. The hook never registers anyone, never changes receipts, and always exits 0 within 15 s;
-failures are one stderr line.
+no name. The prompt hook never registers anyone or changes receipts. It exits 0 within 15 s.
+On failure it prints one line to stderr.
+
+Setup configures two more Claude Code hooks. Both take hook JSON on stdin. Setup sets a 20-second
+timeout for each:
+
+- `SessionStart`: `ttt hook claude --watch` returns `<TTT_HOME>/wake/<session_id>` in `watchPaths`.
+- `FileChanged`: Setup configures `ttt hook claude --wake` with `asyncRewake: true`. For a write to its
+  own chat's trigger, the hook checks for unread mail. If it finds mail, it writes `<trigger>.fired`,
+  prints the notice to stderr, and exits 2. The hook exits 0 without a notice for other paths, trigger
+  removal, or no unread mail. It does not mark mail as read.
 
 ttt has no accounts. Your name is what `ttt whoami` prints as `name:`; it also prints the session,
 window and pane, so agents never need raw tmux to learn them. Find agents with `ttt tmux windows`,
@@ -323,8 +335,9 @@ Ways to check what happened to something you sent, or to look at another agent's
 | `ttt whoami` | Print `session:`, `name:`, `window:` and `pane:`. Registers an unbound pane; on that run the pane line reads `pane: %id (registered now as NAME: messages to that name land here)`. |
 | `ttt rename NEWNAME` (alias `ttt whoami --rename NEWNAME`) | Rename yourself only. Your ID, mail, threads and bindings stay. If your teammate has a live pane on this tmux server (also when you rename from a joined chat), its stamp takes the new name, and its window too when the window carries the old name. Otherwise ttt makes no tmux call, prints `# no live tmux pane to update` and exits 0; a chat-only teammate never touches any pane. You cannot rename another teammate. Your previous name stays reserved: sending to it fails `RENAMED: OLD is now NEW (ID)` and sends nothing. A current or previous name of another teammate in the session fails `IDENTITY_CONFLICT`. You may take back your own previous name; after a second rename the oldest name is free. Renaming to your current name changes nothing. If the window rename fails after the commit, the rename stays and the error is reported. |
 | `ttt join [SESSION] [--name NAME] [--replace] [--harness claude\|codex\|opencode]` | Bind this chat to a teammate; see [Join a chat](#join-a-chat). Prints `joined as S:T (ID) from HARNESS chat CHAT` (`already joined` on a repeat). A plain shell with no chat ID also gets `export TTT_CHAT=<id>`. Several chat IDs without `--harness`: exit 2. |
-| `ttt setup claude\|codex\|opencode [--project] [--remove]` | Add or remove only the TTT prompt hook in the harness file and print `updated PATH`, or `unchanged`. Refuses a file it cannot parse. |
-| `ttt hook claude\|codex` (hook JSON on stdin) / `ttt hook opencode SESSION_ID` | Called by the installed hook, not by hand. Prints the bounded unread notice for the joined chat or pane, or the join reminder for an unjoined chat; always exit 0. |
+| `ttt setup claude\|codex\|opencode [--project] [--remove]` | Add or remove TTT hook or plugin entries. Prints `updated PATH` or `unchanged`. Refuses a file it cannot parse. Claude `--remove` also deletes `<TTT_HOME>/wake/`, even if no settings changed or `--project` is set. |
+| `ttt hook claude\|codex` (hook JSON on stdin) / `ttt hook opencode SESSION_ID` | Prompt hook commands, not for manual use. Print the unread notice for the joined chat or pane, or the join reminder for an unjoined chat. Exit 0. |
+| `ttt hook claude --watch` / `ttt hook claude --wake` | Claude Code hook commands, not for manual use. See [Join a chat](#join-a-chat) for their events, output, and exit codes. |
 
 Ways to clean up and to move the board forward across versions:
 

@@ -24,11 +24,20 @@ export const WAKE_TIMEOUT_MS = 10_000
 export async function wakeChat(wake: Wake, text: string, urgent: boolean, token: string, signal: AbortSignal): Promise<void> {
   const route = JSON.parse(wake.route) as Record<string, string>
   switch (wake.kind) {
-    case "opencode": return opencode(route["registration"]!, wake.chat, { id: token, text, delivery: urgent ? "steer" : "queue" }, signal)
+    case "opencode": return opencode(route["registration"]!, wake.chat, { id: opencodeId(token), text, delivery: urgent ? "steer" : "queue" }, signal)
     case "codex": return codex(route["codexHome"]!, route["cwd"]!, wake.chat, text, urgent, signal)
     case "claude": return claudeWake(wake, text, signal)
     default: throw new Error(`no wake route for ${wake.kind}`)
   }
+}
+
+/**
+ * OpenCode 2.2.7 accepts only `msg_` + 12 hex time digits + 14 chars (packages/schema/src/identifier.ts); a UUID
+ * answers HTTP 400. The token's hex fills the tail, so one attempt keeps one ID.
+ */
+export function opencodeId(token: string): string {
+  const time = (BigInt(Date.now()) * 0x1000n) & 0xffff_ffff_ffffn // OpenCode keeps the low 6 bytes too
+  return `msg_${time.toString(16).padStart(12, "0")}${token.replaceAll("-", "").slice(0, 14)}`
 }
 
 /** The password is read from the 0600 registration at each attempt and never stored (REQ-37). */

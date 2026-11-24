@@ -1,12 +1,15 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
+import { existsSync } from "node:fs"
+import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import { setTimeout as sleep } from "node:timers/promises"
 import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
 
 import { acquireOwnership } from "../src/daemon/ownership.ts"
-import { dispose, tempHome, ttt, tttEnv } from "./fixtures/daemon.ts"
+import { dispose, tempHome, ttt, tttAs, tttEnv } from "./fixtures/daemon.ts"
 import type { Run } from "./fixtures/daemon.ts"
 
 const exec = promisify(execFile)
@@ -14,10 +17,10 @@ const SOCKET = `ttt-hook-${process.pid}`
 const BIN = new URL("../src/ttt.ts", import.meta.url).pathname
 afterAll(async() => { await exec("tmux", ["-L", SOCKET, "kill-server"]).catch(() => undefined) })
 
-/** `ttt hook HARNESS` with hook JSON on stdin, as Claude and Codex run it. */
+/** `ttt hook HARNESS [--watch|--wake]` with hook JSON on stdin, as Claude and Codex run it. */
 async function hook(home: string, env: NodeJS.ProcessEnv, harness: string, stdin: string): Promise<Run & { ms: number }> {
   const started = performance.now()
-  const child = execFile(process.execPath, [BIN, "hook", harness], { env: { ...process.env, TTT_HOME: home, ...env }, timeout: 30_000 })
+  const child = execFile(process.execPath, [BIN, "hook", ...harness.split(" ")], { env: { ...process.env, TTT_HOME: home, ...env }, timeout: 30_000 })
   child.stdin!.end(stdin)
   const run = await new Promise<Run>((done) => {
     let stdout = ""
@@ -92,3 +95,50 @@ test("ACC-49/50 ttt hook prints one bounded notice for the resolved caller only,
     await dispose(home)
   }
 }, 180_000)
+
+test("ACC-64/70 Claude wake: the daemon writes the trigger, only the own hook's .fired accepts, replace and remove clean up", async() => {
+  const home = await tempHome()
+  await writeFile(join(home, "config.json"), JSON.stringify({ notifySeconds: 1, tmux: { inputSettleMs: 0, postPasteMs: 10, enterPresses: 1, postSendMs: 10 } }))
+  await exec("tmux", ["-L", SOCKET, "-f", "/dev/null", "new-session", "-d", "-s", "K", "-n", "K", "sh"])
+  const pane = (await exec("tmux", ["-L", SOCKET, "display-message", "-p", "-t", "K:K", "#{pane_id}"])).stdout.trim()
+  const path = (await exec("tmux", ["-L", SOCKET, "display-message", "-p", "#{socket_path}"])).stdout.trim()
+  const outside: NodeJS.ProcessEnv = { TMUX: "", TMUX_PANE: "", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "", OPENCODE_SESSION_ID: "" }
+  const wake = join(home, "wake")
+  const trigger = join(wake, "k1")
+  const fire = (session: string, file: string) => hook(home, outside, "claude --wake",
+    JSON.stringify({ session_id: session, hook_event_name: "FileChanged", file_path: file, event: "change" })).then((r) => [r.code, r.stdout, r.stderr])
+  const receipt = (): unknown => {
+    const db = new DatabaseSync(join(home, "ttt.sqlite"), { readOnly: true })
+    try { return Object.values(db.prepare("select state, notified_at is not null as notified from receipts").get() ?? {}) } finally { db.close() }
+  }
+  try {
+    assert.equal((await tttEnv(home, { ...outside, TMUX: `${path},0,0`, TMUX_PANE: pane }, "whoami")).code, 0)
+    assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "k1" }, "join", "K", "--name", "K")).code, 0)
+    const watch = await hook(home, outside, "claude --watch", JSON.stringify({ session_id: "k1", hook_event_name: "SessionStart" }))
+    assert.deepEqual(JSON.parse(watch.stdout), { hookSpecificOutput: { hookEventName: "SessionStart", watchPaths: [trigger] } })
+    assert.deepEqual(await fire("k1", trigger), [0, "", ""], "no mail: no wake")
+
+    // A stale .fired from an earlier wake never counts: the daemon deletes it before it writes the trigger.
+    await mkdir(wake, { recursive: true })
+    await writeFile(`${trigger}.fired`, "stale\n")
+    assert.equal((await tttAs(home, "K:S", "send", "K:K", "--no-reply", "--", "m")).code, 0)
+    for (const deadline = Date.now() + 10_000; !existsSync(trigger) && Date.now() < deadline;) await sleep(50)
+    assert.deepEqual([existsSync(trigger), existsSync(`${trigger}.fired`), receipt()], [true, false, ["unread", 0]])
+    assert.deepEqual(await fire("k2", join(wake, "k2")), [0, "", ""], "another chat's trigger")
+    assert.deepEqual(await fire("k2", trigger), [0, "", ""], "another chat seeing this trigger")
+    const [code, stdout, stderr] = await fire("k1", trigger)
+    assert.deepEqual([code, stdout, existsSync(`${trigger}.fired`)], [2, "", true])
+    assert.match(String(stderr), /^ttt: 1 unread for K:K\. Run: ttt read\n/)
+    for (const deadline = Date.now() + 10_000; JSON.stringify(receipt()).includes(",0") && Date.now() < deadline;) await sleep(100)
+    assert.deepEqual(receipt(), ["unread", 1], "accepted on .fired, never read")
+    assert.doesNotMatch((await exec("tmux", ["-L", SOCKET, "capture-pane", "-p", "-t", pane])).stdout, /ttt:/, "no paste")
+
+    assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "k2" }, "join", "K", "--name", "K", "--replace")).code, 0)
+    assert.deepEqual([existsSync(trigger), existsSync(`${trigger}.fired`)], [false, false], "replace deletes the old chat's files")
+    await writeFile(join(wake, "k2"), "x\n")
+    assert.equal((await tttEnv(home, { HOME: home }, "setup", "claude", "--remove")).code, 0)
+    assert.equal(existsSync(wake), false, "remove deletes the wake folder")
+  } finally {
+    await dispose(home)
+  }
+}, 120_000)

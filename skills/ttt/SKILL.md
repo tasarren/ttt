@@ -24,6 +24,10 @@ sends use `SESSION:NAME` targets. `ttt whoami` is a diagnostic, never a required
 `ttt setup HARNESS` installs the hook that shows `ttt: N unread for S:T. Run: ttt read` before each
 prompt; then run `ttt read`. An unjoined chat sees `ttt: this <harness> chat has not joined a teammate`
 on every prompt until it joins.
+
+For Claude Code, setup also installs `SessionStart` and `FileChanged` hooks. If you already installed
+the prompt hook, rerun `ttt setup claude` in the same scope. Include `--project` if you used it before.
+
 `ttt inbox --from NAME` filters senders; it does not override identity. For `ttt tmux`, `--session S`
 alone selects the session to operate on (a target, not an identity).
 

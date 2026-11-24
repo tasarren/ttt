@@ -67,8 +67,8 @@ usage:
   ttt whoami
   ttt rename NEWNAME                            rename yourself (alias: ttt whoami --rename NEWNAME)
   ttt join [SESSION] [--name NAME] [--replace]  bind this chat (claude|codex|opencode|shell) to a teammate
-  ttt setup claude|codex|opencode [--project] [--remove]   install or remove the prompt hook
-  ttt hook claude|codex|opencode                run by the installed hook: unread notice or join reminder
+  ttt setup claude|codex|opencode [--project] [--remove]   install or remove the TTT hooks
+  ttt hook claude|codex|opencode                run by the installed hook: notice, join reminder, Claude watch/wake
   ttt migrate [--dry-run] [--force] [--cleanup] [--backup]
   ttt daemon start|status|stop|restart           shared SQLite owner lifecycle
   ttt --daemon                                  run the owner in the foreground
