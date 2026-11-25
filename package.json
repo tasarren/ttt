@@ -15,7 +15,9 @@
     "check:code:duplicity": "jscpd ./packages",
     "check:code": "pnpm run check:code:density && pnpm run check:code:duplicity",
     "version:check": "node .orchestrator/scripts/sync-version.mjs",
-    "version:sync": "node .orchestrator/scripts/sync-version.mjs --write"
+    "version:sync": "node .orchestrator/scripts/sync-version.mjs --write",
+    "prepack": "pnpm --filter @tasarren/ttt run prepack",
+    "postpack": "pnpm --filter @tasarren/ttt run postpack"
   },
   "devDependencies": {
     "@eslint/js": "catalog:devTools",
@@ -34,5 +36,8 @@
   },
   "dependencies": {
     "@tasarren/ttt": "link:packages/cli"
+  },
+  "publishConfig": {
+    "directory": "packages/cli"
   }
 }

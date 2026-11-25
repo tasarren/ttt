@@ -12,6 +12,8 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
   verifies the pane or its tmux server is gone (`ttt: released NAME's closed pane %N` in the log).
 - `ttt join --name NAME --replace` inside a pane of the session now moves that pane to `NAME` and
   restamps it, so pane mail, the tab and the border follow the joined teammate.
+- `pnpm pack` at the checkout root packs the CLI as `tasarren-ttt-VERSION.tgz` instead of the private
+  workspace `ttt-workspace-0.1.0.tgz`.
 
 ## [0.2.4] - 2026-11-24
 

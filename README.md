@@ -61,7 +61,8 @@ pnpm build                 # writes the CLI, internal store module and schema as
 node packages/cli/dist/ttt.mjs --help
 ```
 
-`pnpm pack` in `packages/cli` produces a tarball with one `ttt` bin at `dist/ttt.mjs`, an internal
+`pnpm pack` (at the root or in `packages/cli`) writes `packages/cli/tasarren-ttt-VERSION.tgz`, installable
+with `pnpm add -g ./packages/cli/tasarren-ttt-VERSION.tgz`. The tarball has with one `ttt` bin at `dist/ttt.mjs`, an internal
 `dist/database.mjs` module, the daemon worker `dist/daemon-worker.mjs`, a shared `dist/database2.mjs` chunk and
 generated SQL/snapshot files under `migrations/`. Keep the complete package
 directory together; copying only `ttt.mjs` does not include the store resources. The internal module is
