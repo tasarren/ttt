@@ -175,6 +175,25 @@ function connectSession(tx: BoardTransaction, claim: RegistrationClaimV1, now: s
 }
 
 /**
+ * Deactivates the session's pane bindings on the claim's exact server generation and session object whose
+ * pane is not in `live`, the client's pane listing of that server. tmux never reuses a pane ID within one
+ * server generation, so a missing ID is a closed pane. Mail stays with the teammate.
+ */
+function releaseClosedPanes(tx: BoardTransaction, sessionId: string, evidence: TmuxEvidenceV1, live: readonly string[]): void {
+  if (!live.includes(evidence.pane.id)) fail(OperationCode.InvalidRequest, "the live pane list must include the claimed pane")
+  const rows = tx.select({ id: runtimeBindings.id, descriptor: runtimeBindings.descriptor }).from(runtimeBindings).where(and(
+    eq(runtimeBindings.active, true), eq(runtimeBindings.kind, RuntimeBindingKind.Tmux),
+    sql`${runtimeBindings.teammateId} in (select id from teammates where session_id = ${sessionId})`)).all()
+  for (const row of rows) {
+    let pane: TmuxEvidenceV1["pane"] | undefined
+    try { ({ pane } = JSON.parse(row.descriptor) as { pane?: TmuxEvidenceV1["pane"] }) } catch { continue } // malformed: never guess
+    // Only an exact descriptor on this generation and session object counts; anything else is not ours to judge.
+    if (pane === undefined || live.includes(pane.id) || row.descriptor !== paneDescriptor({ ...evidence, pane: { id: pane.id, windowId: pane.windowId } })) continue
+    tx.update(runtimeBindings).set({ active: false }).where(eq(runtimeBindings.id, row.id)).run()
+  }
+}
+
+/**
  * Resolves the caller's verified seat or creates its teammate in the same transaction. A live or
  * uncertain conflicting binding is never stolen, and a pane move never transfers a mailbox.
  */
@@ -194,12 +213,14 @@ export function resolveRegistration(tx: BoardTransaction, claim: RegistrationCla
   }
   const { session } = connectSession(tx, claim, now)
   renameSession(tx, session, claim.session)
+  if (claim.live !== undefined) releaseClosedPanes(tx, session.id, claim.evidence, claim.live)
   const sameSession = tx.select().from(teammates).where(and(eq(teammates.sessionId, session.id), eq(teammates.nameKey, claim.teammate.toLowerCase()))).get()
   let teammate: typeof teammates.$inferSelect
-  // Reconnect a vacant teammate with no active binding; an occupied name belongs to another seat,
-  // so this pane allocates its own DEC-58 suffix instead of taking that mailbox.
+  // Reconnect a teammate with no active pane (a joined chat may stay: one pane plus one chat); a name held by
+  // another pane belongs to that seat, so this pane allocates its own DEC-58 suffix instead of taking that mailbox.
   if (sameSession !== undefined && tx.select({ id: runtimeBindings.id }).from(runtimeBindings).where(and(
     eq(runtimeBindings.teammateId, sameSession.id),
+    eq(runtimeBindings.kind, RuntimeBindingKind.Tmux),
     eq(runtimeBindings.active, true),
   )).get() === undefined) {
     teammate = sameSession
@@ -252,8 +273,8 @@ function activeChat(tx: BoardTransaction, where: SQL): typeof runtimeBindings.$i
 /**
  * Binds one chat to `session:teammate`, creating either when missing (DEC-146). The same chat repeating its
  * join returns its binding unchanged. Another chat holding the teammate, or this chat joined as someone
- * else, is a conflict unless `replace`, which deactivates the binding in the way (mail stays). A pane
- * binding is never touched: a teammate holds one pane and one chat. A previous name is reserved.
+ * else, is a conflict unless `replace`, which deactivates the binding in the way (mail stays). Pane bindings
+ * move only through `joinPane`: a teammate holds one pane and one chat. A previous name is reserved.
  */
 export function joinNative(tx: BoardTransaction, input: { session: string; teammate: string; harness: ChatKind; chat: string; replace: boolean; route: string | null }, now: string): { actor: ActorRef; bindingId: string; changed: boolean; routed: boolean } {
   let session = tx.select().from(sessions).where(eq(sessions.nameKey, input.session.toLowerCase())).get()
@@ -283,6 +304,22 @@ export function joinNative(tx: BoardTransaction, input: { session: string; teamm
   const bindingId = randomUUID()
   tx.insert(runtimeBindings).values({ id: bindingId, teammateId: teammate.id, kind: input.harness, descriptor: input.chat, active: true, createdAt: now, route: input.route }).run()
   return { actor, bindingId, changed: true, routed: true }
+}
+
+/**
+ * `join --replace` from inside a pane: the verified pane moves to the joined teammate. The pane's previous
+ * teammate and the teammate's previous pane lose their pane binding; mail stays with each ID.
+ */
+export function joinPane(tx: BoardTransaction, claim: RegistrationClaimV1, actor: ActorRef, now: string): boolean {
+  const { session } = connectSession(tx, claim, now)
+  if (session.id !== actor.sessionId) fail(OperationCode.InvalidRequest, "the pane belongs to another session")
+  if (claim.live !== undefined) releaseClosedPanes(tx, session.id, claim.evidence, claim.live)
+  const descriptor = paneDescriptor(claim.evidence)
+  if (activePaneBinding(tx, descriptor)?.teammateId === actor.teammateId) return false
+  tx.update(runtimeBindings).set({ active: false }).where(and(eq(runtimeBindings.active, true), eq(runtimeBindings.kind, RuntimeBindingKind.Tmux),
+    sql`(${runtimeBindings.descriptor} = ${descriptor} or ${runtimeBindings.teammateId} = ${actor.teammateId})`)).run()
+  tx.insert(runtimeBindings).values({ id: randomUUID(), teammateId: actor.teammateId, kind: RuntimeBindingKind.Tmux, descriptor, active: true, createdAt: now }).run()
+  return true
 }
 
 /** Standalone registration for callers that do not yet run a mailbox operation (tests and daemon setup). */

@@ -8,7 +8,7 @@ import {
   BULK_LIMIT, CHUNK_LIMIT, FRAME_UUID, RESULT_LIMIT, OperationCode, OperationError, canonicalJson, digest, fail, messageId, parseClaimedRequest, parseRequest, sequence, stamp, uuid,
 } from "./boundary.ts"
 import type { AuditV1, BodyReferenceV1, BulkCursorV1, OperationReply, ReceiptViewV1, RegistrationV1, RequestV1, ResultLookup, RetainedResultV1 } from "./boundary.ts"
-import { applyRegistration, joinNative, refsOf, renameTeammate } from "./identities.ts"
+import { applyRegistration, joinNative, joinPane, refsOf, renameTeammate } from "./identities.ts"
 import { decodeResult } from "./results.ts"
 import { admitRead, admitSendWait, arrived, claimWait, finishWait, openWait, required, sendWait } from "./waits.ts"
 import type { WaitContext } from "./waits.ts"
@@ -90,12 +90,15 @@ export class MailboxOperations {
       }
       if (request.op === "join") {
         // Never retained: a lost response retries to the same binding (`changed: false`).
-        if (claimed.registration !== null) fail(OperationCode.InvalidRequest, "join names its teammate, not a pane")
+        // Only `--replace` from inside a pane carries a claim: that pane then moves to the joined teammate.
+        if (claimed.registration !== null && (!request.input.replace || claimed.registration.targets.length > 0)) fail(OperationCode.InvalidRequest, "join names its teammate, not a pane")
         if (request.configRevision !== this.configRevision) fail(OperationCode.ConfigMismatch)
         const joined = joinNative(tx, request.input, time)
+        const moved = claimed.registration !== null && joinPane(tx, claimed.registration.actor, joined.actor, time)
         const result: RetainedResultV1 = { resultVersion: 1, op: "join", kind: "snapshot",
-          data: { actor: identity(tx, joined.actor), bindingId: joined.bindingId, changed: joined.changed } }
-        return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null, resolved: null }, changed: joined.changed || joined.routed }
+          data: { actor: identity(tx, joined.actor), bindingId: joined.bindingId, changed: joined.changed || moved } }
+        return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null,
+          resolved: claimed.registration === null ? null : { actor: joined.actor, targets: [] } }, changed: joined.changed || joined.routed || moved }
       }
       if (request.op === "rename") {
         // Never retained (no operation_results vocabulary entry): a retry renames to the same name, a no-change success.

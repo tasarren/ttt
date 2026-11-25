@@ -116,13 +116,22 @@ export function boundTeammate(claim: RegistrationClaimV1, found: DirectoryDataV1
  */
 export async function seatContext(settings: Settings, tmux: Tmux, binPath: string,
   seat: { session: string; windowName: string; paneId: string; via: DetectionSource }, teammate: string): Promise<Context> {
-  const evidence = await tmux.identity.evidence(seat.paneId)
   return { settings, tmux, binPath, session: seat.session, senderName: teammate, windowName: seat.windowName,
-    senderPane: seat.paneId, via: seat.via, claim: { session: seat.session, teammate, evidence: {
-      version: 1, server: evidence.server,
-      session: { id: evidence.session.id, created: evidence.session.created },
-      pane: evidence.pane,
-    } }, actor: null, api: null, directory: null, claimed: false }
+    senderPane: seat.paneId, via: seat.via, claim: await seatClaim(tmux, seat.paneId, seat.session, teammate),
+    actor: null, api: null, directory: null, claimed: false }
+}
+
+/**
+ * The claim for one verified seat, with the server's live pane IDs listed after the evidence: a bound pane
+ * missing from them was closed, so the board releases its binding and its name (it never reuses a pane ID).
+ */
+export async function seatClaim(tmux: Tmux, paneId: string, session: string, teammate: string): Promise<RegistrationClaimV1> {
+  const evidence = await tmux.identity.evidence(paneId)
+  // ponytail: a pane created after this listing and bound by another caller before this claim commits is released
+  // too; its next call rebinds it under the same name. A writer-side tmux read would close that window.
+  const live = [...new Set((await tmux.inventory.listAllPanes()).map((pane) => pane.pane))]
+  return { session, teammate, live, evidence: { version: 1, server: evidence.server,
+    session: { id: evidence.session.id, created: evidence.session.created }, pane: evidence.pane } }
 }
 
 /**
@@ -225,10 +234,8 @@ export async function resolveTargets(ctx: Context, names: string[]): Promise<Res
     if (qualified !== null || ctx.claim === null) throw new CliError(`unknown target: ${name}; ${NAMES_HINT}`, 1)
     const seat = await tmuxSeat(ctx, teammate)
     if (seat === undefined) throw new CliError(`unknown target: ${name}; ${NAMES_HINT}`, 1)
-    const evidence = await ctx.tmux.identity.evidence(seat.paneId)
     refs.push(placeholder())
-    claims.push({ position: refs.length - 1, claim: { session: ctx.session, teammate: seat.agent,
-      evidence: { version: 1, server: evidence.server, session: { id: evidence.session.id, created: evidence.session.created }, pane: evidence.pane } } })
+    claims.push({ position: refs.length - 1, claim: await seatClaim(ctx.tmux, seat.paneId, ctx.session, seat.agent) })
   }
   return { refs, claims }
 }

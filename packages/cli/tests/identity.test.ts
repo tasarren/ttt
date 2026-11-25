@@ -203,6 +203,23 @@ test("same-name claims in one session allocate suffixes case-insensitively", asy
   assert.equal(counts(db).teammates, 2)
 })
 
+test("a closed pane frees its name: the next pane claiming it with a live list reuses the teammate and mail", async() => {
+  const { socket, tmux } = await server("closed", [], ["X"])
+  const { db, ops } = await database()
+  const register = async(pane: string, name: string, live?: string[]) => {
+    const actor = { ...await claim(tmux, pane, "A", name), ...(live === undefined ? {} : { live }) }
+    return ops.execute(read({ incarnation: db.incarnation, registration: { actor, targets: [] } })).resolved?.actor.teammateId
+  }
+  const panes = async() => (await raw(socket, "list-panes", "-a", "-F", "#{pane_id}")).trim().split("\n")
+  const planner = await register(await paneOf(socket, "A:X"), "PLANNER")
+  await raw(socket, "kill-pane", "-t", "A:X")
+  await raw(socket, "new-window", "-d", "-t", "A:", "-n", "Y", "sh")
+  const y = await paneOf(socket, "A:Y")
+  await assert.rejects(register(y, "PLANNER", []), /live pane list/)
+  assert.equal(await register(y, "PLANNER", await panes()), planner, "same ID, no PLANNER-1")
+  assert.deepEqual([names(db).teammates, counts(db).bindings], [["PLANNER"], 2])
+})
+
 test("rename keeps IDs and replay while a durable name collision is refused", async() => {
   const { socket, tmux } = await server("rename", [], ["X"])
   const { db, ops } = await database()
@@ -485,6 +502,10 @@ test("ACC-48/51 a chat ID decides the caller; join refuses a held name without -
       assert.deepEqual(db.read((tx) => tx.all(sql`select m.body, t.name as recipient, r.state from receipts r join messages m on m.id = r.message_id
         join teammates t on t.id = r.recipient_id order by m.body`)), [{ body: "for-ann", recipient: "Ann", state: "read" }, { body: "for-s3", recipient: "Cee", state: "unread" }])
     } finally { db.close() }
+    // --replace inside the pane moves the pane itself to the joined teammate and restamps it.
+    assert.match(await run(inPane("s5"), "join", "--name", "Zed", "--replace"), /^joined as A:Zed /)
+    assert.match(await run(inPane(""), "whoami"), /name: Zed/)
+    assert.equal((await raw(socket, "show-options", "-pqv", "-t", pane, "@ttt_agent")).trim(), "Zed")
   } finally { await dispose(home) }
 })
 

@@ -44,7 +44,8 @@ export type TmuxSessionEvidenceV1 = { id: string; created: string }
 export type TmuxPaneEvidenceV1 = { id: string; windowId: string }
 export type TmuxEvidenceV1 = { version: 1; server: TmuxServerEvidenceV1; session: TmuxSessionEvidenceV1; pane: TmuxPaneEvidenceV1 }
 /** A first-call registration intent: requested names plus the exact evidence that selected this seat. */
-export type RegistrationClaimV1 = { session: string; teammate: string; evidence: TmuxEvidenceV1; absence?: TmuxServerEvidenceV1 }
+/** `live`: every pane ID the client observed on the evidence's server generation; it releases bindings to closed panes. */
+export type RegistrationClaimV1 = { session: string; teammate: string; evidence: TmuxEvidenceV1; absence?: TmuxServerEvidenceV1; live?: string[] }
 /** Optional registration intent on a normal request; input actor/targets then carry placeholders. */
 export type RegistrationV1 = { actor: RegistrationClaimV1; targets: { position: number; claim: RegistrationClaimV1 }[] }
 /** The concrete identities a claim resolved to; the client uses them to validate the result. */
@@ -414,10 +415,16 @@ export function tmuxEvidence(value: unknown): TmuxEvidenceV1 {
 
 export function registrationClaim(value: unknown): RegistrationClaimV1 {
   const claim = record(value)
-  const keys = Object.hasOwn(claim, "absence") ? ["session", "teammate", "evidence", "absence"] : ["session", "teammate", "evidence"]
-  parseObject(claim, keys)
-  const base = { session: nameText(claim["session"]), teammate: nameText(claim["teammate"]), evidence: tmuxEvidence(claim["evidence"]) }
-  return Object.hasOwn(claim, "absence") ? { ...base, absence: tmuxServerEvidence(claim["absence"]) } : base
+  const optional = ["absence", "live"].filter((key) => Object.hasOwn(claim, key))
+  parseObject(claim, ["session", "teammate", "evidence", ...optional])
+  const base: RegistrationClaimV1 = { session: nameText(claim["session"]), teammate: nameText(claim["teammate"]), evidence: tmuxEvidence(claim["evidence"]) }
+  if (Object.hasOwn(claim, "absence")) base.absence = tmuxServerEvidence(claim["absence"])
+  if (Object.hasOwn(claim, "live")) base.live = array(claim["live"], (item) => {
+    const pane = text(item)
+    if (!/^%\d+$/.test(pane)) fail(OperationCode.InvalidRequest, "invalid tmux pane ID")
+    return pane
+  })
+  return base
 }
 
 /**

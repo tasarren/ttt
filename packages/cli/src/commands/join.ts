@@ -8,7 +8,7 @@ import { Tmux } from "@ttt/tmux"
 
 import { parseCommandArgs } from "../args.ts"
 import { CliError, usageError } from "../cli-error.ts"
-import { baseContext, closeContext, placeholder, query } from "../context.ts"
+import { baseContext, closeContext, placeholder, query, seatClaim } from "../context.ts"
 import { resolveSettings } from "../settings.ts"
 import type { Settings } from "../settings.ts"
 import { dispatch } from "./messages.ts"
@@ -20,7 +20,8 @@ const OPTIONS = { name: { type: "string" }, replace: { type: "boolean", default:
 /**
  * `ttt join [SESSION] [--name NAME] [--replace]`: binds this chat to a teammate (DEC-146). The session is the
  * argument, else the caller's tmux session; the teammate is `--name`, else one named from the chat. The pane
- * teammate is never taken implicitly. A plain shell with no chat ID gets a new `TTT_CHAT` to export.
+ * teammate is never taken implicitly; `--replace` inside a pane of the session moves that pane to the teammate and
+ * restamps it. A plain shell with no chat ID gets a new `TTT_CHAT` to export.
  */
 export async function join(argv: string[], binPath: string): Promise<void> {
   if (argv.includes("--help") || argv.includes("-h")) {
@@ -46,18 +47,23 @@ export async function join(argv: string[], binPath: string): Promise<void> {
         return
       }
     }
-    const session = given ?? (settings.tmux.enabled ? (await tmux.identity.detect(settings.currentPane).catch(() => null))?.session : undefined)
+    const here = settings.tmux.enabled ? await tmux.identity.detect(settings.currentPane).catch(() => null) : null
+    const session = given ?? here?.session
     if (session === undefined) throw new CliError(`ttt join needs a SESSION outside tmux; ${USAGE}`, 2)
     const teammate = values.name ?? defaultName(chat.harness, chat.chat)
+    // `--replace` inside a pane of that session also moves this pane to the teammate.
+    const pane = values.replace && here !== null && here.session.toLowerCase() === session.toLowerCase() ? here.paneId : null
+    const registration = pane === null ? undefined : { actor: await seatClaim(tmux, pane, session, teammate), targets: [] }
     const route = await routeOf(settings, chat.harness, chat.chat)
     // A replace deactivates this chat's binding and the teammate's chat; their Claude wake files go with them.
     const replaced = values.replace ? await claudeChats(ctx, session, teammate, chat) : []
     let data: Extract<RetainedResultV1, { op: "join" }>["data"]
     try {
       const { outcome, complete } = await dispatch(ctx, "join", { actor: placeholder(), session, teammate, ...chat, replace: values.replace,
-        route: route === null ? null : canonicalJson(route) })
+        route: route === null ? null : canonicalJson(route) }, registration)
       await complete()
       data = (outcome.result as Extract<RetainedResultV1, { op: "join" }>).data
+      if (pane !== null) await tmux.panes.stamp(pane, await tmux.inventory.listAllPanes(), { agent: data.actor.teammate })
     } catch(error) {
       if (error instanceof CliError && error.message === "IDENTITY_CONFLICT") {
         throw new CliError(`IDENTITY_CONFLICT: ${session}:${teammate} is joined by another chat, this chat joined another teammate, or the name is reserved; if the other chat is gone, rerun with --replace`, 1)

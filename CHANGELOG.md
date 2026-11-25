@@ -5,6 +5,14 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 
 ## [Unreleased]
 
+### Fixed
+
+- A closed pane no longer holds its teammate's name. The next pane that claims the name reuses the
+  teammate and its mail instead of becoming `NAME-1`, and the daemon releases a pane binding once it
+  verifies the pane or its tmux server is gone (`ttt: released NAME's closed pane %N` in the log).
+- `ttt join --name NAME --replace` inside a pane of the session now moves that pane to `NAME` and
+  restamps it, so pane mail, the tab and the border follow the joined teammate.
+
 ## [0.2.4] - 2026-11-24
 
 ### Added

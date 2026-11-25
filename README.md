@@ -234,8 +234,10 @@ A Claude Code, Codex or OpenCode v2 chat, or a plain shell, becomes a teammate w
      `codex-01a2`. Join never takes the pane teammate on its own.
    TTT creates missing sessions and teammates. Rejoining the same teammate keeps its binding and can
    [refresh its wake route](#native-wake). If another chat holds the teammate, join fails with
-   `IDENTITY_CONFLICT`. Use `--replace` to bind the teammate to this chat and keep its mail. Join does
-   not change the pane binding.
+   `IDENTITY_CONFLICT`. Use `--replace` to bind the teammate to this chat and keep its mail. Run inside
+   a pane of that session, `--replace` also moves the pane to the teammate and restamps `@ttt_agent`;
+   the pane's previous teammate keeps its mail but loses the pane. Without `--replace`, join does not
+   change the pane binding.
 3. A teammate holds one joined chat. The replaced chat gets no notices until it joins again. Claude
    `/clear` and forks start a new session ID, so run `ttt join --name NAME --replace` there;
    `--resume` keeps the ID and the binding.

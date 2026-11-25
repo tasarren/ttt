@@ -146,8 +146,9 @@ test("ACC-27/ACC-23 through the daemon: a due batch pastes once into the bound s
     for (const deadline = Date.now() + 10_000; row(ALICE.teammateId).notified === null && Date.now() < deadline;) await sleep(100)
     assert.match(await screenOf(socket, a), /ttt: 1 new from Bob\(1\); 1 unread\. Run: ttt read/)
     assert.deepEqual(row(ALICE.teammateId), { state: "unread", notified: row(ALICE.teammateId).notified, attempts: null }, "notified, never read")
-    for (const deadline = Date.now() + 5000; (row(BOB.teammateId).attempts ?? 0) < 2 && Date.now() < deadline;) await sleep(100)
-    assert.deepEqual([row(BOB.teammateId).notified, row(BOB.teammateId).attempts! >= 2], [null, true], "the lost seat retries with backoff")
+    const bobPane = () => db.prepare("select active from runtime_bindings where teammate_id=? and kind='tmux'").get(BOB.teammateId)?.["active"]
+    for (const deadline = Date.now() + 5000; bobPane() !== 0 && Date.now() < deadline;) await sleep(100)
+    assert.deepEqual([row(BOB.teammateId).notified, row(BOB.teammateId).attempts! >= 1, bobPane()], [null, true, 0], "a closed seat is released; its mail waits unread")
     await sleep(1500)
     assert.equal((await screenOf(socket, a)).match(/1 new from Bob/g)?.length, 1, "the completed batch is never pasted again")
     db.close()

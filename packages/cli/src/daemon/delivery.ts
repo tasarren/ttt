@@ -1,4 +1,4 @@
-import { DELIVERY_RECIPIENT_LIMIT } from "@ttt/board"
+import { DELIVERY_RECIPIENT_LIMIT, canonicalJson } from "@ttt/board"
 import type { DeliveryAttempt, DeliveryJob, DeliveryResult, DeliveryWindows } from "@ttt/board"
 import { OptionScope, Tmux, UserOption, createRunner } from "@ttt/tmux"
 import type { TmuxBindingEvidence, TmuxOptions } from "@ttt/tmux"
@@ -72,6 +72,16 @@ function sameSeat(left: TmuxBindingEvidence, right: TmuxBindingEvidence): boolea
     && left.session.created === right.session.created
     && left.pane.id === right.pane.id
     && left.pane.windowId === right.pane.windowId
+}
+
+/**
+ * True only on proof: the stored server generation ended, or that same generation lists no such pane (tmux
+ * never reuses a pane ID within one server). An unreachable live server or unreadable evidence is not proof.
+ */
+async function seatGone(tmux: Tmux, seat: Descriptor): Promise<boolean> {
+  if (await tmux.inventory.serverAbsent(seat.server)) return true
+  const snapshot = await tmux.inventory.identitySnapshot()
+  return canonicalJson(snapshot.server) === canonicalJson(seat.server) && !snapshot.panes.some((pane) => pane.id === seat.pane.id)
 }
 
 /** SPEC: normal preparation including the 15 s quiet cap; delivery gets max(5 s, pacing + 2 s). */
@@ -177,9 +187,10 @@ export class DeliveryScheduler {
         if (attempt.descriptor === null) { await finish([], "drop"); return }
       }
     }
+    const seat = JSON.parse(attempt.descriptor!) as Descriptor
+    const tmux = new Tmux(this.options.tmux, createRunner({ socketPath: seat.server.socketPath }))
     try {
-      const seat = JSON.parse(attempt.descriptor!) as Descriptor
-      const delivery = new Delivery(new Tmux(this.options.tmux, createRunner({ socketPath: seat.server.socketPath })), this.options.timing)
+      const delivery = new Delivery(tmux, this.options.timing)
       const prepared = await delivery.prepare(seat.pane.id, AbortSignal.any([this.stopping.signal, AbortSignal.timeout(PREPARE_TIMEOUT_MS)]), !attempt.urgent)
       // The stored binding names one server generation and session object; a reused pane ID elsewhere refuses.
       if (!sameSeat(prepared.evidence, { ...seat, session: { ...seat.session, name: prepared.evidence.session.name } })) throw new DeliveryStaleError(seat.pane.id)
@@ -191,7 +202,12 @@ export class DeliveryScheduler {
       await finish(attempt.refs, "drop")
     } catch(error) {
       // An aborted or failed paste may still have landed: retry keeps the original batch time.
-      if (!this.stopping.signal.aborted) process.stderr.write(`ttt: delivery to ${attempt.recipient} failed: ${error instanceof Error ? error.message : String(error)}\n`)
+      if (this.stopping.signal.aborted) { await finish([], "retry"); return }
+      // A verified-gone seat ends its binding; the work retries and waits for the teammate's next pane or chat.
+      if (await seatGone(tmux, seat).catch(() => false)) {
+        await this.options.post({ op: "release", descriptor: attempt.descriptor! })
+        process.stderr.write(`ttt: released ${attempt.recipient}'s closed pane ${seat.pane.id}; mail waits for its next pane or chat\n`)
+      } else process.stderr.write(`ttt: delivery to ${attempt.recipient} failed: ${error instanceof Error ? error.message : String(error)}\n`)
       await finish([], "retry")
     }
   }
