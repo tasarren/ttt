@@ -99,7 +99,7 @@ Shorthand "ttt TARGET -- MESSAGE" sends; a window named like a command (send, re
 status, thread, threads, cancel, broadcast, reply, whoami, rename, join, setup, hook, migrate, tmux, config) needs the explicit "ttt send" form.
 A harness chat (CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, OPENCODE_SESSION_ID) or a shell with TTT_CHAT
 is identified by its chat ID alone: run "ttt join [SESSION] --name NAME" once per chat, also inside tmux.
-Without a chat ID, identity comes from the registered tmux pane (PID ancestry, then TMUX_PANE), never the
+Without a chat ID, identity comes from the registered tmux pane (TMUX_PANE only), never the
 active window. Cross-session targets are SESSION:NAME. For create/tmux, --session selects a session outside tmux.
 "ttt inbox --from NAME" filters senders; it does not override your identity.
 Capture output is cleaned of TUI chrome (borders, spinners) unless --raw is passed.`

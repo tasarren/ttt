@@ -3,7 +3,11 @@ import { Tmux } from "@ttt/tmux"
 import { TTT_VERSION } from "./version.ts"
 import type { TmuxContext } from "@ttt/tmux"
 
+import { existsSync } from "node:fs"
+import { join } from "node:path"
+
 import { CliError } from "./cli-error.ts"
+import { baseContext, closeContext, nativeContext } from "./context.ts"
 import { resolveSettings } from "./settings.ts"
 import type { Settings } from "./settings.ts"
 
@@ -38,7 +42,20 @@ export async function createTmuxContext(sessionOverride: string | undefined, bin
   const tmux = new Tmux(settings.tmux)
   await tmux.requireVersion()
   // Outside tmux there is nothing to detect; `setup` is expected to run from there.
-  const self = await tmux.identity.detect(settings.currentPane).catch(() => undefined)
-  if (sessionOverride !== undefined && sessionOverride === self?.session) process.stderr.write("ttt: session is automatic here; omit global --session.\n")
-  return { settings, tmux, session: sessionOverride ?? self?.session, self, binPath, version: TTT_VERSION }
+  const detected = await tmux.identity.detect(settings.currentPane).catch(() => undefined)
+  // A joined chat's session wins over TMUX_PANE: a harness service can hand its agents another session's pane.
+  const joined = await chatSession(settings, tmux, binPath)
+  const self = joined === undefined || detected?.session === joined ? detected : undefined
+  const automatic = joined ?? self?.session
+  if (sessionOverride !== undefined && sessionOverride === automatic) process.stderr.write("ttt: session is automatic here; omit global --session.\n")
+  return { settings, tmux, session: sessionOverride ?? automatic, self, binPath, version: TTT_VERSION }
+}
+
+/** The session this process's joined chat belongs to; undefined with no chat, no store or no join. */
+async function chatSession(settings: Settings, tmux: Tmux, binPath: string): Promise<string | undefined> {
+  if (settings.chats.length === 0 || !existsSync(join(settings.home, "ttt.sqlite"))) return undefined
+  const native = await nativeContext(baseContext(settings, tmux, binPath))
+  if (native === null) return undefined
+  closeContext(native)
+  return native.session
 }

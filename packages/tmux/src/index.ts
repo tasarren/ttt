@@ -1,5 +1,5 @@
-export { DetectionSource, Identity, procAncestors } from "./context.ts"
-export type { AncestorResolver, TmuxBindingEvidence, TmuxContext } from "./context.ts"
+export { DetectionSource, Identity } from "./context.ts"
+export type { TmuxBindingEvidence, TmuxContext } from "./context.ts"
 export { HARNESS_PRESETS, Harness, harnessPreset } from "./harness.ts"
 export type { HarnessPreset } from "./harness.ts"
 export { Hooks } from "./hooks.ts"

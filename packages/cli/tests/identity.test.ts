@@ -475,6 +475,11 @@ test("ACC-48/51 a chat ID decides the caller; join refuses a held name without -
     await run(chat("s2"), "join", "Demo", "--name", "Ann", "--replace")
     assert.deepEqual(rows(), [first[0], [{ name: "Ann", kind: "claude", descriptor: "s1", active: 0 }, { name: "Ann", kind: "claude", descriptor: "s2", active: 1 }]])
     await refused(1, /IDENTITY_CONFLICT/, chat("s2"), "join", "Demo", "--name", "Bob")
+    // No process ancestry: a chat joined in Demo never crosses into the TMUX_PANE session A without the argument,
+    // a new chat without TMUX_PANE must name its session, and a joined one stays in its own.
+    await refused(2, /joined in Demo but TMUX_PANE %\d+ is in A/, inPane("s2"), "join", "--name", "Ann", "--replace")
+    await refused(2, /needs a SESSION without TMUX_PANE: ttt join SESSION --name Zoe/, chat("s9"), "join", "--name", "Zoe")
+    assert.match(await run(chat("s2"), "join", "--name", "Ann", "--replace"), /already joined as Demo:Ann[^]*pane not moved: no TMUX_PANE in Demo/)
     // Inside the pane: no chat ID is pane A; chat s3 joins the pane's session under its own default name, and
     // joining the pane teammate itself keeps the pane binding (one pane plus one chat).
     assert.match(await run(inPane(""), "whoami"), /name: A/)

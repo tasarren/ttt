@@ -19,7 +19,8 @@ const OPTIONS = { name: { type: "string" }, replace: { type: "boolean", default:
 
 /**
  * `ttt join [SESSION] [--name NAME] [--replace]`: binds this chat to a teammate (DEC-146). The session is the
- * argument, else the caller's tmux session; the teammate is `--name`, else one named from the chat. The pane
+ * argument, else the `TMUX_PANE` session, else the chat's joined session; a joined chat whose `TMUX_PANE` names
+ * another session is refused without the argument. The teammate is `--name`, else one named from the chat. The pane
  * teammate is never taken implicitly; `--replace` inside a pane of the session moves that pane to the teammate and
  * restamps it. A plain shell with no chat ID gets a new `TTT_CHAT` to export.
  */
@@ -37,19 +38,22 @@ export async function join(argv: string[], binPath: string): Promise<void> {
   try {
     const picked = pickChat(settings.chats, values.harness)
     const chat = picked ?? { harness: "shell" as const, chat: randomUUID() }
+    const found = picked === undefined ? undefined : await query<DirectoryDataV1>(ctx, { op: "directory", input: { session: null } })
+    const current = found?.teammates.find((item) => item.id === found.bindings.find((b) => b.kind === chat.harness && b.descriptor === chat.chat)?.teammateId)
+    const joined = found?.sessions.find((item) => item.id === current?.sessionId)
     // Without a name, a chat that already joined reports its binding instead of creating a second teammate.
-    if (values.name === undefined && given === undefined && picked !== undefined) {
-      const found = await query<DirectoryDataV1>(ctx, { op: "directory", input: { session: null } })
-      const teammate = found.teammates.find((item) => item.id === found.bindings.find((b) => b.kind === chat.harness && b.descriptor === chat.chat)?.teammateId)
-      const session = found.sessions.find((item) => item.id === teammate?.sessionId)
-      if (teammate !== undefined && session !== undefined) {
-        process.stdout.write(`already joined as ${session.name}:${teammate.name} (${teammate.id}) from ${chat.harness} chat ${chat.chat}\n`)
-        return
-      }
+    if (values.name === undefined && given === undefined && current !== undefined && joined !== undefined) {
+      process.stdout.write(`already joined as ${joined.name}:${current.name} (${current.id}) from ${chat.harness} chat ${chat.chat}\n`)
+      return
     }
+    // TMUX_PANE only, never process ancestry: a harness service parents every agent command from its own pane.
     const here = settings.tmux.enabled ? await tmux.identity.detect(settings.currentPane).catch(() => null) : null
-    const session = given ?? here?.session
-    if (session === undefined) throw new CliError(`ttt join needs a SESSION outside tmux; ${USAGE}`, 2)
+    if (given === undefined && joined !== undefined && here !== null && here.session.toLowerCase() !== joined.name.toLowerCase()) {
+      throw new CliError(`this chat is joined in ${joined.name} but TMUX_PANE ${here.paneId} is in ${here.session}; name the session: ttt join SESSION --name NAME`, 2)
+    }
+    // A joined chat stays in its session; it cannot cross into another one by accident.
+    const session = given ?? here?.session ?? joined?.name
+    if (session === undefined) throw new CliError(`ttt join needs a SESSION without TMUX_PANE: ttt join SESSION --name ${values.name ?? "NAME"}`, 2)
     const teammate = values.name ?? defaultName(chat.harness, chat.chat)
     // `--replace` inside a pane of that session also moves this pane to the teammate.
     const pane = values.replace && here !== null && here.session.toLowerCase() === session.toLowerCase() ? here.paneId : null
@@ -76,6 +80,7 @@ export async function join(argv: string[], binPath: string): Promise<void> {
     const line = `${data.changed ? "joined" : "already joined"} as ${data.actor.session}:${data.actor.teammate} (${data.actor.teammateId}) from ${chat.harness} chat ${chat.chat}`
     // A new shell chat prints `eval`-able output: the export, then the result as a shell comment.
     process.stdout.write(picked === undefined ? `export TTT_CHAT=${chat.chat}\n# ${line}\n` : `${line}\n`)
+    if (values.replace && pane === null) process.stdout.write(`pane not moved: no TMUX_PANE in ${data.actor.session}\n`)
     if (chat.harness === "opencode" && route === null) process.stdout.write("no OpenCode service registration serves this chat; it gets no native wake\n")
   } finally {
     closeContext(ctx)

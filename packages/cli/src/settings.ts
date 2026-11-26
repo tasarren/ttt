@@ -130,7 +130,7 @@ export async function resolveSettings(env: NodeJS.ProcessEnv = process.env): Pro
   const user = env["HOME"]?.trim() || homedir()
   const routeHomes = { opencodeState: join(env["XDG_STATE_HOME"]?.trim() || join(user, ".local", "state"), "opencode"),
     codexHome: resolve(env["CODEX_HOME"]?.trim() || join(user, ".codex")) }
-  return { ...settings, currentPane: env["TMUX_PANE"], path: env["PATH"], chats, routeHomes }
+  return { ...settings, currentPane: env["TMUX_PANE"]?.trim() || undefined, path: env["PATH"], chats, routeHomes }
 }
 
 /** The first existing config file; a malformed one fails in `applySettings` rather than falling through. */

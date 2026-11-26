@@ -39,12 +39,11 @@ test("pure parsers: failure classes, versions, pane addresses and agent seats", 
   await assert.rejects(createRunner({ socket: `ttt-none-${process.pid}` })(["list-windows"]), failsWith(TmuxFailure.NoServer))
 })
 
-test("detectContext trusts PID ancestry, falls back to TMUX_PANE and refuses to guess", async() => {
-  const fake = (replies: Record<string, string>, ancestors: number[]) => new Tmux(FAST, async(args) => replies[args[0]!] ?? "", async() => ancestors).identity
+test("detectContext uses only TMUX_PANE, never process ancestry, and refuses to guess", async() => {
+  const fake = (replies: Record<string, string>) => new Tmux(FAST, async(args) => replies[args[0]!] ?? "").identity
   const row = "work\tCODER\t@3\t%7\t0\t4242\t\n"
-  assert.equal((await fake({ "list-panes": row }, [4242, 1]).detect("%9")).via, "pid-walk")
-  assert.deepEqual(await fake({ "display-message": "work\tCODER\t@3\t%7\n" }, []).detect("%7"), { session: "work", windowName: "CODER", windowId: "@3", paneId: "%7", via: "pane-env" })
-  await assert.rejects(fake({ "list-panes": row }, []).detect(undefined), /cannot tell which tmux pane/)
+  assert.deepEqual(await fake({ "display-message": "work\tCODER\t@3\t%7\n" }).detect("%7"), { session: "work", windowName: "CODER", windowId: "@3", paneId: "%7", via: "pane-env" })
+  await assert.rejects(fake({ "list-panes": row }).detect(undefined), /cannot tell which tmux pane/)
 })
 
 test("private server: inventory, windows, panes, paste, capture, options, hooks, setup and failures", { timeout: 120_000 }, async() => {
@@ -165,8 +164,7 @@ test("identitySnapshot: rename/case continuity, collision, recreated name, linke
   await raw(socket, "link-window", "-s", "c:0", "-t", "B:")
   const linked = (await tmux.inventory.identitySnapshot()).panes.find((candidate) => candidate.id === pane.id)
   assert.deepEqual(linked?.memberships.map((membership) => membership.name).sort(), ["B", "c"])
-  const pid = (await tmux.inventory.listAllPanes()).find((candidate) => candidate.pane === pane.id)!.pid
-  await assert.rejects(new Tmux(FAST, createRunner({ socket }), async() => [pid]).identity.detect(undefined), /linked into several tmux sessions/)
+  await assert.rejects(tmux.identity.detect(pane.id), /linked into several tmux sessions/)
 })
 
 test("identitySnapshot: server generation separates a reused socket and fails closed on bad evidence", { timeout: 120_000 }, async() => {

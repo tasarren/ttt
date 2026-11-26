@@ -1,32 +1,7 @@
-import { readFile } from "node:fs/promises"
-
 import type { Inventory, LivePane, ServerIdentity, SessionIdentity } from "./inventory.ts"
 import type { TmuxRunner } from "./runner.ts"
 
-/** Returns our own ancestor PIDs. Injectable so unit tests never read the real process tree. */
-export type AncestorResolver = () => Promise<number[]>
-
-/** Walks `/proc` from our own PID up; missing entries end the chain, never throw. */
-export async function procAncestors(): Promise<number[]> {
-  const chain: number[] = []
-  let pid = process.pid
-  for (;;) {
-    let stat: string
-    try {
-      stat = await readFile(`/proc/${pid}/stat`, "utf8")
-    } catch {
-      return chain
-    }
-    const ppid = Number(stat.slice(stat.lastIndexOf(")") + 1).trim().split(/\s+/)[1])
-    if (!Number.isInteger(ppid) || ppid <= 0) return chain
-    chain.push(ppid)
-    if (ppid === 1) return chain
-    pid = ppid
-  }
-}
-
 export const DetectionSource = {
-  PidWalk: "pid-walk",
   PaneEnv: "pane-env",
 } as const
 export type DetectionSource = (typeof DetectionSource)[keyof typeof DetectionSource]
@@ -56,29 +31,18 @@ const CONTEXT_FORMAT = "#{session_name}\t#{window_name}\t#{window_id}\t#{pane_id
 export class Identity {
   private readonly run: TmuxRunner
   private readonly inventory: Inventory
-  private readonly ancestors: AncestorResolver
 
-  constructor(run: TmuxRunner, inventory: Inventory, ancestors: AncestorResolver = procAncestors) {
+  constructor(run: TmuxRunner, inventory: Inventory) {
     this.run = run
     this.inventory = inventory
-    this.ancestors = ancestors
   }
 
   /**
-   * First our own PID ancestry matched against live panes, then the `$TMUX_PANE` hint,
-   * else a hard error naming the explicit override flags. An unattached tmux client
-   * resolves bare targets to the *active* window, so the hint is always passed with `-t`.
+   * The `$TMUX_PANE` hint, else a hard error. Never our process ancestry: a harness service started in another
+   * pane parents every agent command, so ancestry names the service's pane, not the agent's. An unattached tmux
+   * client resolves bare targets to the *active* window, so the hint is always passed with `-t`.
    */
   async detect(pane: string | undefined): Promise<TmuxContext> {
-    const chain: number[] = await this.ancestors().catch(() => [])
-    if (chain.length > 0) {
-      const live = await this.inventory.listAllPanes().catch(() => [])
-      const hits = live.filter((candidate) => chain.includes(candidate.pid))
-      if (hits.length > 0) {
-        const hit = soleMembership(hits)
-        return { session: hit.session, windowName: hit.window, windowId: hit.windowId, paneId: hit.pane, via: DetectionSource.PidWalk }
-      }
-    }
     if (pane !== undefined) {
       const line = (await this.run(["display-message", "-p", "-t", pane, CONTEXT_FORMAT])).trim()
       const [session, windowName, windowId, paneId] = line.split("\t")
@@ -93,7 +57,7 @@ export class Identity {
       }
       return { session, windowName, windowId, paneId, via: DetectionSource.PaneEnv }
     }
-    throw new Error("ttt cannot tell which tmux pane you are in (no pane ancestry, no TMUX_PANE); run ttt join [SESSION] --name NAME")
+    throw new Error("ttt cannot tell which tmux pane you are in (no TMUX_PANE); run ttt join SESSION --name NAME")
   }
 
   /**
@@ -115,14 +79,9 @@ export class Identity {
  * is ambiguous: refusing beats using focus, the first row or a readable label.
  */
 function soleMembership(hits: LivePane[]): LivePane {
-  const panes = new Set(hits.map((hit) => hit.pane))
   const sessions = new Set(hits.map((hit) => hit.session))
-  const [onlyPane] = panes
-  if (panes.size > 1) {
-    throw new Error(`ttt refuses to guess: one process ancestry matches several tmux panes (${[...panes].join(", ")})`)
-  }
   if (sessions.size > 1) {
-    throw new Error(`ttt refuses to guess: pane ${onlyPane ?? "?"} is linked into several tmux sessions (${[...sessions].join(", ")}); pass --session SESSION --from NAME`)
+    throw new Error(`ttt refuses to guess: pane ${hits[0]?.pane ?? "?"} is linked into several tmux sessions (${[...sessions].join(", ")}); pass --session SESSION --from NAME`)
   }
   const [hit] = hits
   if (hit === undefined) throw new Error("ttt refuses to guess: no tmux pane evidence")

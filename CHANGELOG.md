@@ -12,6 +12,13 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
   verifies the pane or its tmux server is gone (`ttt: released NAME's closed pane %N` in the log).
 - `ttt join --name NAME --replace` inside a pane of the session now moves that pane to `NAME` and
   restamps it, so pane mail, the tab and the border follow the joined teammate.
+- `ttt join` and `ttt tmux` no longer read the process tree. Under OpenCode `serve --service` every agent
+  command is a child of the service, so the tree named the pane the service started in: a plain
+  `ttt join --name NAME --replace` joined (and read) a same-named teammate in another session, and
+  `ttt tmux create` opened windows there. Pane identity now comes from `TMUX_PANE` only; a joined chat's
+  session wins for `ttt tmux`, and join refuses a `TMUX_PANE` in another session without `SESSION`.
+- The upgrade test finds the published v0.2.0 tarball itself (`/opt/v020/` or `.orchestrator/tmp/v020/`);
+  `TTT_TARBALL=path.tgz` proves an existing `pnpm pack` output instead of packing again.
 - `pnpm pack` at the checkout root packs the CLI as `tasarren-ttt-VERSION.tgz` instead of the private
   workspace `ttt-workspace-0.1.0.tgz`.
 

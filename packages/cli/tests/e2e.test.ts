@@ -110,13 +110,14 @@ test("mail flow: batched notice, badge, read, ack, reply, urgent, cancel and ref
   assert.match(await ttt("A", "tmux", "capture", "B", "--lines", "40", "--grep", "URGENT from A"), /URGENT from A/)
 })
 
-test("identity follows PID ancestry; a second pane is its own seat; a gui seat gets no paste", async() => {
-  // A late notice paste can land on the typed line and turn it into a comment; type again until it runs.
+test("identity follows TMUX_PANE, never ancestry; a second pane is its own seat; a gui seat gets no paste", async() => {
+  // A wrong TMUX_PANE is refused, not repaired from the process tree. A late notice paste can land on the typed
+  // line and turn it into a comment; type again until it runs.
   await until(async() => {
     await tmux("send-keys", "-t", panes["B"]!, `TTT_HOME=${home} TMUX_PANE=%99999 "${process.execPath}" "${BIN}" whoami`, "Enter")
     await sleep(1500)
     return tmux("capture-pane", "-p", "-J", "-t", panes["B"]!)
-  }, (text) => /^name: B *$/m.test(text))
+  }, (text) => /ttt needs a registered tmux pane/.test(text))
   const second = await tmux("split-window", "-t", "work:A", "-P", "-F", "#{pane_id}", "sh")
   await tmux("send-keys", "-t", second, `TTT_HOME=${home} "${process.execPath}" "${BIN}" send B --no-reply -- pane probe`, "Enter")
   await until(async() => option(second, "@ttt_agent"), (name) => name === "A-2")

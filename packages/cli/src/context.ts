@@ -88,7 +88,7 @@ export function baseContext(settings: Settings, tmux: Tmux, binPath: string): Co
  * The teammate one of this process's chats joined, or null. `base` lends its daemon connection.
  * ponytail: nested harnesses export several chat IDs; the first joined one in CHAT_ENV order wins.
  */
-async function nativeContext(base: Context): Promise<Context | null> {
+export async function nativeContext(base: Context): Promise<Context | null> {
   const found = await query<DirectoryDataV1>(base, { op: "directory", input: { session: null } })
   for (const { harness, chat } of base.settings.chats) {
     const binding = found.bindings.find((item) => item.kind === harness && item.descriptor === chat)

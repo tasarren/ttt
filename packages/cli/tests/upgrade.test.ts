@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
+import { existsSync } from "node:fs"
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -128,8 +129,9 @@ test("ACC-40/61 schema 1 to 5 stores and their backups upgrade once on daemon st
 })
 
 test("a packed v0.2.0 home upgrades offline, keeps receipts and survives backup and restore", { timeout: 300_000 }, async() => {
-  const oldInput = process.env["TTT_V020_TARBALL"]
-  assert.ok(oldInput !== undefined, "TTT_V020_TARBALL is required; there is no test-time download")
+  // The published v0.2.0 input: the verify image copy, else the checkout scratch copy. No test-time download.
+  const oldInput = ["/opt/v020/ttt-0.2.0.tgz", join(root, ".orchestrator/tmp/v020/ttt-0.2.0.tgz")].find((path) => existsSync(path))
+  assert.ok(oldInput !== undefined, "v0.2.0 tarball missing: put the published ttt-0.2.0.tgz at .orchestrator/tmp/v020/")
   assert.equal(createHash("sha256").update(await readFile(oldInput)).digest("hex"), OLD_SHA256)
   await mkdir(join(root, ".orchestrator/tmp"), { recursive: true })
   const work = await mkdtemp(join(root, ".orchestrator/tmp/release-proof-upgrade-"))
@@ -142,10 +144,12 @@ test("a packed v0.2.0 home upgrades offline, keeps receipts and survives backup 
     const candidate = join(work, "candidate")
     for (const path of [old, pack, candidate]) await mkdir(path)
     await exec("tar", ["-xzf", oldInput, "-C", old])
-    await exec("pnpm", ["--filter", "@tasarren/ttt", "pack", "--pack-destination", pack], { cwd: root })
-    const [tarball] = (await readdir(pack)).filter((name) => name.endsWith(".tgz"))
+    // TTT_TARBALL proves an existing `pnpm pack` output; otherwise the test packs the checkout itself.
+    const given = process.env["TTT_TARBALL"]
+    if (given === undefined) await exec("pnpm", ["--filter", "@tasarren/ttt", "pack", "--pack-destination", pack], { cwd: root })
+    const tarball = given ?? (await readdir(pack)).filter((name) => name.endsWith(".tgz")).map((name) => join(pack, name))[0]
     assert.ok(tarball !== undefined)
-    const entries = (await exec("tar", ["-tzf", join(pack, tarball)])).stdout.split("\n")
+    const entries = (await exec("tar", ["-tzf", tarball])).stdout.split("\n")
     for (const asset of ["package/dist/ttt.mjs", "package/dist/database.mjs", "package/dist/daemon-worker.mjs", "package/skills/ttt/SKILL.md",
       "package/opencode-plugin/index.mjs", "package/opencode-plugin/package.json"]) {
       assert.ok(entries.includes(asset), asset)
@@ -154,7 +158,7 @@ test("a packed v0.2.0 home upgrades offline, keeps receipts and survives backup 
       ["package/migrations/20261111011203_initial/migration.sql", "package/migrations/20261111205429_thread_lifecycle/migration.sql",
         "package/migrations/20261111235800_native_bindings/migration.sql", "package/migrations/20261123142756_chat_bindings/migration.sql",
         "package/migrations/20261123223836_wake_routes/migration.sql", "package/migrations/20261124001320_wake_warnings/migration.sql"])
-    await exec("tar", ["-xzf", join(pack, tarball), "-C", candidate])
+    await exec("tar", ["-xzf", tarball, "-C", candidate])
     const oldBin = join(old, "package", "dist", "ttt.mjs")
     const newBin = join(candidate, "package", "dist", "ttt.mjs")
     assert.match((await run(newBin, ["--help"], { ...process.env, TTT_HOME: home }, work)).stdout, /ttt tmux/)

@@ -230,15 +230,18 @@ A Claude Code, Codex or OpenCode v2 chat, or a plain shell, becomes a teammate w
    - Chat: `--harness`, else the one chat ID in the environment (`CLAUDE_CODE_SESSION_ID`,
      `CODEX_THREAD_ID`, `OPENCODE_SESSION_ID` or `TTT_CHAT`). A plain shell with none gets a new
      `TTT_CHAT` ID and join prints `export TTT_CHAT=<id>`; run it with `eval "$(ttt join ...)"`.
-   - Session: the argument, else your tmux session, else refused.
+   - Session: the argument, else the session of `TMUX_PANE`, else the session the chat already
+       joined, else refused. OpenCode strips `TMUX_PANE` from agent commands, so a new OpenCode chat
+       runs `ttt join SESSION --name NAME` once. A joined chat whose `TMUX_PANE` is in another session
+       is refused without the argument, so a stray pane variable never moves it across sessions.
    - Teammate: `--name`, else a new one named from the harness and a short chat ID, such as
      `codex-01a2`. Join never takes the pane teammate on its own.
    TTT creates missing sessions and teammates. Rejoining the same teammate keeps its binding and can
    [refresh its wake route](#native-wake). If another chat holds the teammate, join fails with
-   `IDENTITY_CONFLICT`. Use `--replace` to bind the teammate to this chat and keep its mail. Run inside
-   a pane of that session, `--replace` also moves the pane to the teammate and restamps `@ttt_agent`;
-   the pane's previous teammate keeps its mail but loses the pane. Without `--replace`, join does not
-   change the pane binding.
+   `IDENTITY_CONFLICT`. Use `--replace` to bind the teammate to this chat and keep its mail. With
+   `TMUX_PANE` in that session, `--replace` also moves the pane to the teammate and restamps `@ttt_agent`;
+   the pane's previous teammate keeps its mail but loses the pane. Without `TMUX_PANE` it prints
+   `pane not moved`. Without `--replace`, join does not change the pane binding.
 3. A teammate holds one joined chat. The replaced chat gets no notices until it joins again. Claude
    `/clear` and forks start a new session ID, so run `ttt join --name NAME --replace` there;
    `--resume` keeps the ID and the binding.
@@ -847,10 +850,11 @@ below 300 seconds, pass a smaller `--timeout`.
 
 ## Identity
 
-ttt figures out who you are on its own: first your own process ancestry matched against live
-tmux panes, then the `TMUX_PANE` environment hint. It never trusts the tmux active window, so a
+ttt figures out who you are on its own from the `TMUX_PANE` environment variable tmux sets in every
+pane. It never walks the process tree: a harness service (OpenCode `serve --service`) runs every agent
+command as its own child, so the tree names the pane the service started in, not the agent's. It never trusts the tmux active window, so a
 human switching panes cannot reassign your identity. `ttt whoami` prints the resolved session,
-name, window and pane. The PID walk registers the pane it finds, like any first `ttt` run: stamps
+name, window and pane. The first `ttt` run registers that pane, like any first `ttt` run: stamps
 `@ttt_agent=NAME` on it — that stamp, not send history, is where `ttt tmux capture` and the driving
 verbs look. A stamp is never cleared by another pane's claim (only the same name elsewhere, as a
 dedupe).

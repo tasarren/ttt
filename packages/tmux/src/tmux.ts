@@ -1,5 +1,4 @@
-import { Identity, procAncestors } from "./context.ts"
-import type { AncestorResolver } from "./context.ts"
+import { Identity } from "./context.ts"
 import { Hooks } from "./hooks.ts"
 import { Input } from "./input.ts"
 import type { TmuxOptions } from "./input.ts"
@@ -34,11 +33,11 @@ export class Tmux {
   private readonly run: TmuxRunner
   private version: Promise<readonly [number, number] | undefined> | undefined
 
-  constructor(options: TmuxOptions, run: TmuxRunner = runTmux, ancestors: AncestorResolver = procAncestors) {
+  constructor(options: TmuxOptions, run: TmuxRunner = runTmux) {
     this.run = run
     this.inventory = new Inventory(run)
     this.sessions = new Sessions(run)
-    this.identity = new Identity(run, this.inventory, ancestors)
+    this.identity = new Identity(run, this.inventory)
     this.windows = new Windows(run, this.inventory)
     this.options = new Options(run)
     this.panes = new Panes(run, this.options)

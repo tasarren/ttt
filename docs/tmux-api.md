@@ -60,13 +60,13 @@ Holds one runner and one option set; the CLI composes exactly one `Tmux` per inv
 |---|---|---|
 | `procAncestors` | function | Walks `/proc` from our PID up; missing entries end the chain, never throw. |
 | `AncestorResolver` | type | `() => Promise<number[]>` — injectable so unit tests never read the real process tree. |
-| `DetectionSource` | vocabulary | `as const`: `pid-walk`, `pane-env`. |
+| `DetectionSource` | vocabulary | `as const`: `pane-env`. |
 | `TmuxContext` | type | `{ session, windowName, windowId, paneId, via }`. |
 | `Identity` | class | Who we are. Constructor takes `(run, inventory, ancestors = procAncestors)`. |
 
 | Method | Signature | Purpose |
 |---|---|---|
-| `Identity.detect` | `(paneHint?: string) => Promise<TmuxContext>` | PID ancestry matched against live panes first, then the `$TMUX_PANE` hint, else a hard error naming the `--session`/`--from` flags. Never trusts the tmux active window. |
+| `Identity.detect` | `(paneHint?: string) => Promise<TmuxContext>` | The `$TMUX_PANE` hint only, else a hard error. Never process ancestry: a harness service parents agent commands from its own pane. Never trusts the tmux active window. |
 
 ## inventory.ts
 
