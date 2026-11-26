@@ -131,6 +131,14 @@ test("ACC-52 setup installs once, removes byte-exactly and leaves unrelated file
   assert.deepEqual(await run(paths, "claude", "--remove"), { code: 0, out: "unchanged\n" })
   assert.equal(await stat(join(paths.home, ".ttt", "wake")).catch(() => null), null)
   assert.equal((await run(paths, "codex", "--remove")).code, 0)
+  // An upgrade moves the package: the entry names a stable copy, and old package-path entries are replaced, not doubled.
+  const legacy = "{ \"plugins\": [{ \"package\": \"/gone/node_modules/@tasarren/ttt/opencode-plugin\" }, \"/src/packages/cli/opencode-plugin\", { \"package\": \"/other/plugin\" }] }\n"
+  await writeFile(user.opencode, legacy)
+  assert.equal((await run(paths, "opencode")).code, 0)
+  const copy = join(paths.home, ".ttt", "opencode-plugin")
+  assert.deepEqual(JSON.parse(await readFile(user.opencode, "utf8")), { plugins: [{ package: "/other/plugin" }, { package: copy }] })
+  assert.match(await readFile(join(copy, "index.mjs"), "utf8"), /ttt", \["hook", "opencode"/)
+  assert.deepEqual(await run(paths, "opencode"), { code: 0, out: "unchanged\n" })
 })
 
 test("ACC-52 project scope changes only the project file and removes byte-exactly", async() => {

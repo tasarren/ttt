@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs"
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
+import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -57,7 +57,7 @@ export async function setup(argv: string[], paths: SetupPaths = setupPaths(), ho
 
   const target = targetFor(name, values.project, paths)
   const changed = name === "opencode"
-    ? await editOpenCode(target, values.remove)
+    ? await editOpenCode(target, values.remove, home)
     : await editHooks(target, name, values.remove)
   if (name === "claude" && values.remove) await rm(join(home, "wake"), { recursive: true, force: true })
 
@@ -102,10 +102,20 @@ async function editHooks(target: Target, harness: "claude" | "codex", remove: bo
   return true
 }
 
-async function editOpenCode(target: Target, remove: boolean): Promise<boolean> {
-  const plugin = pluginDirectory()
+/**
+ * The entry names a copy in `<TTT_HOME>/opencode-plugin`: the package path changes with every global install,
+ * and OpenCode fails to start on a missing plugin. Entries of earlier setups (package paths) are replaced.
+ * ponytail: the copy is refreshed only by `ttt setup opencode`; the plugin only runs `ttt hook`, so it rarely changes.
+ * Both scopes share the copy, so `--remove` leaves it in place.
+ */
+async function editOpenCode(target: Target, remove: boolean, home: string): Promise<boolean> {
+  const plugin = join(home, "opencode-plugin")
   const { text } = await read(target.path)
-  const next = remove ? removePlugin(text, target, plugin) : addPlugin(text, target, plugin)
+  let next = removePlugins(text, target, (entry) => entry === plugin ? remove : LEGACY_PLUGIN.test(entry), remove)
+  if (!remove) {
+    await cp(pluginDirectory(), plugin, { recursive: true }).catch((error: unknown) => { throw new CliError(`cannot copy the OpenCode plugin to ${plugin}: ${message(error)}; not changed`, 2) })
+    next = addPlugin(next, target, plugin)
+  }
   if (next === text) return false
   await write(target.path, next)
   return true
@@ -234,20 +244,24 @@ function addPlugin(text: string, target: Target, plugin: string): string {
   return insertChild(text, list, entry)
 }
 
-function removePlugin(text: string, target: Target, plugin: string): string {
+/** A plugin entry an earlier `ttt setup opencode` wrote: the shipped directory inside the package or the checkout. */
+const LEGACY_PLUGIN = /[\\/](?:@tasarren[\\/]ttt|packages[\\/]cli)[\\/]opencode-plugin[\\/]?$/
+
+/** Removes every plugin entry `matches` selects; `dropEmpty` also removes a `plugins` list left empty. */
+function removePlugins(text: string, target: Target, matches: (entry: string) => boolean, dropEmpty: boolean): string {
   let current = text
   for (;;) {
     const tree = parseDocument(current, target)
     const list = findNodeAtLocation(tree, ["plugins"])
     if (list === undefined || list.type !== "array") break
-    const entry = (list.children ?? []).find((item) => pluginEntry(item) === plugin)
+    const entry = (list.children ?? []).find((item) => { const value = pluginEntry(item); return value !== undefined && matches(value) })
     if (entry === undefined) break
     current = removeChild(current, list, entry)
   }
 
   const tree = parseDocument(current, target)
   const list = findNodeAtLocation(tree, ["plugins"])
-  if (list !== undefined && isEmpty(list)) current = removeProperty(current, tree, "plugins")
+  if (dropEmpty && list !== undefined && isEmpty(list)) current = removeProperty(current, tree, "plugins")
   return current
 }
 

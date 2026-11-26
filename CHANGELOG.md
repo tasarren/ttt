@@ -7,6 +7,9 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 
 ### Fixed
 
+- `ttt setup opencode` no longer points OpenCode at the installed package, whose path changes on every
+  upgrade and then stops OpenCode from starting. The entry now names a copy at `<TTT_HOME>/opencode-plugin`,
+  and rerunning setup replaces entries from earlier setups instead of adding a second one.
 - OpenCode chats no longer wake for mail they already read. A queued wake waits in the chat until its
   turn ends, often after the agent read the mail itself; the daemon now withdraws a queued wake once all
   its mail is read. Normal notices also end `(none left means already read)`.
