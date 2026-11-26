@@ -51,7 +51,7 @@ export interface Settings {
 }
 
 /** The tool environment each native harness gives the commands its agent runs. */
-const CHAT_ENV: Record<ChatKind, string> = { claude: "CLAUDE_CODE_SESSION_ID", codex: "CODEX_THREAD_ID", opencode: "OPENCODE_SESSION_ID", shell: "TTT_CHAT" }
+const CHAT_ENV: Record<ChatKind, string> = { claude: "CLAUDE_CODE_SESSION_ID", codex: "CODEX_THREAD_ID", opencode: "OPENCODE_SESSION_ID", antigravity: "ANTIGRAVITY_CONVERSATION_ID", shell: "TTT_CHAT" }
 
 /** Installer targets for `ttt setup`. Read here so setup receives paths, not the environment. */
 export interface SetupPaths {

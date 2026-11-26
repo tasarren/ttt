@@ -37,7 +37,7 @@ test("ACC-49/50 ttt hook prints one bounded notice for the resolved caller only,
   await exec("tmux", ["-L", SOCKET, "-f", "/dev/null", "new-session", "-d", "-s", "A", "-n", "A", "sh"])
   const pane = (await exec("tmux", ["-L", SOCKET, "display-message", "-p", "-t", "A:A", "#{pane_id}"])).stdout.trim()
   const path = (await exec("tmux", ["-L", SOCKET, "display-message", "-p", "#{socket_path}"])).stdout.trim()
-  const outside: NodeJS.ProcessEnv = { TMUX: "", TMUX_PANE: "", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "", OPENCODE_SESSION_ID: "" }
+  const outside: NodeJS.ProcessEnv = { TMUX: "", TMUX_PANE: "", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "", OPENCODE_SESSION_ID: "", ANTIGRAVITY_CONVERSATION_ID: "" }
   const inPane = { ...outside, TMUX: `${path},0,0`, TMUX_PANE: pane }
   const json = (id: string): string => JSON.stringify({ session_id: id, prompt: "hi" })
   const receipts = (): unknown => {
@@ -64,6 +64,14 @@ test("ACC-49/50 ttt hook prints one bounded notice for the resolved caller only,
       assert.deepEqual(await hook(home, env, "claude", json(id)).then((r) => [r.code, r.stdout, r.stderr]), [0, out, ""])
     }
     assert.deepEqual(receipts(), before, "receipt-neutral")
+    // Antigravity: conversationId names the chat; the notice is an injected system message on the turn's first call only.
+    assert.equal((await tttEnv(home, { ...outside, ANTIGRAVITY_CONVERSATION_ID: "g" }, "join", "Demo", "--name", "G")).code, 0)
+    assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "b" }, "send", "Demo:G", "--", "to-g")).code, 0)
+    const afterG = receipts()
+    const agy = async(invocationNum: number) => JSON.parse((await hook(home, outside, "antigravity", JSON.stringify({ conversationId: "g", invocationNum }))).stdout) as unknown
+    assert.match(JSON.stringify(await agy(0)), /^\{"injectSteps":\[\{"systemMessage":\{"systemMessage":"ttt: 1 unread for Demo:G\. Run: ttt read\\n- thread /)
+    assert.deepEqual(await agy(1), {})
+    assert.deepEqual(receipts(), afterG, "receipt-neutral")
 
     // ACC-50: malformed and empty input print nothing; a stopped daemon autostarts within the deadline.
     for (const input of ["{not json", ""]) assert.deepEqual(await hook(home, outside, "codex", input).then((r) => [r.code, r.stdout]), [0, ""])
@@ -102,7 +110,7 @@ test("ACC-64/70 Claude wake: the daemon writes the trigger, only the own hook's 
   await exec("tmux", ["-L", SOCKET, "-f", "/dev/null", "new-session", "-d", "-s", "K", "-n", "K", "sh"])
   const pane = (await exec("tmux", ["-L", SOCKET, "display-message", "-p", "-t", "K:K", "#{pane_id}"])).stdout.trim()
   const path = (await exec("tmux", ["-L", SOCKET, "display-message", "-p", "#{socket_path}"])).stdout.trim()
-  const outside: NodeJS.ProcessEnv = { TMUX: "", TMUX_PANE: "", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "", OPENCODE_SESSION_ID: "" }
+  const outside: NodeJS.ProcessEnv = { TMUX: "", TMUX_PANE: "", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "", OPENCODE_SESSION_ID: "", ANTIGRAVITY_CONVERSATION_ID: "" }
   const wake = join(home, "wake")
   const trigger = join(wake, "k1")
   const fire = (session: string, file: string) => hook(home, outside, "claude --wake",
@@ -146,7 +154,7 @@ test("ACC-64/70 Claude wake: the daemon writes the trigger, only the own hook's 
 test("ACC-65 the sender's next prompt notice and inbox say once that no wake reached a recipient", async() => {
   const home = await tempHome()
   await writeFile(join(home, "config.json"), JSON.stringify({ wake: { warnSeconds: 10 } }))
-  const outside: NodeJS.ProcessEnv = { TMUX: "", TMUX_PANE: "", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "", OPENCODE_SESSION_ID: "" }
+  const outside: NodeJS.ProcessEnv = { TMUX: "", TMUX_PANE: "", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "", OPENCODE_SESSION_ID: "", ANTIGRAVITY_CONVERSATION_ID: "" }
   const s = { ...outside, CODEX_THREAD_ID: "s1" }
   const t = { ...outside, CODEX_THREAD_ID: "t1" }
   const sql = (query: string): unknown => {

@@ -236,7 +236,7 @@ function normalized(value: unknown, mode: "body" | "trim" | "key"): string {
 }
 
 /** Harnesses whose own chat session ID can bind a teammate outside tmux. */
-export const NATIVE_HARNESSES = [RuntimeBindingKind.Claude, RuntimeBindingKind.Codex, RuntimeBindingKind.OpenCode] as const
+export const NATIVE_HARNESSES = [RuntimeBindingKind.Claude, RuntimeBindingKind.Codex, RuntimeBindingKind.OpenCode, RuntimeBindingKind.Antigravity] as const
 export type NativeHarness = (typeof NATIVE_HARNESSES)[number]
 /** Every chat binding kind: the harness chats plus a plain shell's `TTT_CHAT` (DEC-146). */
 export const CHAT_KINDS = [...NATIVE_HARNESSES, RuntimeBindingKind.Shell] as const

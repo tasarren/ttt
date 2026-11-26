@@ -20,8 +20,8 @@ const LABEL_CHARS = 200
 const SAFE_FILE = /^[A-Za-z0-9_-]+$/
 
 /**
- * `ttt hook claude|codex|opencode [SESSION_ID]`: one receipt-neutral notice of the caller's eligible unread mail
- * for a harness prompt hook (REQ-28). Claude and Codex pass hook JSON on stdin; the OpenCode plugin passes the
+ * `ttt hook claude|codex|opencode|antigravity [SESSION_ID]`: one receipt-neutral notice of the caller's eligible unread mail
+ * for a harness prompt hook (REQ-28). Claude, Codex and Antigravity pass hook JSON on stdin; the OpenCode plugin passes the
  * chat ID. The chat ID decides (DEC-144); an unjoined chat gets one join reminder on every prompt (DEC-146).
  * Without a chat ID the registered pane decides. The prompt notice also shows the caller's wake warnings (REQ-39)
  * and marks them shown. Never registers, never changes receipt states, and always exits 0: a failure is one stderr
@@ -59,6 +59,13 @@ export async function hook(argv: string[], binPath: string): Promise<void> {
       await writeFile(`${trigger}.fired`, `${new Date().toISOString()}\n`)
       process.stderr.write(found)
       process.exitCode = 2
+      return
+    }
+    if (harness === "antigravity") {
+      // PreInvocation fires before every model call of a turn and injected steps stay in the chat, so only the
+      // turn's first call (invocationNum 0) gets the notice. Antigravity reads JSON, so silence is `{}`.
+      const found = input.invocation === 0 ? await notice(harness, chat, binPath, true) : ""
+      process.stdout.write(`${JSON.stringify(found === "" ? {} : { injectSteps: [{ systemMessage: { systemMessage: found.trimEnd() } }] })}\n`)
       return
     }
     const found = await notice(String(harness), chat, binPath, true)
@@ -99,12 +106,15 @@ async function notice(harness: string, chat: string, binPath: string, remind: bo
   }
 }
 
-/** The chat ID and, for FileChanged, the changed file from Claude or Codex hook JSON; malformed input names no chat. */
-function hookInput(input: string): { chat: string; file?: unknown; event?: unknown } {
+/**
+ * The chat ID and, for FileChanged, the changed file from Claude, Codex or Antigravity hook JSON (Antigravity names
+ * the chat `conversationId` and numbers each model call of a turn `invocationNum`); malformed input names no chat.
+ */
+function hookInput(input: string): { chat: string; file?: unknown; event?: unknown; invocation?: unknown } {
   try {
     const value = JSON.parse(input) as Record<string, unknown> | null
-    const id = value?.["session_id"] ?? value?.["sessionID"]
-    return { chat: typeof id === "string" ? id.trim() : "", file: value?.["file_path"], event: value?.["event"] }
+    const id = value?.["session_id"] ?? value?.["sessionID"] ?? value?.["conversationId"]
+    return { chat: typeof id === "string" ? id.trim() : "", file: value?.["file_path"], event: value?.["event"], invocation: value?.["invocationNum"] }
   } catch {
     return { chat: "" }
   }

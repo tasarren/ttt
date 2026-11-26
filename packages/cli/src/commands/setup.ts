@@ -12,10 +12,10 @@ import { CliError, usageError } from "../cli-error.ts"
 import { daemonHome, setupPaths } from "../settings.ts"
 import type { SetupPaths } from "../settings.ts"
 
-const HARNESSES = ["claude", "codex", "opencode"] as const
+const HARNESSES = ["claude", "codex", "opencode", "antigravity"] as const
 type Harness = (typeof HARNESSES)[number]
 
-const USAGE = "usage: ttt setup claude|codex|opencode [--project] [--remove]"
+const USAGE = "usage: ttt setup claude|codex|opencode|antigravity [--project] [--remove]"
 const HOOK_TIMEOUT = 20
 
 interface Target {
@@ -56,9 +56,9 @@ export async function setup(argv: string[], paths: SetupPaths = setupPaths(), ho
   if (name === undefined || extra.length > 0 || !isHarness(name)) throw usageError(USAGE)
 
   const target = targetFor(name, values.project, paths)
-  const changed = name === "opencode"
-    ? await editOpenCode(target, values.remove, home)
-    : await editHooks(target, name, values.remove)
+  const changed = name === "opencode" ? await editOpenCode(target, values.remove, home)
+    : name === "antigravity" ? await editAntigravity(target, values.remove)
+      : await editHooks(target, name, values.remove)
   if (name === "claude" && values.remove) await rm(join(home, "wake"), { recursive: true, force: true })
 
   if (!changed) {
@@ -79,6 +79,9 @@ function targetFor(harness: Harness, project: boolean, paths: SetupPaths): Targe
   }
   if (harness === "codex") {
     return { path: join(project ? join(paths.cwd, ".codex") : paths.codexHome, "hooks.json"), jsonc: false }
+  }
+  if (harness === "antigravity") {
+    return { path: project ? join(paths.cwd, ".agents", "hooks.json") : join(paths.home, ".gemini", "config", "hooks.json"), jsonc: false }
   }
   if (!project && paths.opencodeConfig !== undefined) return { path: paths.opencodeConfig, jsonc: true }
   const directory = project ? paths.cwd : join(paths.xdgConfigHome, "opencode")
@@ -108,6 +111,19 @@ async function editHooks(target: Target, harness: "claude" | "codex", remove: bo
  * ponytail: the copy is refreshed only by `ttt setup opencode`; the plugin only runs `ttt hook`, so it rarely changes.
  * Both scopes share the copy, so `--remove` leaves it in place.
  */
+/** Antigravity hooks are named groups; ttt owns the `ttt` group and its one PreInvocation handler. */
+const ANTIGRAVITY_HOOK = JSON.stringify({ PreInvocation: [{ type: "command", command: "ttt hook antigravity", timeout: HOOK_TIMEOUT }] })
+
+async function editAntigravity(target: Target, remove: boolean): Promise<boolean> {
+  const { text } = await read(target.path)
+  const tree = parseDocument(text, target)
+  if (tree.type !== "object") throw shape(target, "expected a JSON object")
+  const present = findNodeAtLocation(tree, ["ttt"]) !== undefined
+  if (remove ? !present : present) return false
+  await write(target.path, remove ? removeProperty(text, tree, "ttt") : insertProperty(text, tree, "ttt", ANTIGRAVITY_HOOK))
+  return true
+}
+
 async function editOpenCode(target: Target, remove: boolean, home: string): Promise<boolean> {
   const plugin = join(home, "opencode-plugin")
   const { text } = await read(target.path)

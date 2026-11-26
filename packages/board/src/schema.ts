@@ -98,6 +98,8 @@ export const RuntimeBindingKind = {
   Claude: "claude",
   Codex: "codex",
   OpenCode: "opencode",
+  /** Antigravity CLI (`agy`): the conversation ID it exports as `ANTIGRAVITY_CONVERSATION_ID`. */
+  Antigravity: "antigravity",
   /** A plain shell's `TTT_CHAT` ID, issued by `ttt join` (DEC-146). */
   Shell: "shell",
 } as const

@@ -33,11 +33,11 @@ const run = async(bin: string, args: string[], env: NodeJS.ProcessEnv, cwd: stri
 }
 
 /**
- * ACC-40/48/61 body: a schema 1 to 5 store and its backup upgrade on daemon start. A v0.2.3 (schema 4) joined
+ * ACC-40/48/61 body: a schema 1 to 6 store and its backup upgrade on daemon start. A v0.2.3 (schema 4) joined
  * Claude chat keeps route null until it joins again.
  * Runs against the source bin here and the packed bin in the release test.
  */
-async function upgradesStore(bin: string, version: 1 | 2 | 3 | 4 | 5): Promise<void> {
+async function upgradesStore(bin: string, version: 1 | 2 | 3 | 4 | 5 | 6): Promise<void> {
   const home = await mkdtemp(join(tmpdir(), "ttt-acc40-"))
   const path = join(home, "ttt.sqlite")
   const [initial, ...later] = readMigrationFiles({ migrationsFolder: fileURLToPath(new URL("../../board/migrations/", import.meta.url)) })
@@ -124,8 +124,8 @@ async function upgradesStore(bin: string, version: 1 | 2 | 3 | 4 | 5): Promise<v
   } finally { await rm(home, { recursive: true, force: true }) }
 }
 
-test("ACC-40/61 schema 1 to 5 stores and their backups upgrade once on daemon start and keep every row", async() => {
-  for (const version of [1, 2, 3, 4, 5] as const) await upgradesStore(BIN, version)
+test("ACC-40/61 schema 1 to 6 stores and their backups upgrade once on daemon start and keep every row", async() => {
+  for (const version of [1, 2, 3, 4, 5, 6] as const) await upgradesStore(BIN, version)
 })
 
 test("a packed v0.2.0 home upgrades offline, keeps receipts and survives backup and restore", { timeout: 300_000 }, async() => {
@@ -157,12 +157,13 @@ test("a packed v0.2.0 home upgrades offline, keeps receipts and survives backup 
     assert.deepEqual(entries.filter((entry) => entry.endsWith("/migration.sql")).sort(),
       ["package/migrations/20261111011203_initial/migration.sql", "package/migrations/20261111205429_thread_lifecycle/migration.sql",
         "package/migrations/20261111235800_native_bindings/migration.sql", "package/migrations/20261123142756_chat_bindings/migration.sql",
-        "package/migrations/20261123223836_wake_routes/migration.sql", "package/migrations/20261124001320_wake_warnings/migration.sql"])
+        "package/migrations/20261123223836_wake_routes/migration.sql", "package/migrations/20261124001320_wake_warnings/migration.sql",
+        "package/migrations/20261126163029_antigravity_chats/migration.sql"])
     await exec("tar", ["-xzf", tarball, "-C", candidate])
     const oldBin = join(old, "package", "dist", "ttt.mjs")
     const newBin = join(candidate, "package", "dist", "ttt.mjs")
     assert.match((await run(newBin, ["--help"], { ...process.env, TTT_HOME: home }, work)).stdout, /ttt tmux/)
-    for (const version of [1, 2, 3, 4, 5] as const) await upgradesStore(newBin, version)
+    for (const version of [1, 2, 3, 4, 5, 6] as const) await upgradesStore(newBin, version)
 
     await tmux("-f", "/dev/null", "new-session", "-d", "-s", "work", "-n", "A", "-x", "120", "-y", "40", "sh")
     await tmux("new-window", "-t", "work", "-n", "B", "sh")
