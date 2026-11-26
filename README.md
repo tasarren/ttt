@@ -171,7 +171,7 @@ ttt send B -- 'hello from A'
 # queued ttt-20260902-173355-a1b2c3d4 -> B
 
 # window B receives, about twenty seconds later, one pasted line:
-# ttt: 1 new from A(1); 1 unread. Run: ttt read
+# ttt: 1 new from A(1); 1 unread. Run: ttt read (none left means already read)
 
 # in window B
 ttt read
@@ -299,7 +299,7 @@ The [Docker harness lab](.orchestrator/findings/harness-lab.md) verified two idl
 
 | Tested CLI | What wake needs | While the chat is busy |
 |---|---|---|
-| OpenCode 2.2.7 | A registered shared background service that serves the chat. Native wake does not support `--standalone`, `--server`, or a disabled service. | Normal notices queue for the next turn. Urgent notices steer the running turn. |
+| OpenCode 2.2.7 | A registered shared background service that serves the chat. Native wake does not support `--standalone`, `--server`, or a disabled service. | Normal notices queue for the next turn; once that mail is read, the daemon withdraws a notice OpenCode has not delivered yet. Urgent notices steer the running turn. |
 | Codex 0.167.2 | A loaded thread on the shared app-server daemon, with a control socket at `<CODEX_HOME>/app-server-control/app-server-control.sock`. `--no-daemon` is not supported. | Normal notices queue for the next turn. Urgent notices steer the running turn. If `turn/start` fails while the wake attempt is still active, TTT tries to queue the urgent notice. |
 | Claude Code 2.1.322 | Run `ttt setup claude` to install the wake hooks. If you ran setup before, rerun it in the same scope. Use a trusted workspace with hooks enabled. The chat's `SessionStart` hook must register its wake file. | TTT uses the same hook for normal and urgent notices. In one lab run, both reached a chat during a tool call. TTT does not request steering. |
 
@@ -452,7 +452,7 @@ Thread and name errors (exit 1, nothing is sent or changed):
   and result in one transaction. Retrying the same request ID returns that result instead of repeating
   the effect. `ttt migrate` imports a v0.2.0 `boards/` tree offline.
 - **Batching.** Normal sends in the same batching window share one notice. For a pane paste, it looks
-  like `ttt: 3 new from A(2), B(1); 3 unread. Run: ttt read`. The daemon records the notified time when
+  like `ttt: 3 new from A(2), B(1); 3 unread. Run: ttt read (none left means already read)`. The daemon records the notified time when
   a [wake route](#native-wake) or pane paste accepts. A failed paste is retried without marking mail read.
 - **Urgent.** `--urgent` skips batching. For a pane paste, the notice looks like
   `ttt: URGENT from NAME(1) [MESSAGE_ID]. Run: ttt read`. The message subject and body stay in the store.

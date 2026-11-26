@@ -17,16 +17,25 @@ type Wake = NonNullable<DeliveryAttempt["wake"]>
 /** SPEC errors and limits: each route call gets 10 s. */
 export const WAKE_TIMEOUT_MS = 10_000
 
+/** Withdraws an accepted wake the chat has not consumed yet; a consumed one is left alone. */
+export type WakeCancel = (signal: AbortSignal) => Promise<void>
+
 /**
  * Asks the chat's route to start or steer a turn with `text` (REQ-34, REQ-35). Resolves when the route
- * accepted; throws a message without password, token or body when it refused or was unavailable.
+ * accepted, with a cancel when the route can withdraw it; throws a message without password, token or body
+ * when it refused or was unavailable.
  */
-export async function wakeChat(wake: Wake, text: string, urgent: boolean, token: string, signal: AbortSignal): Promise<void> {
+export async function wakeChat(wake: Wake, text: string, urgent: boolean, token: string, signal: AbortSignal): Promise<WakeCancel | null> {
   const route = JSON.parse(wake.route) as Record<string, string>
   switch (wake.kind) {
-    case "opencode": return opencode(route["registration"]!, wake.chat, { id: opencodeId(token), text, delivery: urgent ? "steer" : "queue" }, signal)
-    case "codex": return codex(route["codexHome"]!, route["cwd"]!, wake.chat, text, urgent, signal)
-    case "claude": return claudeWake(wake, text, signal)
+    case "opencode": {
+      const id = opencodeId(token)
+      await opencode(route["registration"]!, `/api/session/${encodeURIComponent(wake.chat)}/synthetic`, "POST", { id, text, delivery: urgent ? "steer" : "queue" }, signal)
+      // OpenCode holds the wake in the chat's inbox until the running turn ends; this DELETE answers 204 also for a delivered item.
+      return (cancel) => opencode(route["registration"]!, `/api/session/${encodeURIComponent(wake.chat)}/inbox/${id}`, "DELETE", null, cancel)
+    }
+    case "codex": return codex(route["codexHome"]!, route["cwd"]!, wake.chat, text, urgent, signal).then(() => null)
+    case "claude": return claudeWake(wake, text, signal).then(() => null)
     default: throw new Error(`no wake route for ${wake.kind}`)
   }
 }
@@ -41,13 +50,12 @@ export function opencodeId(token: string): string {
 }
 
 /** The password is read from the 0600 registration at each attempt and never stored (REQ-37). */
-async function opencode(registration: string, chat: string, body: { id: string; text: string; delivery: string }, signal: AbortSignal): Promise<void> {
+async function opencode(registration: string, path: string, method: string, body: object | null, signal: AbortSignal): Promise<void> {
   const { url, password } = JSON.parse(await readFile(registration, "utf8")) as { url?: unknown; password?: unknown }
   if (typeof url !== "string") throw new Error(`no service url in ${registration}`)
   const headers: Record<string, string> = { "content-type": "application/json" }
   if (typeof password === "string") headers["authorization"] = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`
-  const response = await fetch(`${url.replace(/\/$/, "")}/api/session/${encodeURIComponent(chat)}/synthetic`,
-    { method: "POST", headers, body: JSON.stringify(body), signal })
+  const response = await fetch(`${url.replace(/\/$/, "")}${path}`, { method, headers, ...(body === null ? {} : { body: JSON.stringify(body) }), signal })
   await response.body?.cancel()
   if (!response.ok) throw new Error(`OpenCode service answered HTTP ${response.status}`)
 }

@@ -7,6 +7,9 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 
 ### Fixed
 
+- OpenCode chats no longer wake for mail they already read. A queued wake waits in the chat until its
+  turn ends, often after the agent read the mail itself; the daemon now withdraws a queued wake once all
+  its mail is read. Normal notices also end `(none left means already read)`.
 - A closed pane no longer holds its teammate's name. The next pane that claims the name reuses the
   teammate and its mail instead of becoming `NAME-1`, and the daemon releases a pane binding once it
   verifies the pane or its tmux server is gone (`ttt: released NAME's closed pane %N` in the log).

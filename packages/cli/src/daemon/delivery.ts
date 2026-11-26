@@ -3,6 +3,7 @@ import type { DeliveryAttempt, DeliveryJob, DeliveryResult, DeliveryWindows } fr
 import { OptionScope, Tmux, UserOption, createRunner } from "@ttt/tmux"
 import type { TmuxBindingEvidence, TmuxOptions } from "@ttt/tmux"
 import { WAKE_TIMEOUT_MS, wakeChat } from "./wake.ts"
+import type { WakeCancel } from "./wake.ts"
 
 export const DeliveryKind = { Ready: "ready", Gui: "gui" } as const
 export type DeliveryKind = (typeof DeliveryKind)[keyof typeof DeliveryKind]
@@ -104,8 +105,9 @@ type SchedulerOptions = {
 /** One short line: the recipient spends tokens on the batch, not on the interruption. */
 export function noticeText(attempt: DeliveryAttempt): string {
   const senders = attempt.senders.map(({ name, count }) => `${name}(${count})`).join(", ")
+  // A queued notice can arrive after the mail was read, so normal notices say an empty read is fine.
   return attempt.urgent ? `ttt: URGENT from ${senders} [${attempt.refs[0]}]. Run: ttt read`
-    : `ttt: ${attempt.refs.length} new from ${senders}; ${attempt.unreadTotal} unread. Run: ttt read`
+    : `ttt: ${attempt.refs.length} new from ${senders}; ${attempt.unreadTotal} unread. Run: ttt read (none left means already read)`
 }
 
 /**
@@ -121,6 +123,8 @@ export class DeliveryScheduler {
   private again = false
   /** Last wake failure per chat binding: REQ-38 logs a repeated failure once until a wake accepts again. */
   private readonly failing = new Map<string, string>()
+  /** Accepted wakes the route can still withdraw, by token; each claim cancels those whose mail is all read. */
+  private readonly queued = new Map<string, { bindingId: string; refs: string[]; cancel: WakeCancel }>()
 
   constructor(options: SchedulerOptions) {
     this.options = options
@@ -153,6 +157,10 @@ export class DeliveryScheduler {
   }
 
   private async claim(): Promise<void> {
+    // Withdrawal is best effort; it must never block new deliveries.
+    await this.withdrawStale().catch((error: unknown) => {
+      process.stderr.write(`ttt: withdrawing read wakes failed: ${error instanceof Error ? error.message : String(error)}\n`)
+    })
     const result = await this.options.post({ op: "claim", windows: this.options.windows, recipients: DELIVERY_RECIPIENT_LIMIT - this.attempts.size,
       panes: this.options.panes, wake: this.options.wake })
     if (result.op !== "claim" || this.stopping.signal.aborted) return
@@ -167,13 +175,33 @@ export class DeliveryScheduler {
     }
   }
 
+  /**
+   * A queued wake whose mail was all read (or expired) would wake the chat for nothing: withdraw it. Read marks
+   * kick a claim, so this runs right after the read. ponytail: entries live in memory; a daemon restart forgets
+   * them and those wakes still arrive late.
+   */
+  private async withdrawStale(): Promise<void> {
+    if (this.queued.size === 0) return
+    const entries = [...this.queued]
+    const result = await this.options.post({ op: "unread", wakes: entries.map(([, { bindingId, refs }]) => ({ bindingId, refs })) })
+    if (result.op !== "unread") return
+    await Promise.all(entries.map(async([token, { cancel }], index) => {
+      if (result.unread[index]!.length > 0) return
+      this.queued.delete(token)
+      await cancel(AbortSignal.any([this.stopping.signal, AbortSignal.timeout(WAKE_TIMEOUT_MS)])).catch((error: unknown) => {
+        process.stderr.write(`ttt: withdrawing a read wake failed: ${error instanceof Error ? error.message : String(error)}\n`)
+      })
+    }))
+  }
+
   private async attempt(attempt: DeliveryAttempt): Promise<void> {
     const finish = async(accepted: string[], rest: "retry" | "drop"): Promise<void> => {
       await this.options.post({ op: "finish", token: attempt.token, bindingId: attempt.bindingId, accepted, rest })
     }
     if (attempt.wake !== null) {
       try {
-        await wakeChat(attempt.wake, noticeText(attempt), attempt.urgent, attempt.token, AbortSignal.any([this.stopping.signal, AbortSignal.timeout(WAKE_TIMEOUT_MS)]))
+        const cancel = await wakeChat(attempt.wake, noticeText(attempt), attempt.urgent, attempt.token, AbortSignal.any([this.stopping.signal, AbortSignal.timeout(WAKE_TIMEOUT_MS)]))
+        if (cancel !== null && !attempt.urgent) this.queued.set(attempt.token, { bindingId: attempt.bindingId, refs: attempt.refs, cancel })
         this.failing.delete(attempt.bindingId)
         await finish(attempt.refs, "drop")
         return

@@ -285,12 +285,12 @@ test("pacing above the five second floor still completes one paste", async() => 
 test("ACC-62/63/66 a routed chat is woken instead of pasted; a refusal logs once and falls back to the pane; wake.enabled false pastes", async() => {
   const { home, incarnation } = await seededHome()
   const { socket, tmux, a, b } = await twinServer("wake")
-  const requests: { url: string; auth: string; body: { id: string; text: string; delivery: string } }[] = []
+  const requests: { method?: string | undefined; url: string; auth: string; body: { id: string; text: string; delivery: string } }[] = []
   let answer = 200
   const service = createServer((req, res) => {
     let text = ""
     req.on("data", (chunk: Buffer) => { text += chunk.toString() })
-    req.on("end", () => { requests.push({ url: req.url ?? "", auth: req.headers.authorization ?? "", body: JSON.parse(text) as never }); res.statusCode = answer; res.end() })
+    req.on("end", () => { requests.push({ ...(req.method === "POST" ? {} : { method: req.method }), url: req.url ?? "", auth: req.headers.authorization ?? "", body: JSON.parse(text || "{}") as never }); res.statusCode = answer; res.end() })
   })
   await new Promise<void>((resolve) => service.listen(0, "127.0.0.1", resolve))
   const fake = join(home, "fake")
@@ -353,11 +353,16 @@ test("ACC-62/63/66 a routed chat is woken instead of pasted; a refusal logs once
     await notified(await post(BOB))
     assert.deepEqual(requests.map((r) => [r.url, r.auth, r.body.delivery]), [["/api/session/o1/synthetic", `Basic ${Buffer.from("opencode:pw-secret").toString("base64")}`, "queue"],
       ["/api/session/o1/synthetic", requests[0]!.auth, "steer"]])
-    assert.match(requests[0]!.body.text, /^ttt: 1 new from Bob\(1\); 1 unread\. Run: ttt read$/)
+    assert.match(requests[0]!.body.text, /^ttt: 1 new from Bob\(1\); 1 unread\. Run: ttt read \(none left means already read\)$/)
     assert.ok(requests.every((r) => !/SUBJ|BODY-SECRET/.test(r.body.text)), "never subject or body")
     assert.ok(requests.every((r) => /^msg_[0-9a-f]{12}[0-9a-f]{14}$/.test(r.body.id)), "OpenCode message ID shape")
     assert.match(await screenOf(socket, b), /ttt: 1 new from Alice\(1\)/)
     assert.doesNotMatch(await screenOf(socket, a), /ttt:/)
+    // Mail read before OpenCode delivered the queued wake: the next claim withdraws it from the chat's inbox.
+    db.exec(`update receipts set state='read', read_at='2026-11-11T00:00:00.000Z' where recipient_id='${ALICE.teammateId}'`)
+    await notified(await post(BOB))
+    for (const deadline = Date.now() + 5000; requests.length < 3 && Date.now() < deadline;) await sleep(50)
+    assert.deepEqual(requests.slice(2).map((r) => [r.method, r.url]), [["DELETE", `/api/session/o1/inbox/${requests[0]!.body.id}`]], "only the queued wake is withdrawn")
     answer = 500
     await notified(await post(ALICE))
     await notified(await post(ALICE))
