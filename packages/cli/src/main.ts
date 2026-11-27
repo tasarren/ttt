@@ -28,6 +28,7 @@ agents:
   ttt teammate list [--session S | --all] [--json]   NAME HARNESS WINDOW of your session
   ttt send TARGET... [options] -- 'MESSAGE'     ttt send --all [options] -- 'MESSAGE'
   ttt send TARGET [options] --file PATH         (or pipe the body on stdin)
+  ttt send owner [--subject S] [--level INFO|WARN|URGENT] [--file PATH] [-- TEXT]   desktop notice for the owner
   ttt reply MESSAGE_ID [--to sender|receiver|both|thread] [--reopen] [options] -- 'MESSAGE'
   ttt read [--max COUNT] [--peek] [--latest] [--headers-only]
   ttt read --count                              unread count, plus sender warnings

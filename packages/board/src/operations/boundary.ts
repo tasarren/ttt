@@ -1,4 +1,4 @@
-import { MessageKind, MessagePriority, NAME_RE, ReceiptState } from "../model.ts"
+import { MessageKind, MessagePriority, NAME_RE, OWNER, ReceiptState } from "../model.ts"
 import { RuntimeBindingKind } from "../schema.ts"
 
 export const OperationCode = {
@@ -322,7 +322,7 @@ export function parseRequest(value: unknown): RequestV1 {
     }
     case "join": {
       const i = parseObject(o["input"], ["actor", "session", "teammate", "harness", "chat", "replace", "route", "bootId"])
-      request = { ...common, op, input: { actor: actorRef(i["actor"]), session: nameText(i["session"]), teammate: nameText(i["teammate"]),
+      request = { ...common, op, input: { actor: actorRef(i["actor"]), session: newNameText(i["session"]), teammate: newNameText(i["teammate"]),
         harness: choice(i["harness"], CHAT_KINDS), chat: normalized(i["chat"], "key"), replace: boolean(i["replace"]),
         route: nullable(i["route"], text), bootId: nullable(i["bootId"], bootIdText) } }
       break
@@ -338,17 +338,17 @@ export function parseRequest(value: unknown): RequestV1 {
     }
     case "rename": {
       const i = parseObject(o["input"], ["actor", "name"])
-      request = { ...common, op, input: { actor: actorRef(i["actor"]), name: nameText(i["name"]) } }
+      request = { ...common, op, input: { actor: actorRef(i["actor"]), name: newNameText(i["name"]) } }
       break
     }
     case "session-create": {
       const i = parseObject(o["input"], ["actor", "name"])
-      request = { ...common, op, input: { actor: actorRef(i["actor"]), name: nameText(i["name"]) } }
+      request = { ...common, op, input: { actor: actorRef(i["actor"]), name: newNameText(i["name"]) } }
       break
     }
     case "session-rename": {
       const i = parseObject(o["input"], ["actor", "from", "to"])
-      request = { ...common, op, input: { actor: actorRef(i["actor"]), from: nameText(i["from"]), to: nameText(i["to"]) } }
+      request = { ...common, op, input: { actor: actorRef(i["actor"]), from: nameText(i["from"]), to: newNameText(i["to"]) } }
       break
     }
     case "warnings": {
@@ -404,6 +404,13 @@ function record(value: unknown): Record<string, unknown> {
 function nameText(value: unknown): string {
   const result = text(value)
   if (!NAME_RE.test(result)) fail(OperationCode.InvalidRequest, "invalid name")
+  return result
+}
+
+/** A name being given: `owner` is reserved for `ttt send owner` (any case). */
+function newNameText(value: unknown): string {
+  const result = nameText(value)
+  if (result.toLowerCase() === OWNER) fail(OperationCode.InvalidRequest, "owner is reserved")
   return result
 }
 

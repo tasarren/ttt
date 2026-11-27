@@ -451,7 +451,7 @@ test("ACC-41 whoami twice binds an unbound pane once and writes no message, canc
 /** A Claude chat with no tmux and no other chat ID. */
 const claudeChat = (claude: string): NodeJS.ProcessEnv => ({ TMUX: "", TMUX_PANE: "", CODEX_THREAD_ID: "", OPENCODE_SESSION_ID: "", TTT_CHAT: "", CLAUDE_CODE_SESSION_ID: claude })
 
-test("T4 leave stores a handoff the next join prints once; a chat from another boot is taken, a pre-8 one never; SessionEnd keeps the pane", async() => {
+test("T4 leave stores a handoff the next join prints once; a chat from another boot is taken, a pre-8 one never; SessionEnd keeps the pane; T9 send owner", async() => {
   const home = await tempHome()
   const { socket } = await server("leave")
   const pane = await paneOf(socket, "A:A")
@@ -488,6 +488,18 @@ test("T4 leave stores a handoff the next join prints once; a chat from another b
     assert.deepEqual([displaced.code, displaced.stderr], [2, "ttt: this claude chat has not joined a teammate; run ttt join --name NAME\n"])
     boot("c3", null)
     assert.equal((await tttEnv(home, chat("c4"), "join", "A", "--name", "Lee")).code, 1, "a holder without a boot ID is never taken")
+    // T9: send owner runs notify-send (a fake first on PATH) and stores nothing; owner is reserved.
+    const bin = join(home, "bin")
+    await mkdir(bin)
+    await writeFile(join(bin, "notify-send"), `#!/bin/sh\nfor a in "$@"; do printf '%s\\n--\\n' "$a"; done > "${join(home, "argv")}"\n`, { mode: 0o755 })
+    const owner = { ...chat("c3"), PATH: `${bin}:${process.env["PATH"] ?? ""}` }
+    assert.equal(await run(owner, "send", "Owner", "--subject", "Q", "--level", "URGENT", "--file", note, "--", `a<b & ${"x".repeat(200)}`), "notified owner\n")
+    const argv = (await readFile(join(home, "argv"), "utf8")).split("\n--\n")
+    assert.deepEqual(argv.slice(0, 5), ["--app-name=ttt", "--expire-time=0", "--urgency=critical", "--", "A:Lee: Q"])
+    assert.match(argv[5]!, new RegExp(`^\\d\\d:\\d\\d\nCheck: ${note}\na&lt;b &amp; x{194}\\.\\.\\.$`))
+    const misuse = await Promise.all([["send", "owner", "Lee", "--", "x"], ["send", "Lee", "--level", "INFO", "--", "x"], ["teammate", "rename", "OWNER"]].map((args) => tttEnv(home, owner, ...args)))
+    assert.deepEqual(misuse.map((done) => done.code), [2, 2, 2], misuse.map((done) => done.stderr).join(""))
+    assert.equal((await tttEnv(home, { ...owner, PATH: bin.replace("bin", "none") }, "send", "owner", "--", "x")).code, 1)
   } finally { await dispose(home) }
 })
 

@@ -117,6 +117,15 @@ export function assertName(value: string, label: string): void {
   }
 }
 
+/** `ttt send owner` notifies the human; no session or teammate may take the name (any case). */
+export const OWNER = "owner"
+
+/** A name a join, rename or session create gives: `assertName` plus the reserved `owner`. Existing rows keep theirs. */
+export function assertNewName(value: string, label: string): void {
+  assertName(value, label)
+  if (value.toLowerCase() === OWNER) throw new Error(`${label} ${JSON.stringify(value)} is reserved for ttt send owner`)
+}
+
 const MESSAGE_ID_RE = /^ttt-(\d{8})-\d{6}-[0-9a-f]{8}$/
 
 /** `ttt-YYYYMMDD-HHMMSS-hex8`: sortable, and the day shard is recoverable from the id itself. */

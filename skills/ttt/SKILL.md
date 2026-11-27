@@ -98,6 +98,8 @@ delivery or prompt hooks.
   only its thread.
 - If you do not need an answer now, send without `--wait`. Use `--no-reply` if no answer is needed.
 - Never `--wait` when the teammate might be waiting on you (ttt refuses the obvious case; the rest is on you).
+- When you need the human owner, run `ttt send owner [--subject S] [--level INFO|WARN|URGENT] [--file PATH] -- 'text'`.
+  It shows a desktop notification only: no mail, no reply. Name a file with `--file` for details.
 
 ## Commands
 

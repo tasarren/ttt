@@ -3,7 +3,7 @@ import { existsSync } from "node:fs"
 import { readdir, readFile, rm } from "node:fs/promises"
 import { join as joinPath } from "node:path"
 
-import { CHAT_KINDS, canonicalJson } from "@ttt/board"
+import { CHAT_KINDS, assertNewName, canonicalJson } from "@ttt/board"
 import type { ChatKind, DirectoryDataV1, RetainedResultV1 } from "@ttt/board"
 import { Tmux } from "@ttt/tmux"
 
@@ -51,6 +51,7 @@ export async function join(argv: string[], binPath: string): Promise<void> {
     const here = settings.tmux.enabled ? await tmux.identity.detect(settings.currentPane).catch(() => null) : null
     const session = await pickSession(given, here ?? undefined, joined?.name)
     const teammate = values.name ?? defaultName(chat.harness, chat.chat)
+    try { assertNewName(session, "session name"); assertNewName(teammate, "teammate name") } catch(error) { throw usageError(error instanceof Error ? error.message : String(error)) }
     // A pane of that session binds its tmux session (A1); `--replace` also moves this pane to the teammate.
     const inSession = here !== null && here.session.toLowerCase() === session.toLowerCase()
     const pane = values.replace && inSession ? here.paneId : null

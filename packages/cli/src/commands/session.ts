@@ -1,4 +1,4 @@
-import { assertName } from "@ttt/board"
+import { assertNewName } from "@ttt/board"
 import type { DirectoryDataV1, RetainedResultV1 } from "@ttt/board"
 import { Tmux, TmuxError, TmuxFailure, createRunner } from "@ttt/tmux"
 
@@ -49,7 +49,7 @@ async function create(ctx: Context, argv: string[]): Promise<void> {
   const { values, positionals } = parseCommandArgs(argv, CREATE_OPTIONS)
   if (positionals.length > 0 || !values.tmux && (values.layout ?? values.profile ?? values.cwd) !== undefined) throw usageError(SESSION_USAGE)
   const name = values.name ?? await projectSession()
-  try { assertName(name, "session name") } catch(error) { throw usageError(error instanceof Error ? error.message : String(error)) }
+  try { assertNewName(name, "session name") } catch(error) { throw usageError(error instanceof Error ? error.message : String(error)) }
   if (!values.tmux) {
     const data = await createBoard(ctx, name)
     process.stdout.write(data.changed ? `created session ${data.session.name}\n` : `session ${data.session.name} exists\n`)
@@ -86,7 +86,7 @@ async function rename(ctx: Context, argv: string[]): Promise<void> {
   const { positionals } = parseCommandArgs(argv, {} as const)
   if (positionals.length < 1 || positionals.length > 2) throw usageError(SESSION_USAGE)
   const to = positionals.at(-1)!
-  try { assertName(to, "session name") } catch(error) { throw usageError(error instanceof Error ? error.message : String(error)) }
+  try { assertNewName(to, "session name") } catch(error) { throw usageError(error instanceof Error ? error.message : String(error)) }
   const tmuxOn = ctx.settings.tmux.enabled
   const from = positionals.length === 2 ? positionals[0]! : await pickSession(undefined,
     tmuxOn ? await ctx.tmux.identity.detect(ctx.settings.currentPane).catch(() => undefined) : undefined,

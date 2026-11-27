@@ -394,6 +394,7 @@ Ways to send something:
 | `ttt reply MESSAGE_ID [--to sender\|receiver\|both\|thread] [--reopen] [options] -- MESSAGE` | Reply in the same thread. Default audience is the original sender; `--to thread` reaches every participant. Open group threads with `send A B --subject`, continue with `--to thread`. A plain reply to a closed thread fails `THREAD_CLOSED` and changes nothing; `--reopen` reopens it and replies in one step (participants only, else `NOT_PARTICIPANT`). |
 | `ttt send TARGET TARGET... [options] -- MESSAGE` | One message, several recipients, one group thread. |
 | `ttt send --all [options] -- MESSAGE` | Target every teammate of the sender's session, with or without a pane. Skip the sender and scratch `W-N` names. |
+| `ttt send owner [--subject S] [--level INFO\|WARN\|URGENT] [--file PATH] [-- TEXT]` | Notify the human owner on the Linux desktop through `notify-send` (libnotify). Title `SESSION:NAME` (`: SUBJECT` appended). Body: local `HH:MM`, `Check: PATH` for an existing `--file` (never read), then the text cut to 200 characters. `--level` sets the urgency (default `WARN`). No board message or receipt. `owner` must be the only target and cannot be a teammate or session name. Exit 1 when `notify-send` is missing or fails. |
 
 Ways to catch up. Reading marks messages read; triage does not:
 

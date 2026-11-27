@@ -12,9 +12,11 @@ export {
   MessageKind,
   MessagePriority,
   NAME_RE,
+  OWNER,
   ReceiptState,
   WAIT_RAMP_STEP_S,
   assertName,
+  assertNewName,
   makeMessageId,
 } from "./model.ts"
 export type { Actor, BoardMessage, MessageReceipt } from "./model.ts"

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 
-import { MessageKind, MessagePriority } from "@ttt/board"
+import { MessageKind, MessagePriority, OWNER } from "@ttt/board"
 import type { MessageViewV1, WaitDeadlineV1 } from "@ttt/board"
 
 import { MESSAGE_OPTIONS, boundedInt, parseCommandArgs, readMessagePayload, splitAtTerminator } from "../args.ts"
@@ -10,14 +10,19 @@ import type { Context, Handler } from "../context.ts"
 import { directory, registrationOf, resolveTargets } from "../context.ts"
 import { formatBatch, queryInbox, queryStatus, queryThread } from "./inbox.ts"
 import { actorInput, auditOf, claimWait, dispatch, finishWait, labelOf, toBoardMessage, waitForArrival } from "./messages.ts"
+import { notifyOwner } from "./owner.ts"
 import { isScratchName } from "./tmux/normalize-window.ts"
 
-const SEND_OPTIONS = { ...MESSAGE_OPTIONS, all: { type: "boolean", default: false } } as const
+const SEND_OPTIONS = { ...MESSAGE_OPTIONS, all: { type: "boolean", default: false }, level: { type: "string" } } as const
 
 /** `ttt send TARGET... | --all`: one target is a message; several, or `--all`, share one group thread. */
 export const send: Handler = async(argv, ctx) => {
   const { head, body } = splitAtTerminator(argv)
   const { values, positionals } = parseCommandArgs(head, SEND_OPTIONS)
+  const owner = positionals.some((name) => name.toLowerCase() === OWNER)
+  if (owner && (positionals.length > 1 || values.all)) throw usageError("owner is a single target: send it alone")
+  if (owner) { await notifyOwner(ctx, values, body); return }
+  if (values.level !== undefined) throw usageError("--level is for ttt send owner only")
   let targets = positionals
   if (values.all) {
     if (positionals.length > 0) throw usageError("--all cannot be combined with target names")

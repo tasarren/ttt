@@ -1,4 +1,4 @@
-import { assertName, canonicalJson } from "@ttt/board"
+import { assertNewName, canonicalJson } from "@ttt/board"
 import { Tmux } from "@ttt/tmux"
 import type { DirectoryDataV1, RetainedResultV1 } from "@ttt/board"
 
@@ -79,7 +79,7 @@ async function liveWindows(ctx: Context): Promise<Map<string, string>> {
  * then the pane stamp; a tmux failure after the commit is reported, never rolled back.
  */
 async function renameSelf(ctx: Context, name: string): Promise<void> {
-  try { assertName(name, "teammate name") } catch(error) { throw usageError(error instanceof Error ? error.message : String(error)) }
+  try { assertNewName(name, "teammate name") } catch(error) { throw usageError(error instanceof Error ? error.message : String(error)) }
   const before = ctx.senderName
   const { outcome, complete } = await dispatch(ctx, "rename", { actor: actorInput(ctx), name }, registrationOf(ctx))
   await complete()

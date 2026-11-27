@@ -7,6 +7,9 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 
 ### Added
 
+- `ttt send owner [--subject S] [--level INFO|WARN|URGENT] [--file PATH] [-- TEXT]` shows a desktop
+  notification for the human owner through `notify-send` (Linux). It stores no message. New teammate
+  and session names cannot be `owner`.
 - Antigravity CLI (`agy`) chats can join: `ttt join` reads `ANTIGRAVITY_CONVERSATION_ID`, and
   `ttt setup antigravity` installs a `PreInvocation` hook that shows the unread notice as a system message
   on the first model call of each turn. There is no wake for idle Antigravity chats. Store schema 7 allows
