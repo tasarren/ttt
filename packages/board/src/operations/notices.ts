@@ -112,6 +112,8 @@ export type DeliveryJob =
   /** Of each accepted wake's refs, those still unread for the binding's teammate; a wake with none left is stale. */
   | { op: "unread"; wakes: { bindingId: string; refs: string[] }[] }
   | { op: "reset" }
+  /** Active tmux seats with their teammate names, for the daemon's closed-pane sweep. */
+  | { op: "seats" }
 /** A routed chat binding: its kind, chat ID and stored route address (REQ-37). */
 export type DeliveryWake = { kind: string; chat: string; route: string }
 /**
@@ -128,6 +130,7 @@ export type DeliveryResult =
   | { op: "release"; released: number }
   | { op: "unread"; unread: string[][] }
   | { op: "reset"; cleared: number }
+  | { op: "seats"; seats: { name: string; descriptor: string }[] }
 
 /**
  * The batch a new normal receipt joins: the recipient's earliest pending normal batch, else `nowMs`.
@@ -162,6 +165,8 @@ export function delivery(tx: BoardTransaction, job: DeliveryJob, context: WaitCo
       from receipts r join runtime_bindings b on b.teammate_id=r.recipient_id where b.id=${bindingId} and r.state='unread'
       and r.message_id in (select value from json_each(${JSON.stringify(refs)}))`).map((row) => row.id)) }, changed: false }
     case "claim": return claim(tx, job, context, now, nowMs)
+    case "seats": return { result: { op: "seats", seats: tx.all<{ name: string; descriptor: string }>(sql`select t.name, b.descriptor
+      from runtime_bindings b join teammates t on t.id=b.teammate_id where b.active=1 and b.kind='tmux'`) }, changed: false }
   }
 }
 

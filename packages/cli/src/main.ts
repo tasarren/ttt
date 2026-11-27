@@ -4,7 +4,7 @@ import { cancel } from "./commands/cancel.ts"
 import { ack, read, thread } from "./commands/inbox.ts"
 import { migrate } from "./commands/migrate.ts"
 import { reply, send } from "./commands/send.ts"
-import { teammate } from "./commands/teammate.ts"
+import { listTeammates, teammate } from "./commands/teammate.ts"
 import { threads } from "./commands/threads.ts"
 import { TMUX_USAGE, runTmuxVerb } from "./commands/tmux/index.ts"
 import { whoami } from "./commands/whoami.ts"
@@ -14,7 +14,7 @@ import { COMMAND_USAGE } from "./commands/usage.ts"
 import { TTT_VERSION } from "./version.ts"
 
 /** Commands that only read: no receipt changes, so no badge to refresh. */
-const READ_ONLY = new Set(["thread", "threads", "whoami", "teammate"])
+const READ_ONLY = new Set(["thread", "threads", "whoami"])
 
 const COMMANDS: Record<string, Handler> = { send, reply, ack, cancel, read, thread, threads, whoami, teammate }
 
@@ -94,6 +94,7 @@ export async function main(argv: string[], binPath: string): Promise<void> {
   // tmux verbs have their own composition root: no board or sender, works outside tmux.
   if (first === "tmux") { await runTmuxVerb(rest, binPath); return }
 
+  if (first === "teammate" && rest[0] === "list") { await listTeammates(rest.slice(1), binPath); return }
   const handler = COMMANDS[first]
   if (handler === undefined) throw usageError(`unknown command: ${first}`)
   const ctx = await createContext(binPath)

@@ -1,11 +1,15 @@
 import { assertName, canonicalJson } from "@ttt/board"
+import { Tmux } from "@ttt/tmux"
 import type { DirectoryDataV1, RetainedResultV1 } from "@ttt/board"
 
 import { parseCommandArgs } from "../args.ts"
 import { CliError, usageError } from "../cli-error.ts"
 import type { Context, Handler } from "../context.ts"
 import { actorInput, dispatch } from "./messages.ts"
-import { query, registrationOf } from "../context.ts"
+import { baseContext, closeContext, query, registrationOf } from "../context.ts"
+import { pickSession } from "../session-name.ts"
+import { resolveSettings } from "../settings.ts"
+import { chatSession } from "../tmux-context.ts"
 
 const USAGE = "usage: ttt teammate list [--session S | --all] [--json]\n       ttt teammate rename NEWNAME"
 const LIST_OPTIONS = { session: { type: "string" }, all: { type: "boolean", default: false }, json: { type: "boolean", default: false } } as const
@@ -13,7 +17,6 @@ const LIST_OPTIONS = { session: { type: "string" }, all: { type: "boolean", defa
 /** `ttt teammate list|rename`. Rename renames the caller only (DEC-132); ID, mailbox, history and bindings stay. */
 export const teammate: Handler = async(argv, ctx) => {
   const [verb, ...rest] = argv
-  if (verb === "list") { await list(ctx, rest); return }
   const { positionals } = parseCommandArgs(rest, {} as const)
   const [name, ...extra] = positionals
   if (verb !== "rename" || name === undefined || extra.length > 0) throw usageError(USAGE)
@@ -24,10 +27,25 @@ export const teammate: Handler = async(argv, ctx) => {
  * `NAME  HARNESS  WINDOW` (SESSION first with `--all`) from the receipt-neutral directory. HARNESS is the active chat
  * kind, WINDOW the window of a tmux binding whose exact descriptor is live on this server; else `-`, never an error.
  */
-async function list(ctx: Context, argv: string[]): Promise<void> {
+export async function listTeammates(argv: string[], binPath: string): Promise<void> {
   const { values, positionals } = parseCommandArgs(argv, LIST_OPTIONS)
   if (positionals.length > 0 || values.all && values.session !== undefined) throw usageError(USAGE)
-  const found = await query<DirectoryDataV1>(ctx, { op: "directory", input: { session: values.all ? null : values.session ?? ctx.session } })
+  // Needs no identity: an owner shell lists too. The default session follows the join/tmux order.
+  const settings = await resolveSettings()
+  const ctx = baseContext(settings, new Tmux(settings.tmux), binPath)
+  try {
+    const session = values.all ? null : values.session ?? await pickSession(undefined,
+      settings.tmux.enabled ? await ctx.tmux.identity.detect(settings.currentPane).catch(() => undefined) : undefined,
+      await chatSession(settings, ctx.tmux, binPath))
+    await list(ctx, session, values.all, values.json)
+  } finally {
+    closeContext(ctx)
+  }
+}
+
+async function list(ctx: Context, session: string | null, all: boolean, json: boolean): Promise<void> {
+  const values = { all, json }
+  const found = await query<DirectoryDataV1>(ctx, { op: "directory", input: { session } })
   const windows = await liveWindows(ctx)
   const sessionName = new Map(found.sessions.map((item) => [item.id, item.name]))
   const rows = found.teammates.map((item) => {

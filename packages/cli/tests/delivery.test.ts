@@ -15,10 +15,11 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
 
-import { canonicalJson } from "@ttt/board"
+import { MailboxOperations, canonicalJson, openWriter } from "@ttt/board"
 import { DEFAULT_TMUX_OPTIONS, Tmux, TmuxError, TmuxFailure, createRunner } from "@ttt/tmux"
 import type { TmuxOptions } from "@ttt/tmux"
 import { Delivery, DeliveryKind, DeliveryStaleError } from "../src/daemon/delivery.ts"
+import { ClosedPaneSweep } from "../src/daemon/sweep.ts"
 import { wsFrame, wsFrames } from "../src/daemon/wake.ts"
 import { ALICE, BOB, connect, dispose, pids, released, seededHome, send, status, ttt } from "./fixtures/daemon.ts"
 
@@ -92,6 +93,28 @@ test("delivery primitives: exact pane, GUI drop, aborted prepare, moved seat, de
   await assert.rejects(delivery.deliver(await delivery.prepare(a), "MARK-DEAD"), (error: unknown) => error instanceof TmuxError && error.code === TmuxFailure.PaneDead)
   await raw(socket, "kill-pane", "-t", a)
   await assert.rejects(delivery.prepare(a), /not in the verified inventory/)
+})
+
+test("T5 sweep: a pane closed with no mail due loses its tmux binding; the chat binding and a live pane stay", async() => {
+  const { home } = await seededHome()
+  const { tmux, a, b } = await twinServer("sweep")
+  const writer = openWriter(join(home, "ttt.sqlite"))
+  const mail = new MailboxOperations(writer, { configRevision: "a".repeat(64) })
+  const sweep = new ClosedPaneSweep(async(job) => mail.delivery(job, { clock: { bootId: "b", uptimeMs: 0, wallMs: Date.now() }, socket: "sweep", live: [] }), options, 50)
+  try {
+    const seat = async(pane: string) => { const { server, session, pane: p } = await tmux.identity.evidence(pane)
+      return canonicalJson({ version: 1, kind: "tmux", server, session: { id: session.id, created: session.created }, pane: p }) }
+    const db = new DatabaseSync(join(home, "ttt.sqlite"))
+    db.exec(`insert into runtime_bindings (id,teammate_id,kind,descriptor,active,created_at) values ('${randomUUID()}','${ALICE.teammateId}','tmux','${await seat(a)}',1,'2026-11-11T00:00:00.000Z'),
+      ('${randomUUID()}','${ALICE.teammateId}','claude','chat-a',1,'2026-11-11T00:00:00.000Z'),
+      ('${randomUUID()}','${BOB.teammateId}','tmux','${await seat(b)}',1,'2026-11-11T00:00:00.000Z')`)
+    const active = () => db.prepare("select t.name || ':' || b.kind as k, b.active from runtime_bindings b join teammates t on t.id=b.teammate_id order by k").all().map((row) => `${String(row["k"])}=${String(row["active"])}`)
+    sweep.start()
+    await raw(`ttt-delivery-${process.pid}-sweep`, "kill-pane", "-t", a)
+    for (const deadline = Date.now() + 5000; active().includes("Alice:tmux=1") && Date.now() < deadline;) await sleep(50)
+    assert.deepEqual(active(), ["Alice:claude=1", "Alice:tmux=0", "Bob:tmux=1"])
+    db.close()
+  } finally { await sweep.stop(); writer.close(); await dispose(home) }
 })
 
 test("ACC-26 through the daemon: a parked thread wait suppresses its notice until its socket closes", async() => {

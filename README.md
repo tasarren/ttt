@@ -335,6 +335,11 @@ route refusals as `ttt: wake for NAME refused: REASON`. Without a wake or paste,
 hook or plugin can still show unread mail on the next prompt. Neither a wake nor a paste marks a
 message as read.
 
+When `tmux.enabled` is true, the daemon checks bound panes every 30 seconds. It releases the tmux
+binding of a pane that closed and logs `ttt: released NAME's closed pane %ID; mail waits for its next
+pane or chat`. The teammate, its mail and its chat binding stay. An unreachable tmux server releases
+nothing.
+
 ### Sender warnings
 
 This warning applies to a message you sent to another teammate. The message must be at least

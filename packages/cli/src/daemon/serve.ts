@@ -14,6 +14,7 @@ import { daemonSettings, resolveSettings } from "../settings.ts"
 import { TTT_VERSION } from "../version.ts"
 import { DeliveryScheduler } from "./delivery.ts"
 import { Dispatcher } from "./dispatch.ts"
+import { ClosedPaneSweep } from "./sweep.ts"
 
 type ServeOptions = {
   home: string; instanceId: string; configRevision: string; workerUrl: URL; activate: Promise<void>
@@ -59,6 +60,7 @@ export async function serve(options: ServeOptions): Promise<void> {
   const deliveries = new Map<number, { resolve: (result: DeliveryResult) => void; reject: (error: Error) => void }>()
   let nextDelivery = 1
   let scheduler: DeliveryScheduler | null = null
+  let sweep: ClosedPaneSweep | null = null
   const sockets = new Map<Socket, Promise<void>>()
 
   const spawn = (role: WorkerRole): WorkerHandle => {
@@ -180,13 +182,16 @@ export async function serve(options: ServeOptions): Promise<void> {
             if (reader.kind !== "ready" || reader.incarnation !== ready.incarnation || reader.schemaVersion !== ready.schemaVersion || reader.schemaDigest !== ready.schemaDigest) throw new Error("reader metadata differs from writer")
           }
           dispatcher.attach(writer.worker, readers.map((handle) => handle.worker))
-          scheduler = await deliveryScheduler(options.configRevision, (job) => new Promise<DeliveryResult>((resolve, reject) => {
+          const post = (job: DeliveryJob): Promise<DeliveryResult> => new Promise<DeliveryResult>((resolve, reject) => {
             const id = nextDelivery++
             deliveries.set(id, { resolve, reject })
             const command: DeliveryCommand = { kind: "delivery", id, value: job, stamp: { socket: `${options.instanceId}:delivery`, live: dispatcher.live() } }
             writer.worker.postMessage(command)
-          }))
+          })
+          scheduler = await deliveryScheduler(options.configRevision, post)
           await scheduler?.start()
+          const settings = await resolveSettings()
+          if (settings.tmux.enabled) { sweep = new ClosedPaneSweep(post, settings.tmux); sweep.start() }
         }
       } else await Promise.race([writer.exit, stopped])
       if (!stopping()) {
@@ -206,7 +211,7 @@ export async function serve(options: ServeOptions): Promise<void> {
     watchdog.unref()
     try {
       // Attempts end (aborted, retry recorded) before the writer can close.
-      await scheduler?.stop()
+      await Promise.all([scheduler?.stop(), sweep?.stop()])
       const listenerClosed = lifecycle.listening ? new Promise<void>((resolve, reject) => {
         server.close((error) => { if (error) reject(error); else resolve() })
       }) : Promise.resolve()

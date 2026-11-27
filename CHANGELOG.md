@@ -18,7 +18,7 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
   the layouts' source session and the bound tmux session.
 - `ttt join` from a pane of the joined session binds that tmux session to it.
 - `ttt teammate list [--session S | --all] [--json]`: `NAME  HARNESS  WINDOW` per teammate; `-` for no
-  joined chat or no live pane.
+  joined chat or no live pane. It needs no join, so an owner shell can list too.
 
 ### Changed
 
@@ -50,6 +50,8 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 
 ### Fixed
 
+- The daemon releases the tmux binding of a closed pane within 30 seconds, also when no mail is due.
+  The teammate keeps its mail and chat binding.
 - `ttt setup opencode` no longer points OpenCode at the installed package, whose path changes on every
   upgrade and then stops OpenCode from starting. The entry now names a copy at `<TTT_HOME>/opencode-plugin`,
   and rerunning setup replaces entries from earlier setups instead of adding a second one.

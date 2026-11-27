@@ -1,7 +1,7 @@
 import { DELIVERY_RECIPIENT_LIMIT, canonicalJson } from "@ttt/board"
 import type { DeliveryAttempt, DeliveryJob, DeliveryResult, DeliveryWindows } from "@ttt/board"
 import { OptionScope, Tmux, UserOption, createRunner } from "@ttt/tmux"
-import type { TmuxBindingEvidence, TmuxOptions } from "@ttt/tmux"
+import type { IdentitySnapshot, TmuxBindingEvidence, TmuxOptions } from "@ttt/tmux"
 import { WAKE_TIMEOUT_MS, wakeChat } from "./wake.ts"
 import type { WakeCancel } from "./wake.ts"
 
@@ -79,9 +79,9 @@ function sameSeat(left: TmuxBindingEvidence, right: TmuxBindingEvidence): boolea
  * True only on proof: the stored server generation ended, or that same generation lists no such pane (tmux
  * never reuses a pane ID within one server). An unreachable live server or unreadable evidence is not proof.
  */
-async function seatGone(tmux: Tmux, seat: Descriptor): Promise<boolean> {
+export async function seatGone(tmux: Tmux, seat: Descriptor, inventory = (): Promise<IdentitySnapshot> => tmux.inventory.identitySnapshot()): Promise<boolean> {
   if (await tmux.inventory.serverAbsent(seat.server)) return true
-  const snapshot = await tmux.inventory.identitySnapshot()
+  const snapshot = await inventory()
   return canonicalJson(snapshot.server) === canonicalJson(seat.server) && !snapshot.panes.some((pane) => pane.id === seat.pane.id)
 }
 
@@ -89,7 +89,7 @@ async function seatGone(tmux: Tmux, seat: Descriptor): Promise<boolean> {
 export const PREPARE_TIMEOUT_MS = 17_000
 const DELIVER_FLOOR_MS = 5000
 
-type Descriptor = { server: { socketPath: string; bootId: string; pid: number; startTime: string }; session: { id: string; created: string }; pane: { id: string; windowId: string } }
+export type Descriptor = { server: { socketPath: string; bootId: string; pid: number; startTime: string }; session: { id: string; created: string }; pane: { id: string; windowId: string } }
 type SchedulerOptions = {
   /** Runs one delivery job on the writer with daemon-stamped live sockets and clock. */
   post: (job: DeliveryJob) => Promise<DeliveryResult>

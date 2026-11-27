@@ -573,7 +573,8 @@ test("T2/T3 session create, --tmux attach, join binding, rename, session and tea
     await run("session", "create", "--name", "Ops")
     await tttEnv(home, { ...env, CLAUDE_CODE_SESSION_ID: "c2" }, "join", "Ops", "--name", "Cy")
     assert.equal(await run2(bee, "teammate", "list"), "NAME  HARNESS  WINDOW\nAnn   claude   -\nBee   -        Bee\nGone  -        -\n")
-    assert.equal(await run2(bee, "teammate", "list", "--session", "Ops", "--json"), `${JSON.stringify([{ session: "Ops", name: "Cy", harness: "claude", window: null }])}\n`)
+    // An owner shell (no pane, no join) lists too.
+    assert.equal(await run("teammate", "list", "--session", "Ops", "--json"), `${JSON.stringify([{ session: "Ops", name: "Cy", harness: "claude", window: null }])}\n`)
     assert.match(await run2(bee, "teammate", "list", "--all"), /^SESSION {2}NAME {2}HARNESS {2}WINDOW\nA {8}Ann[^]*\nOps {6}Cy {4}claude {3}-\n$/)
   } finally { await dispose(home) }
 })
