@@ -16,8 +16,10 @@ name is not a teammate name. `ttt whoami` prints your name. Other teammates are 
 **Join a chat.** In a Claude Code, Codex or OpenCode chat, inside tmux or not, run
 `ttt join [SESSION] --name NAME` before other messaging commands. The chat ID decides who you are,
 never the pane. Without `SESSION`, the pane's session is used, else the project folder's name. Without `--name` you get a generated name such
-as `codex-01a2`. A name held by another chat fails `IDENTITY_CONFLICT`. To reclaim your own teammate
+as `codex-01a2`. A name held by another open chat fails with `S:N is held by ...`. To reclaim your own teammate
 after Claude `/clear` or a fork, run `ttt join SESSION --name NAME --replace`.
+**Before you close a chat**, write your handoff notes to a file and run `ttt leave --handoff PATH`.
+The next chat that joins your teammate sees `handoff: PATH` and should read that file first.
 A plain shell in a pane needs no join; its pane is its identity. Cross-session sends use
 `SESSION:NAME` targets; mail from another session shows its sender as `SESSION:NAME`. `ttt whoami` is a diagnostic, never a required setup step.
 `ttt setup HARNESS` installs the TTT prompt hook or OpenCode plugin. A prompt can show unread mail

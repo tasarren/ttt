@@ -227,7 +227,7 @@ export function resolveRegistration(tx: BoardTransaction, claim: RegistrationCla
   } else {
     const allocated = allocateName(tx, session.id, claim.teammate)
     teammate = { id: randomUUID(), sessionId: session.id, name: allocated.name, nameKey: allocated.name.toLowerCase(), origin: "tmux", createdAt: now,
-      previousName: null, previousNameKey: null }
+      previousName: null, previousNameKey: null, handoffPath: null }
     tx.insert(teammates).values(teammate).run()
   }
   tx.insert(runtimeBindings).values({
@@ -276,7 +276,7 @@ function activeChat(tx: BoardTransaction, where: SQL): typeof runtimeBindings.$i
  * else, is a conflict unless `replace`, which deactivates the binding in the way (mail stays). Pane bindings
  * move only through `joinPane`: a teammate holds one pane and one chat. A previous name is reserved.
  */
-export function joinNative(tx: BoardTransaction, input: { session: string; teammate: string; harness: ChatKind; chat: string; replace: boolean; route: string | null }, now: string): { actor: ActorRef; bindingId: string; changed: boolean; routed: boolean } {
+export function joinNative(tx: BoardTransaction, input: { session: string; teammate: string; harness: ChatKind; chat: string; replace: boolean; route: string | null; bootId: string | null }, now: string): { actor: ActorRef; bindingId: string; changed: boolean; routed: boolean } {
   let session = tx.select().from(sessions).where(eq(sessions.nameKey, input.session.toLowerCase())).get()
   if (session === undefined) {
     session = { id: randomUUID(), name: input.session, nameKey: input.session.toLowerCase(), createdAt: now }
@@ -286,7 +286,7 @@ export function joinNative(tx: BoardTransaction, input: { session: string; teamm
   if (teammate === undefined) {
     if (takenNames(tx, session.id).has(input.teammate.toLowerCase())) fail(OperationCode.IdentityConflict, `${input.teammate} is reserved as a previous name`)
     teammate = { id: randomUUID(), sessionId: session.id, name: input.teammate, nameKey: input.teammate.toLowerCase(), origin: "native", createdAt: now,
-      previousName: null, previousNameKey: null }
+      previousName: null, previousNameKey: null, handoffPath: null }
     tx.insert(teammates).values(teammate).run()
   }
   const actor = { sessionId: session.id, teammateId: teammate.id }
@@ -298,12 +298,34 @@ export function joinNative(tx: BoardTransaction, input: { session: string; teamm
     return { actor, bindingId: mine.id, changed: false, routed }
   }
   const held = activeChat(tx, eq(runtimeBindings.teammateId, teammate.id))
+  // R4c: a holder joined in another boot is gone. A pre-8 holder (no boot ID) is never taken.
+  const gone = held !== undefined && held.bootId !== null && input.bootId !== null && held.bootId !== input.bootId
   if (!input.replace && mine !== undefined) fail(OperationCode.IdentityConflict, "this chat already joined as another teammate; rerun with --replace to move it")
-  if (!input.replace && held !== undefined) fail(OperationCode.IdentityConflict, `${session.name}:${teammate.name} is joined by another ${held.kind} chat; if that chat is gone, rerun with --replace`)
+  if (!input.replace && !gone && held !== undefined) fail(OperationCode.IdentityConflict, `${session.name}:${teammate.name} is joined by another ${held.kind} chat; if that chat is gone, rerun with --replace`)
   for (const old of [mine, held]) if (old !== undefined) tx.update(runtimeBindings).set({ active: false }).where(eq(runtimeBindings.id, old.id)).run()
   const bindingId = randomUUID()
-  tx.insert(runtimeBindings).values({ id: bindingId, teammateId: teammate.id, kind: input.harness, descriptor: input.chat, active: true, createdAt: now, route: input.route }).run()
+  tx.insert(runtimeBindings).values({ id: bindingId, teammateId: teammate.id, kind: input.harness, descriptor: input.chat, active: true, createdAt: now, route: input.route, bootId: input.bootId }).run()
   return { actor, bindingId, changed: true, routed: true }
+}
+
+/** The handoff path a `leave` stored, cleared by the join that takes the teammate. */
+export function takeHandoff(tx: BoardTransaction, actor: ActorRef): string | null {
+  const path = teammateById(tx, actor.teammateId)?.handoffPath ?? null
+  if (path !== null) tx.update(teammates).set({ handoffPath: null }).where(eq(teammates.id, actor.teammateId)).run()
+  return path
+}
+
+/**
+ * `ttt leave`: the teammate's chat and pane bindings end and `handoff` is stored; teammate, mail and name stay.
+ * With `chat` (a chat-end hook) only that chat's binding ends and no handoff changes. Returns the released panes.
+ */
+export function leaveTeammate(tx: BoardTransaction, actor: ActorRef, handoff: string | null, chat: string | null): { panes: string[]; changed: boolean } {
+  const released = tx.update(runtimeBindings).set({ active: false }).where(and(eq(runtimeBindings.active, true), eq(runtimeBindings.teammateId, actor.teammateId),
+    chat === null ? undefined : and(ne(runtimeBindings.kind, RuntimeBindingKind.Tmux), eq(runtimeBindings.descriptor, chat))))
+    .returning({ kind: runtimeBindings.kind, descriptor: runtimeBindings.descriptor }).all()
+  const stored = chat === null && teammateById(tx, actor.teammateId)?.handoffPath !== handoff
+  if (stored) tx.update(teammates).set({ handoffPath: handoff }).where(eq(teammates.id, actor.teammateId)).run()
+  return { panes: released.filter((row) => row.kind === RuntimeBindingKind.Tmux).map((row) => row.descriptor), changed: released.length > 0 || stored }
 }
 
 /**

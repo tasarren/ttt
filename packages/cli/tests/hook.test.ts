@@ -46,7 +46,7 @@ test("ACC-49/50 ttt hook prints one bounded notice for the resolved caller only,
   }
   try {
     // An empty home holds no caller: a chat gets the join reminder, no store is created and no daemon starts.
-    const remind = "ttt: this claude chat has not joined a teammate. Run: ttt join [SESSION] --name NAME\n"
+    const remind = "ttt: this claude chat has not joined a teammate. Run: ttt join --name NAME\n"
     assert.deepEqual(await hook(home, outside, "claude", json("b")).then((r) => [r.code, r.stdout, r.stderr]), [0, remind, ""])
     assert.equal((await tttEnv(home, inPane, "whoami")).code, 0)
     assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "b" }, "join", "Demo", "--name", "B")).code, 0)

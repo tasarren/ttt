@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { existsSync } from "node:fs"
 import { readdir, readFile, rm } from "node:fs/promises"
 import { join as joinPath } from "node:path"
 
@@ -60,13 +61,16 @@ export async function join(argv: string[], binPath: string): Promise<void> {
     let data: Extract<RetainedResultV1, { op: "join" }>["data"]
     try {
       const { outcome, complete } = await dispatch(ctx, "join", { actor: placeholder(), session, teammate, ...chat, replace: values.replace,
-        route: route === null ? null : canonicalJson(route) }, registration)
+        route: route === null ? null : canonicalJson(route), bootId: await readFile("/proc/sys/kernel/random/boot_id", "utf8").then((id) => id.trim(), () => null) }, registration)
       await complete()
       data = (outcome.result as Extract<RetainedResultV1, { op: "join" }>).data
       if (pane !== null) await tmux.panes.stamp(pane, await tmux.inventory.listAllPanes(), { agent: data.actor.teammate })
     } catch(error) {
       if (error instanceof CliError && error.message === "IDENTITY_CONFLICT") {
-        throw new CliError(`IDENTITY_CONFLICT: ${session}:${teammate} is joined by another chat, this chat joined another teammate, or the name is reserved; if the other chat is gone, rerun with --replace`, 1)
+        const held = await holderKind(ctx, session, teammate)
+        throw new CliError(held === undefined
+          ? `IDENTITY_CONFLICT: this chat joined another teammate, or ${session}:${teammate} is reserved; rerun with --replace to move this chat`
+          : `${session}:${teammate} is held by ${/^[aeiou]/.test(held) ? "an" : "a"} ${held} chat; if closed: ttt join ${session} --name ${teammate} --replace`, 1)
       }
       throw error
     }
@@ -76,6 +80,7 @@ export async function join(argv: string[], binPath: string): Promise<void> {
     const line = `${data.changed ? "joined" : "already joined"} as ${data.actor.session}:${data.actor.teammate}`
     // A new shell chat prints `eval`-able output: the export, then the result as a shell comment.
     process.stdout.write(picked === undefined ? `export TTT_CHAT=${chat.chat}\n# ${line}\n` : `${line}\n`)
+    if (data.handoff !== null) process.stdout.write(`${picked === undefined ? "# " : ""}handoff: ${data.handoff}${existsSync(data.handoff) ? "" : " (missing)"}\n`)
     if (chat.harness === "opencode" && route === null) process.stdout.write("no OpenCode service registration serves this chat; it gets no native wake\n")
   } finally {
     closeContext(ctx)
@@ -123,6 +128,13 @@ async function routeOf(settings: Settings, harness: ChatKind, chat: string): Pro
     }
   }
   return null
+}
+
+/** The chat kind holding `session:teammate`, for the one-line conflict hint; undefined when no chat holds it. */
+async function holderKind(ctx: ReturnType<typeof baseContext>, session: string, teammate: string): Promise<string | undefined> {
+  const found = await query<DirectoryDataV1>(ctx, { op: "directory", input: { session } }).catch(() => undefined)
+  const target = found?.teammates.find((item) => item.key === teammate.toLowerCase())?.id
+  return found?.bindings.find((b) => b.teammateId === target && b.kind !== "tmux")?.kind
 }
 
 /**

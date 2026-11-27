@@ -9,9 +9,12 @@ import { text } from "node:stream/consumers"
 import { baseContext, boundTeammate, closeContext, query, seatContext } from "../context.ts"
 import { daemonHome, resolveSettings } from "../settings.ts"
 import { wakeWarnings } from "./inbox.ts"
+import { dispatch } from "./messages.ts"
 
 /** Whole-run budget including autostart (FND-127); the installed hook timeout is 20 s. */
 const HOOK_DEADLINE_MS = 15_000
+/** SessionEnd runs while Claude closes; its installed timeout is 3 s. */
+const END_DEADLINE_MS = 2500
 const NOTICE_BYTES = 8000
 const NOTICE_THREADS = 50
 /** Names are ASCII, so characters are bytes; this keeps the first line far below NOTICE_BYTES. */
@@ -32,14 +35,15 @@ const SAFE_FILE = /^[A-Za-z0-9_-]+$/
  */
 export async function hook(argv: string[], binPath: string): Promise<void> {
   // ponytail: a hung daemon call is cut by exiting; an in-flight query has no effect on the store.
+  const deadline = argv[1] === "--end" ? END_DEADLINE_MS : HOOK_DEADLINE_MS
   setTimeout(() => {
-    process.stderr.write(`ttt hook: no answer within ${HOOK_DEADLINE_MS} ms\n`)
+    process.stderr.write(`ttt hook: no answer within ${deadline} ms\n`)
     process.exit(0)
-  }, HOOK_DEADLINE_MS).unref()
+  }, deadline).unref()
   process.exitCode = 0
   try {
     const [harness, ...rest] = argv
-    if (!(NATIVE_HARNESSES as readonly (string | undefined)[]).includes(harness)) throw new Error(`usage: ttt hook ${NATIVE_HARNESSES.join("|")} [--watch|--wake]`)
+    if (!(NATIVE_HARNESSES as readonly (string | undefined)[]).includes(harness)) throw new Error(`usage: ttt hook ${NATIVE_HARNESSES.join("|")} [--watch|--wake|--end]`)
     const mode = harness === "claude" ? rest[0] : undefined
     const input = harness === "opencode" ? { chat: rest[0]?.trim() ?? "" } : hookInput(process.stdin.isTTY ? "" : await text(process.stdin))
     const { chat } = input
@@ -51,6 +55,7 @@ export async function hook(argv: string[], binPath: string): Promise<void> {
       process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", watchPaths: [trigger] } })}\n`)
       return
     }
+    if (mode === "--end") { await endChat(chat, binPath); return }
     if (mode === "--wake") {
       // The trigger's removal (a replaced join) also changes the file; only a write wakes.
       if (trigger === "" || input.file !== trigger || input.event === "unlink") return
@@ -78,7 +83,7 @@ export async function hook(argv: string[], binPath: string): Promise<void> {
 /** The caller's notice, or with `remind` the join reminder for an unjoined chat; "" when there is nothing to say. */
 async function notice(harness: string, chat: string, binPath: string, remind: boolean): Promise<string> {
   const settings = await resolveSettings()
-  const reminder = remind ? `ttt: this ${harness} chat has not joined a teammate. Run: ttt join [SESSION] --name NAME\n` : ""
+  const reminder = remind ? `ttt: this ${harness} chat has not joined a teammate. Run: ttt join --name NAME\n` : ""
   // A home without a store holds no caller; never start the daemon just to learn that.
   if (!existsSync(join(settings.home, "ttt.sqlite"))) return chat === "" ? "" : reminder
   const tmux = new Tmux(settings.tmux)
@@ -101,6 +106,23 @@ async function notice(harness: string, chat: string, binPath: string, remind: bo
     return remind && sessionId !== undefined
       ? mail + await wakeWarnings(ctx, { sessionId, teammateId: binding.teammateId }, binding.id, NOTICE_BYTES - Buffer.byteLength(mail))
       : mail
+  } finally {
+    closeContext(ctx)
+  }
+}
+
+/** `claude --end` (SessionEnd): only this chat's binding ends. The pane binding and any handoff stay. */
+async function endChat(chat: string, binPath: string): Promise<void> {
+  const settings = await resolveSettings()
+  if (chat === "" || !existsSync(join(settings.home, "ttt.sqlite"))) return
+  const ctx = baseContext(settings, new Tmux(settings.tmux), binPath)
+  try {
+    const found = await query<DirectoryDataV1>(ctx, { op: "directory", input: { session: null } })
+    const binding = found.bindings.find((item) => item.kind === "claude" && item.descriptor === chat)
+    const teammate = found.teammates.find((item) => item.id === binding?.teammateId)
+    if (teammate === undefined) return
+    const { complete } = await dispatch(ctx, "leave", { actor: { sessionId: teammate.sessionId, teammateId: teammate.id }, handoff: null, chat })
+    await complete()
   } finally {
     closeContext(ctx)
   }

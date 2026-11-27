@@ -8,7 +8,7 @@ import {
   BULK_LIMIT, CHUNK_LIMIT, FRAME_UUID, RESULT_LIMIT, OperationCode, OperationError, canonicalJson, digest, fail, messageId, parseClaimedRequest, parseRequest, sequence, stamp, uuid,
 } from "./boundary.ts"
 import type { AuditV1, BodyReferenceV1, BulkCursorV1, OperationReply, ReceiptViewV1, RegistrationV1, RequestV1, ResultLookup, RetainedResultV1 } from "./boundary.ts"
-import { applyRegistration, bindJoinedSession, createSession, joinNative, joinPane, refsOf, renameBoardSession, renameTeammate } from "./identities.ts"
+import { applyRegistration, bindJoinedSession, createSession, joinNative, joinPane, leaveTeammate, refsOf, renameBoardSession, renameTeammate, takeHandoff } from "./identities.ts"
 import { decodeResult } from "./results.ts"
 import { admitRead, admitSendWait, arrived, claimWait, finishWait, openWait, required, sendWait } from "./waits.ts"
 import type { WaitContext } from "./waits.ts"
@@ -96,10 +96,20 @@ export class MailboxOperations {
         const joined = joinNative(tx, request.input, time)
         const claim = claimed.registration?.actor
         const moved = claim !== undefined && (request.input.replace ? joinPane(tx, claim, joined.actor, time) : bindJoinedSession(tx, claim, joined.actor, time))
+        // ponytail: a lost reply loses the handoff line; the file stays in the project.
+        const handoff = joined.changed || moved ? takeHandoff(tx, joined.actor) : null
         const result: RetainedResultV1 = { resultVersion: 1, op: "join", kind: "snapshot",
-          data: { actor: identity(tx, joined.actor), bindingId: joined.bindingId, changed: joined.changed || moved } }
+          data: { actor: identity(tx, joined.actor), bindingId: joined.bindingId, changed: joined.changed || moved, handoff } }
         return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null,
           resolved: claimed.registration === null ? null : { actor: joined.actor, targets: [] } }, changed: joined.changed || joined.routed || moved }
+      }
+      if (request.op === "leave") {
+        // Never retained: a retry finds nothing left to release (`changed: false`).
+        const { applied, actor } = this.registered(tx, request, claimed.registration, time)
+        const left = leaveTeammate(tx, actor, request.input.handoff, request.input.chat)
+        const result: RetainedResultV1 = { resultVersion: 1, op: "leave", kind: "snapshot", data: { actor: identity(tx, actor), ...left } }
+        return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null, resolved: applied?.resolved ?? null },
+          changed: left.changed }
       }
       if (request.op === "rename") {
         // Never retained (no operation_results vocabulary entry): a retry renames to the same name, a no-change success.
@@ -170,7 +180,7 @@ export class MailboxOperations {
         case "ack-all": case "cancel": result = this.bulk(tx, effective, time); break
         case "wait": ({ result, after } = openWait(tx, effective, time, required(context))); break
         case "wait-finish": result = { resultVersion: 1, op: "wait-finish", kind: "snapshot", data: finishWait(tx, effective, required(context)) }; break
-        case "wait-claim": case "register": case "join": case "rename": case "session-create": case "session-rename": case "warnings": case "thread-update": fail(OperationCode.InvalidRequest, "operation is never retained")
+        case "wait-claim": case "register": case "join": case "leave": case "rename": case "session-create": case "session-rename": case "warnings": case "thread-update": fail(OperationCode.InvalidRequest, "operation is never retained")
       }
       fitResult(result, effective.incarnation, effective.requestId, effective.op === "ack-all" || effective.op === "cancel")
       // Decode our own output too: no invalid result may become a durable replay obligation.

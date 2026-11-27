@@ -93,7 +93,7 @@ function decode(value: unknown): RetainedResultV1 {
   const o = parseObject(parseJson(value), ["resultVersion", "op", "kind", "data"])
   if (o["resultVersion"] !== 1) fail(OperationCode.UnsupportedVersion)
   const kind = choice(o["kind"], ["snapshot", "body-refs"])
-  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "wait", "wait-claim", "wait-finish", "register", "join", "rename", "session-create", "session-rename", "warnings", "thread-update"])
+  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "wait", "wait-claim", "wait-finish", "register", "join", "leave", "rename", "session-create", "session-rename", "warnings", "thread-update"])
   switch (op) {
     case "thread-update": {
       const d = parseObject(o["data"], ["thread", "changed"])
@@ -104,8 +104,12 @@ function decode(value: unknown): RetainedResultV1 {
       return { resultVersion: 1, op, kind, data: { actor: identityView(d["actor"]) } }
     }
     case "join": {
-      const d = parseObject(o["data"], ["actor", "bindingId", "changed"])
-      return { resultVersion: 1, op, kind, data: { actor: identityView(d["actor"]), bindingId: uuid(d["bindingId"]), changed: boolean(d["changed"]) } }
+      const d = parseObject(o["data"], ["actor", "bindingId", "changed", "handoff"])
+      return { resultVersion: 1, op, kind, data: { actor: identityView(d["actor"]), bindingId: uuid(d["bindingId"]), changed: boolean(d["changed"]), handoff: nullable(d["handoff"], text) } }
+    }
+    case "leave": {
+      const d = parseObject(o["data"], ["actor", "panes", "changed"])
+      return { resultVersion: 1, op, kind, data: { actor: identityView(d["actor"]), panes: array(d["panes"], text), changed: boolean(d["changed"]) } }
     }
     case "rename": {
       const d = parseObject(o["data"], ["actor", "previousName", "changed"])
@@ -282,6 +286,9 @@ export function decodeResult(value: unknown, request: RequestV1, committedAt: st
       case "join":
         if (request.op !== "join" || result.data.actor.session.toLowerCase() !== request.input.session.toLowerCase()
           || result.data.actor.teammate.toLowerCase() !== request.input.teammate.toLowerCase()) fail(OperationCode.InvalidRequest)
+        break
+      case "leave":
+        if (request.op !== "leave" || !sameActor(result.data.actor)) fail(OperationCode.InvalidRequest)
         break
       case "thread-update":
         if (request.op !== "thread-update" || result.data.thread.threadId !== request.input.threadId

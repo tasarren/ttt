@@ -17,6 +17,7 @@ type Harness = (typeof HARNESSES)[number]
 
 const USAGE = "usage: ttt setup claude|codex|opencode|antigravity [--project] [--remove]"
 const HOOK_TIMEOUT = 20
+const END_TIMEOUT = 3
 
 interface Target {
   path: string
@@ -36,7 +37,9 @@ function hookEntries(harness: "claude" | "codex"): HookEntry[] {
     ({ event, hook: { type: "command", command, timeout: HOOK_TIMEOUT, ...(asyncRewake ? { asyncRewake } : {}) } })
   const prompt = entry("UserPromptSubmit", `ttt hook ${harness}`)
   if (harness === "codex") return [prompt]
-  return [prompt, entry("SessionStart", "ttt hook claude --watch"), entry("FileChanged", "ttt hook claude --wake", true)]
+  // SessionEnd ends only this chat's binding; Claude waits for it while closing, so it gets a short timeout.
+  const end: HookEntry = { event: "SessionEnd", hook: { type: "command", command: "ttt hook claude --end", timeout: END_TIMEOUT } }
+  return [prompt, entry("SessionStart", "ttt hook claude --watch"), entry("FileChanged", "ttt hook claude --wake", true), end]
 }
 
 /**

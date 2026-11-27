@@ -2,6 +2,7 @@ import { syncBadges } from "./badges.ts"
 import { usageError } from "./cli-error.ts"
 import { cancel } from "./commands/cancel.ts"
 import { ack, read, thread } from "./commands/inbox.ts"
+import { leave } from "./commands/leave.ts"
 import { migrate } from "./commands/migrate.ts"
 import { reply, send } from "./commands/send.ts"
 import { listTeammates, teammate } from "./commands/teammate.ts"
@@ -16,12 +17,13 @@ import { TTT_VERSION } from "./version.ts"
 /** Commands that only read: no receipt changes, so no badge to refresh. */
 const READ_ONLY = new Set(["thread", "threads", "whoami"])
 
-const COMMANDS: Record<string, Handler> = { send, reply, ack, cancel, read, thread, threads, whoami, teammate }
+const COMMANDS: Record<string, Handler> = { send, reply, ack, cancel, read, thread, threads, whoami, teammate, leave }
 
 export const USAGE = `ttt — durable, batched messaging between teammates of one session
 
 agents:
   ttt join [SESSION] [--name NAME] [--replace]  bind this chat (claude|codex|opencode|antigravity|shell) to a teammate
+  ttt leave [--handoff PATH]                    end this chat's and pane's binding; the next join prints PATH
   ttt whoami                                    ttt teammate rename NEWNAME
   ttt teammate list [--session S | --all] [--json]   NAME HARNESS WINDOW of your session
   ttt send TARGET... [options] -- 'MESSAGE'     ttt send --all [options] -- 'MESSAGE'

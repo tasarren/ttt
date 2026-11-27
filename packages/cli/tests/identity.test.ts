@@ -12,6 +12,7 @@ import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
+import { DatabaseSync } from "node:sqlite"
 import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
 
@@ -447,12 +448,55 @@ test("ACC-41 whoami twice binds an unbound pane once and writes no message, canc
   } finally { await dispose(home) }
 })
 
+/** A Claude chat with no tmux and no other chat ID. */
+const claudeChat = (claude: string): NodeJS.ProcessEnv => ({ TMUX: "", TMUX_PANE: "", CODEX_THREAD_ID: "", OPENCODE_SESSION_ID: "", TTT_CHAT: "", CLAUDE_CODE_SESSION_ID: claude })
+
+test("T4 leave stores a handoff the next join prints once; a chat from another boot is taken, a pre-8 one never; SessionEnd keeps the pane", async() => {
+  const home = await tempHome()
+  const { socket } = await server("leave")
+  const pane = await paneOf(socket, "A:A")
+  const path = (await raw(socket, "display-message", "-p", "#{socket_path}")).trim()
+  const chat = claudeChat
+  const run = async(env: NodeJS.ProcessEnv, ...args: string[]): Promise<string> => { const done = await tttEnv(home, env, ...args); assert.equal(done.code, 0, done.stderr); return done.stdout }
+  const active = (): unknown => { const db = openReader(join(home, "ttt.sqlite")); try {
+    return db.read((tx) => tx.all(sql`select kind, descriptor from runtime_bindings where active = 1 order by kind, descriptor`)).map((row) => `${String(row["kind"])}:${row["kind"] === "tmux" ? "pane" : String(row["descriptor"])}`)
+  } finally { db.close() } }
+  const boot = (chatId: string, value: string | null): void => { const db = new DatabaseSync(join(home, "ttt.sqlite"))
+    db.prepare("update runtime_bindings set boot_id = ? where descriptor = ?").run(value, chatId); db.close() }
+  const stamp = async(): Promise<string> => (await raw(socket, "show-options", "-pqv", "-t", pane, "@ttt_agent")).trim()
+  try {
+    await run({ ...chat("c1"), TMUX: `${path},0,0`, TMUX_PANE: pane }, "join", "--name", "Lee", "--replace")
+    // SessionEnd: only the chat binding ends.
+    const end = execFile(process.execPath, [new URL("../src/ttt.ts", import.meta.url).pathname, "hook", "claude", "--end"], { env: { ...process.env, TTT_HOME: home } })
+    end.stdin!.end(JSON.stringify({ session_id: "c1" }))
+    await new Promise((done) => end.once("exit", done))
+    assert.deepEqual([active(), await stamp()], [["tmux:pane"], "Lee"])
+    await run(chat("c1"), "join", "A", "--name", "Lee")
+    const note = join(home, "handoff.md")
+    const missing = await tttEnv(home, chat("c1"), "leave", "--handoff", join(home, "none.md"))
+    assert.deepEqual([missing.code, missing.stderr], [2, `ttt: handoff file not found: ${join(home, "none.md")}\n`])
+    await writeFile(note, "notes")
+    assert.equal(await run(chat("c1"), "leave", "--handoff", note), `left A:Lee (handoff ${note})\n`)
+    assert.deepEqual([active(), await stamp()], [[], ""])
+    assert.equal(await run(chat("c2"), "join", "A", "--name", "Lee"), `joined as A:Lee\nhandoff: ${note}\n`)
+    assert.equal(await run(chat("c2"), "join", "A", "--name", "Lee"), "already joined as A:Lee\n")
+    const held = await tttEnv(home, chat("c3"), "join", "A", "--name", "Lee")
+    assert.deepEqual([held.code, held.stderr], [1, "ttt: A:Lee is held by a claude chat; if closed: ttt join A --name Lee --replace\n"])
+    boot("c2", "an-earlier-boot")
+    assert.equal(await run(chat("c3"), "join", "A", "--name", "Lee"), "joined as A:Lee\n")
+    const displaced = await tttEnv(home, chat("c2"), "whoami")
+    assert.deepEqual([displaced.code, displaced.stderr], [2, "ttt: this claude chat has not joined a teammate; run ttt join --name NAME\n"])
+    boot("c3", null)
+    assert.equal((await tttEnv(home, chat("c4"), "join", "A", "--name", "Lee")).code, 1, "a holder without a boot ID is never taken")
+  } finally { await dispose(home) }
+})
+
 test("ACC-48/51 a chat ID decides the caller; join refuses a held name without --replace and keeps the pane", async() => {
   const home = await tempHome()
   const { socket } = await server("join")
   const pane = await paneOf(socket, "A:A")
   const path = (await raw(socket, "display-message", "-p", "#{socket_path}")).trim()
-  const chat = (claude: string): NodeJS.ProcessEnv => ({ TMUX: "", TMUX_PANE: "", CODEX_THREAD_ID: "", OPENCODE_SESSION_ID: "", TTT_CHAT: "", CLAUDE_CODE_SESSION_ID: claude })
+  const chat = claudeChat
   const inPane = (claude: string): NodeJS.ProcessEnv => ({ ...chat(claude), TMUX: `${path},0,0`, TMUX_PANE: pane })
   const rows = (): unknown => { const db = openReader(join(home, "ttt.sqlite")); try { return db.read((tx) => [
     tx.all(sql`select s.name as session, t.name, t.origin from teammates t join sessions s on s.id = t.session_id order by s.name, t.name`),
@@ -471,7 +515,7 @@ test("ACC-48/51 a chat ID decides the caller; join refuses a held name without -
     for (const args of [["Demo", "--name", "Ann"], []]) assert.match(await run(chat("s1"), "join", ...args), /^already joined as Demo:Ann/)
     assert.deepEqual(rows(), first)
     // No silent theft: chat s2 needs --replace; s1's binding then stays as an inactive row.
-    await refused(1, /IDENTITY_CONFLICT: Demo:Ann .*--replace/, chat("s2"), "join", "Demo", "--name", "Ann")
+    await refused(1, /Demo:Ann is held by a claude chat; if closed: ttt join Demo --name Ann --replace/, chat("s2"), "join", "Demo", "--name", "Ann")
     await run(chat("s2"), "join", "Demo", "--name", "Ann", "--replace")
     assert.deepEqual(rows(), [first[0], [{ name: "Ann", kind: "claude", descriptor: "s1", active: 0 }, { name: "Ann", kind: "claude", descriptor: "s2", active: 1 }]])
     await refused(1, /IDENTITY_CONFLICT/, chat("s2"), "join", "Demo", "--name", "Bob")

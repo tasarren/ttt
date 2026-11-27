@@ -50,7 +50,7 @@ export type Handler = (argv: string[], ctx: Context) => Promise<void>
 /** A claim-carrying request uses random placeholder refs; the board replaces them from the claim. */
 export const placeholder = (): ActorRef => ({ sessionId: randomUUID(), teammateId: randomUUID() })
 
-export const JOIN_HINT = "run ttt join [SESSION] --name NAME"
+export const JOIN_HINT = "run ttt join --name NAME"
 
 /**
  * Caller order (DEC-144, DEC-146): a chat ID decides when present, with no tmux call; a bound chat is its

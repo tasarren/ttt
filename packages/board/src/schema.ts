@@ -77,6 +77,8 @@ export const teammates = sqliteTable("teammates", {
   /** v0.2.2: the one reserved earlier name. Session-wide uniqueness across both keys is writer-enforced. */
   previousName: text("previous_name"),
   previousNameKey: text("previous_name_key"),
+  /** v0.2.4: absolute path `ttt leave --handoff` stored for the next join; the text is never read. */
+  handoffPath: text("handoff_path"),
 }, (t) => [
   unique("teammates_session_name_key").on(t.sessionId, t.nameKey),
   check("teammates_key", present(t.id)),
@@ -115,6 +117,8 @@ export const runtimeBindings = sqliteTable("runtime_bindings", {
   createdAt: text("created_at").notNull(),
   /** Canonical JSON wake route address of a chat binding (REQ-37); never a secret. Null for tmux, shell and pre-v0.2.4 chats. */
   route: text("route"),
+  /** v0.2.4: host boot ID when a chat joined; another boot proves the chat gone. Null is never taken over. */
+  bootId: text("boot_id"),
 }, (t) => [
   check("runtime_bindings_key", present(t.id)),
   check("runtime_bindings_kind", oneOf(t.kind, RuntimeBindingKind)),

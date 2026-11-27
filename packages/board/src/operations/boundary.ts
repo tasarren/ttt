@@ -88,7 +88,9 @@ type RequestInput =
   | { op: "wait-claim"; input: { actor: ActorRef; waitId: string } }
   | { op: "register"; input: { actor: ActorRef } }
   /** `actor` is an unused placeholder: the joined teammate is named by session and teammate. */
-  | { op: "join"; input: { actor: ActorRef; session: string; teammate: string; harness: ChatKind; chat: string; replace: boolean; route: string | null } }
+  | { op: "join"; input: { actor: ActorRef; session: string; teammate: string; harness: ChatKind; chat: string; replace: boolean; route: string | null; bootId: string | null } }
+  /** `chat` set: a chat ended (Claude SessionEnd); only that chat binding goes and `handoff` must be null. */
+  | { op: "leave"; input: { actor: ActorRef; handoff: string | null; chat: string | null } }
   | { op: "rename"; input: { actor: ActorRef; name: string } }
   /** `actor` is an unused placeholder; a registration claim, when present, names the tmux session to bind. */
   | { op: "session-create"; input: { actor: ActorRef; name: string } }
@@ -113,7 +115,10 @@ type ResultData =
   | { op: "wait"; data: { actor: IdentityViewV1; waitId: string; outcome: "waiting" | "idle-exit"; policy: "default" | "explicit"; durationMs: number; deadline: WaitDeadlineV1 | null; emptyStreak: number } }
   | { op: "wait-claim" | "wait-finish"; data: WaitViewV1 }
   | { op: "register"; data: { actor: IdentityViewV1 } }
-  | { op: "join"; data: { actor: IdentityViewV1; bindingId: string; changed: boolean } }
+  /** `handoff`: the path a `leave` stored, returned and cleared by the join that took the teammate. */
+  | { op: "join"; data: { actor: IdentityViewV1; bindingId: string; changed: boolean; handoff: string | null } }
+  /** `panes`: the tmux descriptors released, so the client can clear their stamps. */
+  | { op: "leave"; data: { actor: IdentityViewV1; panes: string[]; changed: boolean } }
   | { op: "rename"; data: { actor: IdentityViewV1; previousName: string | null; changed: boolean } }
   | { op: "session-create"; data: { session: SessionViewV1; changed: boolean } }
   /** `tmux`: the bound tmux session, which the client renames after the commit. */
@@ -265,7 +270,7 @@ export function parseRequest(value: unknown): RequestV1 {
   const caller = parseObject(o["caller"], ["mode"])
   if (caller["mode"] !== "explicit") fail(OperationCode.InvalidRequest, "unsupported caller")
   const common = { v: 1, inputVersion: 1, resultVersion: 1, requestId: uuid(o["requestId"]), incarnation: uuid(o["incarnation"]), configRevision: digest(o["configRevision"]), caller: { mode: "explicit" } } as const
-  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "wait", "wait-claim", "wait-finish", "register", "join", "rename", "session-create", "session-rename", "warnings", "thread-update"])
+  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "wait", "wait-claim", "wait-finish", "register", "join", "leave", "rename", "session-create", "session-rename", "warnings", "thread-update"])
   let request: RequestV1
   switch (op) {
     case "send": case "reply": case "broadcast": {
@@ -316,10 +321,19 @@ export function parseRequest(value: unknown): RequestV1 {
       break
     }
     case "join": {
-      const i = parseObject(o["input"], ["actor", "session", "teammate", "harness", "chat", "replace", "route"])
+      const i = parseObject(o["input"], ["actor", "session", "teammate", "harness", "chat", "replace", "route", "bootId"])
       request = { ...common, op, input: { actor: actorRef(i["actor"]), session: nameText(i["session"]), teammate: nameText(i["teammate"]),
         harness: choice(i["harness"], CHAT_KINDS), chat: normalized(i["chat"], "key"), replace: boolean(i["replace"]),
-        route: nullable(i["route"], text) } }
+        route: nullable(i["route"], text), bootId: nullable(i["bootId"], bootIdText) } }
+      break
+    }
+    case "leave": {
+      const i = parseObject(o["input"], ["actor", "handoff", "chat"])
+      const handoff = nullable(i["handoff"], text)
+      if (handoff !== null && !handoff.startsWith("/")) fail(OperationCode.InvalidRequest, "handoff path must be absolute")
+      const chat = nullable(i["chat"], (value) => normalized(value, "key"))
+      if (chat !== null && handoff !== null) fail(OperationCode.InvalidRequest, "a chat end stores no handoff")
+      request = { ...common, op, input: { actor: actorRef(i["actor"]), handoff, chat } }
       break
     }
     case "rename": {
@@ -399,14 +413,18 @@ function digitText(value: unknown): string {
   return result
 }
 
+function bootIdText(value: unknown): string {
+  const bootId = text(value)
+  if (!/^[0-9a-f-]{36}$/i.test(bootId)) fail(OperationCode.InvalidRequest, "invalid boot ID")
+  return bootId
+}
+
 /** The server generation part of the evidence. Malformed input is a request error, never an inferred identity. */
 export function tmuxServerEvidence(value: unknown): TmuxServerEvidenceV1 {
   const server = parseObject(value, ["socketPath", "bootId", "pid", "startTime"])
   const socketPath = text(server["socketPath"])
   if (!socketPath.startsWith("/")) fail(OperationCode.InvalidRequest, "socket path must be absolute")
-  const bootId = text(server["bootId"])
-  if (!/^[0-9a-f-]{36}$/i.test(bootId)) fail(OperationCode.InvalidRequest, "invalid boot ID")
-  return { socketPath, bootId, pid: sequence(server["pid"], 1), startTime: digitText(server["startTime"]) }
+  return { socketPath, bootId: bootIdText(server["bootId"]), pid: sequence(server["pid"], 1), startTime: digitText(server["startTime"]) }
 }
 
 /** Exact TASK-18 evidence. Anything malformed is an invalid request, never an inferred identity. */

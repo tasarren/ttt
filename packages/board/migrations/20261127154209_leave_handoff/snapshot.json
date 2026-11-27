@@ -1,0 +1,2936 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "id": "ca134639-23c2-498a-839d-a8e676de54fe",
+  "prevIds": [
+    "e3511750-770a-4960-a809-99d303c13726"
+  ],
+  "ddl": [
+    {
+      "name": "deliveries",
+      "entityType": "tables"
+    },
+    {
+      "name": "idle_streaks",
+      "entityType": "tables"
+    },
+    {
+      "name": "import_ledger",
+      "entityType": "tables"
+    },
+    {
+      "name": "layouts",
+      "entityType": "tables"
+    },
+    {
+      "name": "mailbox_sequences",
+      "entityType": "tables"
+    },
+    {
+      "name": "message_recipients",
+      "entityType": "tables"
+    },
+    {
+      "name": "messages",
+      "entityType": "tables"
+    },
+    {
+      "name": "operation_result_bodies",
+      "entityType": "tables"
+    },
+    {
+      "name": "operation_results",
+      "entityType": "tables"
+    },
+    {
+      "name": "receipts",
+      "entityType": "tables"
+    },
+    {
+      "name": "runtime_bindings",
+      "entityType": "tables"
+    },
+    {
+      "name": "session_records",
+      "entityType": "tables"
+    },
+    {
+      "name": "sessions",
+      "entityType": "tables"
+    },
+    {
+      "name": "store_meta",
+      "entityType": "tables"
+    },
+    {
+      "name": "teammates",
+      "entityType": "tables"
+    },
+    {
+      "name": "threads",
+      "entityType": "tables"
+    },
+    {
+      "name": "tmux_session_bindings",
+      "entityType": "tables"
+    },
+    {
+      "name": "waits",
+      "entityType": "tables"
+    },
+    {
+      "table": "deliveries",
+      "name": "message_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "deliveries",
+      "name": "recipient_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "deliveries",
+      "name": "priority",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "deliveries",
+      "name": "batch_ms",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "deliveries",
+      "name": "retry_ms",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "deliveries",
+      "name": "attempts",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "deliveries",
+      "name": "token",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "deliveries",
+      "name": "binding_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "idle_streaks",
+      "name": "teammate_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "idle_streaks",
+      "name": "count",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "idle_streaks",
+      "name": "boot_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "idle_streaks",
+      "name": "uptime_ms",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "idle_streaks",
+      "name": "wall_ms",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "import_ledger",
+      "name": "id",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "import_ledger",
+      "name": "imported_at",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "import_ledger",
+      "name": "source_digest",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "import_ledger",
+      "name": "source_manifest",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "import_ledger",
+      "name": "identity_mapping",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "import_ledger",
+      "name": "report",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "layouts",
+      "name": "name",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "layouts",
+      "name": "version",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "layouts",
+      "name": "revision",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "layouts",
+      "name": "content",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "layouts",
+      "name": "data",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "layouts",
+      "name": "source_session",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "layouts",
+      "name": "created_at",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "layouts",
+      "name": "updated_at",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "mailbox_sequences",
+      "name": "teammate_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "mailbox_sequences",
+      "name": "next_seq",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "message_recipients",
+      "name": "message_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "message_recipients",
+      "name": "position",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "message_recipients",
+      "name": "teammate_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "messages",
+      "name": "store_seq",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": true,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "messages",
+      "name": "id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "messages",
+      "name": "thread_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "messages",
+      "name": "sender_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "messages",
+      "name": "created_at",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "messages",
+      "name": "kind",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "messages",
+      "name": "priority",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "messages",
+      "name": "reply_expected",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "messages",
+      "name": "in_reply_to",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "messages",
+      "name": "subject",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "messages",
+      "name": "replace_key",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "messages",
+      "name": "expires_at",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "messages",
+      "name": "body",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "messages",
+      "name": "body_bytes",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "messages",
+      "name": "body_sha256",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "messages",
+      "name": "source_meta",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "operation_result_bodies",
+      "name": "request_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "operation_result_bodies",
+      "name": "position",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "operation_result_bodies",
+      "name": "message_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "operation_results",
+      "name": "request_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "operation_results",
+      "name": "incarnation",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "operation_results",
+      "name": "op",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "operation_results",
+      "name": "actor_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "operation_results",
+      "name": "input_version",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "operation_results",
+      "name": "result_version",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "operation_results",
+      "name": "request",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "operation_results",
+      "name": "result",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "operation_results",
+      "name": "previous_request_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "operation_results",
+      "name": "committed_at",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "receipts",
+      "name": "message_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "receipts",
+      "name": "recipient_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "receipts",
+      "name": "state",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "receipts",
+      "name": "mailbox_seq",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "receipts",
+      "name": "enqueued_at",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "receipts",
+      "name": "notified_at",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "receipts",
+      "name": "wake_warned_at",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "receipts",
+      "name": "read_at",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "receipts",
+      "name": "acked_at",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "receipts",
+      "name": "cancelled_at",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "receipts",
+      "name": "superseded_at",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "receipts",
+      "name": "ack_note",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "receipts",
+      "name": "superseded_by",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "receipts",
+      "name": "read_by_session",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "receipts",
+      "name": "read_by_window",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "receipts",
+      "name": "acked_by_session",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "receipts",
+      "name": "acked_by_window",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "receipts",
+      "name": "cancelled_by_session",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "receipts",
+      "name": "cancelled_by_window",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "receipts",
+      "name": "source_record",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "teammate_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "kind",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "descriptor",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "active",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "created_at",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "route",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "boot_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "session_records",
+      "name": "session",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "session_records",
+      "name": "version",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "session_records",
+      "name": "revision",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "session_records",
+      "name": "content",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "session_records",
+      "name": "data",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "session_records",
+      "name": "created_at",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "session_records",
+      "name": "updated_at",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "sessions",
+      "name": "id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "sessions",
+      "name": "name",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "sessions",
+      "name": "name_key",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "sessions",
+      "name": "created_at",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "store_meta",
+      "name": "id",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "store_meta",
+      "name": "schema_version",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "store_meta",
+      "name": "min_reader_version",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "store_meta",
+      "name": "schema_digest",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "store_meta",
+      "name": "incarnation",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "store_meta",
+      "name": "created_at",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "store_meta",
+      "name": "write_count",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "teammates",
+      "name": "id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "teammates",
+      "name": "session_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "teammates",
+      "name": "name",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "teammates",
+      "name": "name_key",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "teammates",
+      "name": "origin",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "teammates",
+      "name": "created_at",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "teammates",
+      "name": "previous_name",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "teammates",
+      "name": "previous_name_key",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "teammates",
+      "name": "handoff_path",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "threads",
+      "name": "id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "threads",
+      "name": "creator_session_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "threads",
+      "name": "subject",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "threads",
+      "name": "created_at",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "threads",
+      "name": "state",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "'open'",
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "threads",
+      "name": "closed_at",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "threads",
+      "name": "closed_by",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "threads",
+      "name": "root_sender_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "session_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "descriptor",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "session_object_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "session_created",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "active",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "created_at",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "actor_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "kind",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "thread_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "opened_by",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "audience",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "policy",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "duration_ms",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "boot_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "uptime_deadline_ms",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "wall_deadline_ms",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "claim",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "generation",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "state",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "reason",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "waits",
+      "name": "arrival_request_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "deliveries",
+      "name": "deliveries_recipient",
+      "columns": [
+        {
+          "value": "recipient_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "deliveries",
+      "name": "deliveries_token",
+      "columns": [
+        {
+          "value": "token",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "messages",
+      "name": "messages_thread_order",
+      "columns": [
+        {
+          "value": "thread_id",
+          "isExpression": false
+        },
+        {
+          "value": "created_at",
+          "isExpression": false
+        },
+        {
+          "value": "id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "messages",
+      "name": "messages_replacement",
+      "columns": [
+        {
+          "value": "sender_id",
+          "isExpression": false
+        },
+        {
+          "value": "replace_key",
+          "isExpression": false
+        },
+        {
+          "value": "store_seq",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": "\"messages\".\"replace_key\" is not null",
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "messages",
+      "name": "messages_expiry",
+      "columns": [
+        {
+          "value": "expires_at",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": "\"messages\".\"expires_at\" is not null",
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "operation_result_bodies",
+      "name": "operation_result_bodies_message",
+      "columns": [
+        {
+          "value": "message_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "receipts",
+      "name": "receipts_mailbox",
+      "columns": [
+        {
+          "value": "recipient_id",
+          "isExpression": false
+        },
+        {
+          "value": "state",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "runtime_bindings_active_pane",
+      "columns": [
+        {
+          "value": "teammate_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": true,
+      "where": "\"runtime_bindings\".\"active\" = 1 and \"runtime_bindings\".\"kind\" = 'tmux'",
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "runtime_bindings_active_chat",
+      "columns": [
+        {
+          "value": "teammate_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": true,
+      "where": "\"runtime_bindings\".\"active\" = 1 and \"runtime_bindings\".\"kind\" <> 'tmux'",
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "runtime_bindings_active_descriptor",
+      "columns": [
+        {
+          "value": "kind",
+          "isExpression": false
+        },
+        {
+          "value": "descriptor",
+          "isExpression": false
+        }
+      ],
+      "isUnique": true,
+      "where": "\"runtime_bindings\".\"active\" = 1",
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "teammates",
+      "name": "teammates_previous_name",
+      "columns": [
+        {
+          "value": "session_id",
+          "isExpression": false
+        },
+        {
+          "value": "previous_name_key",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": "\"teammates\".\"previous_name_key\" is not null",
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "threads",
+      "name": "threads_open",
+      "columns": [
+        {
+          "value": "creator_session_id",
+          "isExpression": false
+        },
+        {
+          "value": "created_at",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": "\"threads\".\"state\" = 'open'",
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "tmux_session_bindings_active_session",
+      "columns": [
+        {
+          "value": "session_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": true,
+      "where": "\"tmux_session_bindings\".\"active\" = 1",
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "tmux_session_bindings_active_descriptor",
+      "columns": [
+        {
+          "value": "descriptor",
+          "isExpression": false
+        }
+      ],
+      "isUnique": true,
+      "where": "\"tmux_session_bindings\".\"active\" = 1",
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "waits",
+      "name": "waits_actor",
+      "columns": [
+        {
+          "value": "actor_id",
+          "isExpression": false
+        },
+        {
+          "value": "state",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "waits",
+      "name": "waits_claim",
+      "columns": [
+        {
+          "value": "claim",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "deliveries",
+      "name": "fk_deliveries_binding_id_runtime_bindings_id_fk",
+      "columns": [
+        "binding_id"
+      ],
+      "tableTo": "runtime_bindings",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "deliveries",
+      "name": "deliveries_receipt_fk",
+      "columns": [
+        "message_id",
+        "recipient_id"
+      ],
+      "tableTo": "receipts",
+      "columnsTo": [
+        "message_id",
+        "recipient_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": true,
+      "entityType": "fks"
+    },
+    {
+      "table": "idle_streaks",
+      "name": "fk_idle_streaks_teammate_id_teammates_id_fk",
+      "columns": [
+        "teammate_id"
+      ],
+      "tableTo": "teammates",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "mailbox_sequences",
+      "name": "fk_mailbox_sequences_teammate_id_teammates_id_fk",
+      "columns": [
+        "teammate_id"
+      ],
+      "tableTo": "teammates",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "message_recipients",
+      "name": "fk_message_recipients_message_id_messages_id_fk",
+      "columns": [
+        "message_id"
+      ],
+      "tableTo": "messages",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "message_recipients",
+      "name": "fk_message_recipients_teammate_id_teammates_id_fk",
+      "columns": [
+        "teammate_id"
+      ],
+      "tableTo": "teammates",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "messages",
+      "name": "fk_messages_thread_id_threads_id_fk",
+      "columns": [
+        "thread_id"
+      ],
+      "tableTo": "threads",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "messages",
+      "name": "fk_messages_sender_id_teammates_id_fk",
+      "columns": [
+        "sender_id"
+      ],
+      "tableTo": "teammates",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "operation_result_bodies",
+      "name": "fk_operation_result_bodies_request_id_operation_results_request_id_fk",
+      "columns": [
+        "request_id"
+      ],
+      "tableTo": "operation_results",
+      "columnsTo": [
+        "request_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "operation_result_bodies",
+      "name": "fk_operation_result_bodies_message_id_messages_id_fk",
+      "columns": [
+        "message_id"
+      ],
+      "tableTo": "messages",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "operation_results",
+      "name": "fk_operation_results_actor_id_teammates_id_fk",
+      "columns": [
+        "actor_id"
+      ],
+      "tableTo": "teammates",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "operation_results",
+      "name": "fk_operation_results_previous_request_id_operation_results_request_id_fk",
+      "columns": [
+        "previous_request_id"
+      ],
+      "tableTo": "operation_results",
+      "columnsTo": [
+        "request_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "receipts",
+      "name": "receipts_recipient_fk",
+      "columns": [
+        "message_id",
+        "recipient_id"
+      ],
+      "tableTo": "message_recipients",
+      "columnsTo": [
+        "message_id",
+        "teammate_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": true,
+      "entityType": "fks"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "fk_runtime_bindings_teammate_id_teammates_id_fk",
+      "columns": [
+        "teammate_id"
+      ],
+      "tableTo": "teammates",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "teammates",
+      "name": "fk_teammates_session_id_sessions_id_fk",
+      "columns": [
+        "session_id"
+      ],
+      "tableTo": "sessions",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "threads",
+      "name": "fk_threads_creator_session_id_sessions_id_fk",
+      "columns": [
+        "creator_session_id"
+      ],
+      "tableTo": "sessions",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "threads",
+      "name": "fk_threads_closed_by_teammates_id_fk",
+      "columns": [
+        "closed_by"
+      ],
+      "tableTo": "teammates",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "threads",
+      "name": "fk_threads_root_sender_id_teammates_id_fk",
+      "columns": [
+        "root_sender_id"
+      ],
+      "tableTo": "teammates",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "fk_tmux_session_bindings_session_id_sessions_id_fk",
+      "columns": [
+        "session_id"
+      ],
+      "tableTo": "sessions",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "waits",
+      "name": "fk_waits_actor_id_teammates_id_fk",
+      "columns": [
+        "actor_id"
+      ],
+      "tableTo": "teammates",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "waits",
+      "name": "fk_waits_thread_id_threads_id_fk",
+      "columns": [
+        "thread_id"
+      ],
+      "tableTo": "threads",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "waits",
+      "name": "fk_waits_opened_by_operation_results_request_id_fk",
+      "columns": [
+        "opened_by"
+      ],
+      "tableTo": "operation_results",
+      "columnsTo": [
+        "request_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "waits",
+      "name": "fk_waits_arrival_request_id_operation_results_request_id_fk",
+      "columns": [
+        "arrival_request_id"
+      ],
+      "tableTo": "operation_results",
+      "columnsTo": [
+        "request_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "deliveries",
+      "name": "deliveries_pk",
+      "columns": [
+        "message_id",
+        "recipient_id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "message_recipients",
+      "name": "message_recipients_pk",
+      "columns": [
+        "message_id",
+        "position"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "operation_result_bodies",
+      "name": "operation_result_bodies_pk",
+      "columns": [
+        "request_id",
+        "position"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "receipts",
+      "name": "receipts_pk",
+      "columns": [
+        "message_id",
+        "recipient_id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "idle_streaks",
+      "name": "idle_streaks_pk",
+      "columns": [
+        "teammate_id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "import_ledger",
+      "name": "import_ledger_pk",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "layouts",
+      "name": "layouts_pk",
+      "columns": [
+        "name"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "mailbox_sequences",
+      "name": "mailbox_sequences_pk",
+      "columns": [
+        "teammate_id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "messages",
+      "name": "messages_pk",
+      "columns": [
+        "store_seq"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "operation_results",
+      "name": "operation_results_pk",
+      "columns": [
+        "request_id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "runtime_bindings_pk",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "session_records",
+      "name": "session_records_pk",
+      "columns": [
+        "session"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "sessions",
+      "name": "sessions_pk",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "store_meta",
+      "name": "store_meta_pk",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "teammates",
+      "name": "teammates_pk",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "threads",
+      "name": "threads_pk",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "tmux_session_bindings_pk",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "waits",
+      "name": "waits_pk",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "message_recipients",
+      "name": "message_recipients_teammate",
+      "columns": [
+        "message_id",
+        "teammate_id"
+      ],
+      "nameExplicit": true,
+      "entityType": "uniques"
+    },
+    {
+      "table": "teammates",
+      "name": "teammates_session_name_key",
+      "columns": [
+        "session_id",
+        "name_key"
+      ],
+      "nameExplicit": true,
+      "entityType": "uniques"
+    },
+    {
+      "table": "messages",
+      "name": "messages_id_unique",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "uniques"
+    },
+    {
+      "table": "operation_results",
+      "name": "operation_results_previous_request_id_unique",
+      "columns": [
+        "previous_request_id"
+      ],
+      "nameExplicit": false,
+      "entityType": "uniques"
+    },
+    {
+      "table": "sessions",
+      "name": "sessions_name_key_unique",
+      "columns": [
+        "name_key"
+      ],
+      "nameExplicit": false,
+      "entityType": "uniques"
+    },
+    {
+      "table": "waits",
+      "name": "waits_opened_by_unique",
+      "columns": [
+        "opened_by"
+      ],
+      "nameExplicit": false,
+      "entityType": "uniques"
+    },
+    {
+      "table": "deliveries",
+      "name": "deliveries_priority",
+      "value": "\"priority\" in ('normal', 'urgent')",
+      "entityType": "checks"
+    },
+    {
+      "table": "deliveries",
+      "name": "deliveries_numbers",
+      "value": "\"batch_ms\" >= 0 and \"attempts\" >= 0 and (\"retry_ms\" is null or \"retry_ms\" >= 0)",
+      "entityType": "checks"
+    },
+    {
+      "table": "deliveries",
+      "name": "deliveries_attempt",
+      "value": "(\"token\" is null) = (\"binding_id\" is null)",
+      "entityType": "checks"
+    },
+    {
+      "table": "idle_streaks",
+      "name": "idle_streaks_key",
+      "value": "\"teammate_id\" is not null",
+      "entityType": "checks"
+    },
+    {
+      "table": "idle_streaks",
+      "name": "idle_streaks_count",
+      "value": "\"count\" >= 0",
+      "entityType": "checks"
+    },
+    {
+      "table": "import_ledger",
+      "name": "import_ledger_singleton",
+      "value": "\"id\" = 1",
+      "entityType": "checks"
+    },
+    {
+      "table": "import_ledger",
+      "name": "import_ledger_imported_at",
+      "value": "\"imported_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "import_ledger",
+      "name": "import_ledger_source_digest",
+      "value": "length(\"source_digest\") = 64 and \"source_digest\" not glob '*[^0-9a-f]*'",
+      "entityType": "checks"
+    },
+    {
+      "table": "layouts",
+      "name": "layouts_key",
+      "value": "\"name\" is not null",
+      "entityType": "checks"
+    },
+    {
+      "table": "layouts",
+      "name": "layouts_name",
+      "value": "\"name\" <> '' and \"name\" not glob '*[^A-Za-z0-9_-]*'",
+      "entityType": "checks"
+    },
+    {
+      "table": "layouts",
+      "name": "layouts_version",
+      "value": "\"version\" = 1",
+      "entityType": "checks"
+    },
+    {
+      "table": "layouts",
+      "name": "layouts_revision",
+      "value": "\"revision\" >= 1",
+      "entityType": "checks"
+    },
+    {
+      "table": "layouts",
+      "name": "layouts_content",
+      "value": "\"content\" <> ''",
+      "entityType": "checks"
+    },
+    {
+      "table": "layouts",
+      "name": "layouts_data",
+      "value": "\"data\" <> ''",
+      "entityType": "checks"
+    },
+    {
+      "table": "layouts",
+      "name": "layouts_source_session",
+      "value": "\"source_session\" is null or \"source_session\" <> ''",
+      "entityType": "checks"
+    },
+    {
+      "table": "layouts",
+      "name": "layouts_created_at",
+      "value": "\"created_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "layouts",
+      "name": "layouts_updated_at",
+      "value": "\"updated_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "mailbox_sequences",
+      "name": "mailbox_sequences_key",
+      "value": "\"teammate_id\" is not null",
+      "entityType": "checks"
+    },
+    {
+      "table": "mailbox_sequences",
+      "name": "mailbox_sequences_next_seq",
+      "value": "\"next_seq\" > 0",
+      "entityType": "checks"
+    },
+    {
+      "table": "message_recipients",
+      "name": "message_recipients_position",
+      "value": "\"position\" >= 0",
+      "entityType": "checks"
+    },
+    {
+      "table": "messages",
+      "name": "messages_kind",
+      "value": "\"kind\" in ('message', 'reply', 'broadcast')",
+      "entityType": "checks"
+    },
+    {
+      "table": "messages",
+      "name": "messages_priority",
+      "value": "\"priority\" in ('normal', 'urgent')",
+      "entityType": "checks"
+    },
+    {
+      "table": "messages",
+      "name": "messages_reply_expected",
+      "value": "\"reply_expected\" in (0, 1)",
+      "entityType": "checks"
+    },
+    {
+      "table": "messages",
+      "name": "messages_replace_key",
+      "value": "\"replace_key\" <> ''",
+      "entityType": "checks"
+    },
+    {
+      "table": "messages",
+      "name": "messages_created_at",
+      "value": "\"created_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "messages",
+      "name": "messages_expires_at",
+      "value": "\"expires_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "messages",
+      "name": "messages_body_bytes",
+      "value": "\"body_bytes\" >= 0",
+      "entityType": "checks"
+    },
+    {
+      "table": "messages",
+      "name": "messages_body_sha256",
+      "value": "length(\"body_sha256\") = 64 and \"body_sha256\" not glob '*[^0-9a-f]*'",
+      "entityType": "checks"
+    },
+    {
+      "table": "operation_result_bodies",
+      "name": "operation_result_bodies_position",
+      "value": "\"position\" >= 0",
+      "entityType": "checks"
+    },
+    {
+      "table": "operation_results",
+      "name": "operation_results_key",
+      "value": "\"request_id\" is not null",
+      "entityType": "checks"
+    },
+    {
+      "table": "operation_results",
+      "name": "operation_results_op",
+      "value": "\"op\" in ('send', 'reply', 'broadcast', 'read', 'ack', 'ack-all', 'cancel', 'wait', 'wait-finish', 'wait-claim')",
+      "entityType": "checks"
+    },
+    {
+      "table": "operation_results",
+      "name": "operation_results_committed_at",
+      "value": "\"committed_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "receipts",
+      "name": "receipts_state",
+      "value": "\"state\" in ('unread', 'read', 'acked', 'superseded', 'cancelled')",
+      "entityType": "checks"
+    },
+    {
+      "table": "receipts",
+      "name": "receipts_mailbox_seq",
+      "value": "\"source_record\" is not null or (\"mailbox_seq\" is not null and \"mailbox_seq\" > 0)",
+      "entityType": "checks"
+    },
+    {
+      "table": "receipts",
+      "name": "receipts_enqueued_at",
+      "value": "\"enqueued_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "receipts",
+      "name": "receipts_notified_at",
+      "value": "\"notified_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "receipts",
+      "name": "receipts_wake_warned_at",
+      "value": "\"wake_warned_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "receipts",
+      "name": "receipts_read_at",
+      "value": "\"read_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "receipts",
+      "name": "receipts_acked_at",
+      "value": "\"acked_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "receipts",
+      "name": "receipts_cancelled_at",
+      "value": "\"cancelled_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "receipts",
+      "name": "receipts_superseded_at",
+      "value": "\"superseded_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "receipts",
+      "name": "receipts_read_by",
+      "value": "(\"read_by_session\" is null) = (\"read_by_window\" is null)",
+      "entityType": "checks"
+    },
+    {
+      "table": "receipts",
+      "name": "receipts_acked_by",
+      "value": "(\"acked_by_session\" is null) = (\"acked_by_window\" is null)",
+      "entityType": "checks"
+    },
+    {
+      "table": "receipts",
+      "name": "receipts_cancelled_by",
+      "value": "(\"cancelled_by_session\" is null) = (\"cancelled_by_window\" is null)",
+      "entityType": "checks"
+    },
+    {
+      "table": "receipts",
+      "name": "receipts_state_facts",
+      "value": "\"source_record\" is not null or case \"state\"\n    when 'read' then \"read_at\" is not null\n    when 'acked' then \"acked_at\" is not null\n    when 'cancelled' then \"cancelled_at\" is not null\n    when 'superseded' then \"superseded_at\" is not null\n    else 1 end",
+      "entityType": "checks"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "runtime_bindings_key",
+      "value": "\"id\" is not null",
+      "entityType": "checks"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "runtime_bindings_kind",
+      "value": "\"kind\" in ('tmux', 'claude', 'codex', 'opencode', 'antigravity', 'shell')",
+      "entityType": "checks"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "runtime_bindings_descriptor",
+      "value": "\"descriptor\" <> ''",
+      "entityType": "checks"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "runtime_bindings_active",
+      "value": "\"active\" in (0, 1)",
+      "entityType": "checks"
+    },
+    {
+      "table": "runtime_bindings",
+      "name": "runtime_bindings_created_at",
+      "value": "\"created_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "session_records",
+      "name": "session_records_key",
+      "value": "\"session\" is not null",
+      "entityType": "checks"
+    },
+    {
+      "table": "session_records",
+      "name": "session_records_session",
+      "value": "\"session\" <> '' and \"session\" not glob '*[^A-Za-z0-9_-]*'",
+      "entityType": "checks"
+    },
+    {
+      "table": "session_records",
+      "name": "session_records_version",
+      "value": "\"version\" = 1",
+      "entityType": "checks"
+    },
+    {
+      "table": "session_records",
+      "name": "session_records_revision",
+      "value": "\"revision\" >= 1",
+      "entityType": "checks"
+    },
+    {
+      "table": "session_records",
+      "name": "session_records_content",
+      "value": "\"content\" <> ''",
+      "entityType": "checks"
+    },
+    {
+      "table": "session_records",
+      "name": "session_records_data",
+      "value": "\"data\" <> ''",
+      "entityType": "checks"
+    },
+    {
+      "table": "session_records",
+      "name": "session_records_created_at",
+      "value": "\"created_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "session_records",
+      "name": "session_records_updated_at",
+      "value": "\"updated_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "sessions",
+      "name": "sessions_key",
+      "value": "\"id\" is not null",
+      "entityType": "checks"
+    },
+    {
+      "table": "sessions",
+      "name": "sessions_name",
+      "value": "\"name\" <> '' and \"name\" not glob '*[^A-Za-z0-9_-]*'",
+      "entityType": "checks"
+    },
+    {
+      "table": "sessions",
+      "name": "sessions_name_key",
+      "value": "\"name_key\" = lower(\"name\")",
+      "entityType": "checks"
+    },
+    {
+      "table": "sessions",
+      "name": "sessions_created_at",
+      "value": "\"created_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "store_meta",
+      "name": "store_meta_singleton",
+      "value": "\"id\" = 1",
+      "entityType": "checks"
+    },
+    {
+      "table": "store_meta",
+      "name": "store_meta_schema_digest",
+      "value": "length(\"schema_digest\") = 64 and \"schema_digest\" not glob '*[^0-9a-f]*'",
+      "entityType": "checks"
+    },
+    {
+      "table": "store_meta",
+      "name": "store_meta_created_at",
+      "value": "\"created_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "store_meta",
+      "name": "store_meta_write_count",
+      "value": "\"write_count\" >= 0",
+      "entityType": "checks"
+    },
+    {
+      "table": "teammates",
+      "name": "teammates_key",
+      "value": "\"id\" is not null",
+      "entityType": "checks"
+    },
+    {
+      "table": "teammates",
+      "name": "teammates_name",
+      "value": "\"name\" <> '' and \"name\" not glob '*[^A-Za-z0-9_-]*'",
+      "entityType": "checks"
+    },
+    {
+      "table": "teammates",
+      "name": "teammates_name_key",
+      "value": "\"name_key\" = lower(\"name\")",
+      "entityType": "checks"
+    },
+    {
+      "table": "teammates",
+      "name": "teammates_origin",
+      "value": "\"origin\" in ('tmux', 'native', 'imported')",
+      "entityType": "checks"
+    },
+    {
+      "table": "teammates",
+      "name": "teammates_created_at",
+      "value": "\"created_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "teammates",
+      "name": "teammates_previous_name",
+      "value": "(\"previous_name\" is null and \"previous_name_key\" is null)\n    or (\"previous_name\" <> '' and \"previous_name\" not glob '*[^A-Za-z0-9_-]*' and \"previous_name_key\" = lower(\"previous_name\"))",
+      "entityType": "checks"
+    },
+    {
+      "table": "threads",
+      "name": "threads_key",
+      "value": "\"id\" is not null",
+      "entityType": "checks"
+    },
+    {
+      "table": "threads",
+      "name": "threads_created_at",
+      "value": "\"created_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "threads",
+      "name": "threads_state",
+      "value": "\"state\" in ('open', 'closed')",
+      "entityType": "checks"
+    },
+    {
+      "table": "threads",
+      "name": "threads_closed_at",
+      "value": "\"closed_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "threads",
+      "name": "threads_closed",
+      "value": "(\"state\" = 'closed') = (\"closed_at\" is not null) and (\"closed_at\" is null) = (\"closed_by\" is null)",
+      "entityType": "checks"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "tmux_session_bindings_key",
+      "value": "\"id\" is not null",
+      "entityType": "checks"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "tmux_session_bindings_descriptor",
+      "value": "\"descriptor\" <> ''",
+      "entityType": "checks"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "tmux_session_bindings_object",
+      "value": "\"session_object_id\" <> ''",
+      "entityType": "checks"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "tmux_session_bindings_created",
+      "value": "\"session_created\" <> ''",
+      "entityType": "checks"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "tmux_session_bindings_active",
+      "value": "\"active\" in (0, 1)",
+      "entityType": "checks"
+    },
+    {
+      "table": "tmux_session_bindings",
+      "name": "tmux_session_bindings_created_at",
+      "value": "\"created_at\" glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'",
+      "entityType": "checks"
+    },
+    {
+      "table": "waits",
+      "name": "waits_key",
+      "value": "\"id\" is not null",
+      "entityType": "checks"
+    },
+    {
+      "table": "waits",
+      "name": "waits_kind",
+      "value": "\"kind\" in ('any', 'thread')",
+      "entityType": "checks"
+    },
+    {
+      "table": "waits",
+      "name": "waits_thread",
+      "value": "(\"kind\" = 'thread') = (\"thread_id\" is not null)",
+      "entityType": "checks"
+    },
+    {
+      "table": "waits",
+      "name": "waits_state",
+      "value": "\"state\" in ('active', 'arrived', 'timed-out', 'interrupted')",
+      "entityType": "checks"
+    },
+    {
+      "table": "waits",
+      "name": "waits_policy",
+      "value": "\"policy\" in ('default', 'explicit', 'send')",
+      "entityType": "checks"
+    },
+    {
+      "table": "waits",
+      "name": "waits_terminal_claim",
+      "value": "\"state\" = 'active' or \"claim\" is null",
+      "entityType": "checks"
+    },
+    {
+      "table": "waits",
+      "name": "waits_reason",
+      "value": "\"reason\" is null or \"state\" = 'interrupted'",
+      "entityType": "checks"
+    },
+    {
+      "table": "waits",
+      "name": "waits_arrival",
+      "value": "(\"state\" = 'arrived') = (\"arrival_request_id\" is not null)",
+      "entityType": "checks"
+    },
+    {
+      "table": "waits",
+      "name": "waits_numbers",
+      "value": "\"duration_ms\" > 0 and \"generation\" >= 0",
+      "entityType": "checks"
+    }
+  ],
+  "renames": []
+}

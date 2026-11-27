@@ -19,6 +19,11 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 - `ttt join` from a pane of the joined session binds that tmux session to it.
 - `ttt teammate list [--session S | --all] [--json]`: `NAME  HARNESS  WINDOW` per teammate; `-` for no
   joined chat or no live pane. It needs no join, so an owner shell can list too.
+- `ttt leave [--handoff PATH]` ends the teammate's chat and pane bindings and clears the pane stamp.
+  The next join that binds the teammate prints `handoff: PATH` once. `ttt setup claude` adds a
+  `SessionEnd` hook that ends only the chat binding. Store schema 8 adds the handoff path and a boot ID
+  per chat binding; the daemon upgrades older stores on start.
+- A plain `ttt join` takes a teammate whose chat joined before the last reboot.
 
 ### Changed
 
