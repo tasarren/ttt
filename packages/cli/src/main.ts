@@ -53,7 +53,7 @@ Shell-quote bodies, ACK notes, and subjects. -- ends options, not shell parsing.
 Normal messages are queued; a target gets one notification per burst and reads the batch with "ttt read".
 ACK is for messages that need no reply. Cancel retracts your message from recipients who had not read it.
 Identity comes from "ttt join" (chat ID) or the registered tmux pane. Targets are NAME, or SESSION:NAME
-in another session. send --all reaches every teammate with a pane in your session except you and W-N names.
+in another session. send --all reaches every teammate of your session except you and W-N names.
 Admin commands: ttt help admin. Settings: ~/.ttt/config.jsonc`
 
 export const ADMIN_USAGE = `ttt admin commands

@@ -17,7 +17,7 @@ import { press, type } from "./typing.ts"
 const viewOf = (ctx: TmuxVerbContext): ViewContext => ({
   settings: ctx.settings,
   tmux: ctx.tmux,
-  session: ctx.session ?? "",
+  session: ctx.session,
   windowName: ctx.self?.windowName ?? "",
   senderName: ctx.self?.windowName ?? "",
 })

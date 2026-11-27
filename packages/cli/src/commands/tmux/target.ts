@@ -13,15 +13,9 @@ export interface PaneTarget {
   live: LivePane[]
 }
 
-/** The session these verbs act on: `--session` or the one we run in. */
-export function requireSession(ctx: TmuxVerbContext): string {
-  if (ctx.session === undefined) throw usageError("not inside tmux; add --session NAME after the verb")
-  return ctx.session
-}
-
 /** `NAME` -> the pane stamped NAME in the session (the same truth notify and capture use). */
 export async function resolveAgentTarget(ctx: TmuxVerbContext, name: string): Promise<PaneTarget> {
-  const session = requireSession(ctx)
+  const session = ctx.session
   const live = (await ctx.tmux.inventory.listAllPanes()).filter((pane) => pane.session === session)
   const seat = resolveAgent(live, name)
   if (!seat) throw new CliError(`unknown target: ${session}:${name} (no registered agent; use NAME.N or %id for a pane)`)
@@ -30,7 +24,7 @@ export async function resolveAgentTarget(ctx: TmuxVerbContext, name: string): Pr
 
 /** `NAME`, `NAME.N` or `%id` -> one live pane in the session, with the agent seated there if any. */
 export async function resolvePaneTarget(ctx: TmuxVerbContext, text: string): Promise<PaneTarget> {
-  const session = requireSession(ctx)
+  const session = ctx.session
   const address = parsePaneAddress(text)
   if (address === undefined) throw usageError(`bad pane target ${JSON.stringify(text)}: use NAME, NAME.N or %id`)
   if (address.kind === "agent") return resolveAgentTarget(ctx, address.window)

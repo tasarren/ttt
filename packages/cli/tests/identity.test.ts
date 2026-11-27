@@ -22,7 +22,7 @@ import { sql } from "drizzle-orm"
 import type { LivePane } from "@ttt/tmux"
 import { DaemonConnection } from "../src/client/connection.ts"
 import { executeWithAbsenceProof } from "../src/client/identity.ts"
-import { dispose, seededHome, status, tempHome, ttt, tttEnv } from "./fixtures/daemon.ts"
+import { dispose, seededHome, status, tempHome, ttt, tttEnv, tttIn } from "./fixtures/daemon.ts"
 
 const exec = promisify(execFile)
 const CONFIG = "a".repeat(64)
@@ -478,11 +478,25 @@ test("ACC-48/51 a chat ID decides the caller; join refuses a held name without -
     // No process ancestry: a chat joined in Demo never crosses into the TMUX_PANE session A without the argument,
     // a new chat without TMUX_PANE must name its session, and a joined one stays in its own.
     await refused(2, /joined in Demo but TMUX_PANE %\d+ is in A/, inPane("s2"), "join", "--name", "Ann", "--replace")
-    await refused(2, /needs a SESSION without TMUX_PANE: ttt join SESSION --name Zoe/, chat("s9"), "join", "--name", "Zoe")
+    // T1: with no argument, pane or join, the project names the session: a worktree joins its main checkout's
+    // folder (odd characters become -), and a folder with no letter or digit gets a stable dir- hash.
+    const main = join(home, "my repo.x")
+    await mkdir(join(home, "..."))
+    await exec("git", ["init", "-q", main])
+    await exec("git", ["-C", main, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"])
+    await exec("git", ["-C", main, "worktree", "add", "-q", join(home, "wt")])
+    const joinIn = async(cwd: string, claude: string): Promise<string> => {
+      const done = await tttIn(cwd, home, chat(claude), "join", "--name", "Zoe")
+      assert.equal(done.code, 0, done.stderr)
+      return done.stdout
+    }
+    assert.equal(await joinIn(join(home, "wt"), "s9"), "joined as my-repo-x:Zoe\n")
+    assert.match(await joinIn(join(home, "..."), "s10"), /^joined as dir-[0-9a-f]{8}:Zoe\n$/)
     assert.match(await run(chat("s2"), "join", "--name", "Ann", "--replace"), /^already joined as Demo:Ann\n$/)
     // Inside the pane: no chat ID is pane A; chat s3 joins the pane's session under its own default name, and
     // joining the pane teammate itself keeps the pane binding (one pane plus one chat).
     assert.match(await run(inPane(""), "whoami"), /name: A/)
+    // TMUX_PANE beats the project (this checkout).
     assert.match(await run(inPane("s3"), "join"), /^joined as A:claude-s3\n$/)
     await run(inPane("s4"), "join", "--name", "A")
     assert.match(await run(inPane(""), "whoami"), /name: A/)

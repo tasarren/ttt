@@ -9,6 +9,7 @@ import { Tmux } from "@ttt/tmux"
 import { parseCommandArgs } from "../args.ts"
 import { CliError, usageError } from "../cli-error.ts"
 import { baseContext, closeContext, placeholder, query, seatClaim } from "../context.ts"
+import { pickSession } from "../session-name.ts"
 import { resolveSettings } from "../settings.ts"
 import type { Settings } from "../settings.ts"
 import { dispatch } from "./messages.ts"
@@ -18,9 +19,8 @@ const SAFE_FILE = /^[A-Za-z0-9_-]+$/
 const OPTIONS = { name: { type: "string" }, replace: { type: "boolean", default: false }, harness: { type: "string" } } as const
 
 /**
- * `ttt join [SESSION] [--name NAME] [--replace]`: binds this chat to a teammate (DEC-146). The session is the
- * argument, else the `TMUX_PANE` session, else the chat's joined session; a joined chat whose `TMUX_PANE` names
- * another session is refused without the argument. The teammate is `--name`, else one named from the chat. The pane
+ * `ttt join [SESSION] [--name NAME] [--replace]`: binds this chat to a teammate (DEC-146) in the `pickSession`
+ * session. The teammate is `--name`, else one named from the chat. The pane
  * teammate is never taken implicitly; `--replace` inside a pane of the session moves that pane to the teammate and
  * restamps it. A plain shell with no chat ID gets a new `TTT_CHAT` to export.
  */
@@ -48,12 +48,7 @@ export async function join(argv: string[], binPath: string): Promise<void> {
     }
     // TMUX_PANE only, never process ancestry: a harness service parents every agent command from its own pane.
     const here = settings.tmux.enabled ? await tmux.identity.detect(settings.currentPane).catch(() => null) : null
-    if (given === undefined && joined !== undefined && here !== null && here.session.toLowerCase() !== joined.name.toLowerCase()) {
-      throw new CliError(`this chat is joined in ${joined.name} but TMUX_PANE ${here.paneId} is in ${here.session}; name the session: ttt join SESSION --name NAME`, 2)
-    }
-    // A joined chat stays in its session; it cannot cross into another one by accident.
-    const session = given ?? here?.session ?? joined?.name
-    if (session === undefined) throw new CliError(`ttt join needs a SESSION without TMUX_PANE: ttt join SESSION --name ${values.name ?? "NAME"}`, 2)
+    const session = await pickSession(given, here ?? undefined, joined?.name)
     const teammate = values.name ?? defaultName(chat.harness, chat.chat)
     // `--replace` inside a pane of that session also moves this pane to the teammate.
     const pane = values.replace && here !== null && here.session.toLowerCase() === session.toLowerCase() ? here.paneId : null

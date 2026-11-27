@@ -14,6 +14,11 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 
 ### Changed
 
+- `ttt join` and `ttt tmux` verbs without a session use the project: the main checkout's folder name
+  (worktrees share it), else the current folder's, with other characters as `-`. `/`, `$HOME` and
+  names with no letter or digit get `dir-` and a path hash. The argument, `TMUX_PANE` and a joined chat
+  still come first. Outside tmux, join no longer needs `SESSION`.
+- `ttt send --all` reaches every teammate of the session, chat-only teammates included.
 - `ttt join` prints only `joined as SESSION:NAME` or `already joined as SESSION:NAME`: no teammate ID,
   chat ID or `pane not moved` line. A new shell chat still gets `export TTT_CHAT=...` first.
 - Commands run outside tmux no longer print `ttt: badge sync skipped: ...` when the session has no tmux

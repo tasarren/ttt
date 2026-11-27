@@ -8,6 +8,7 @@ import { join } from "node:path"
 
 import { CliError } from "./cli-error.ts"
 import { baseContext, closeContext, nativeContext } from "./context.ts"
+import { pickSession } from "./session-name.ts"
 import { resolveSettings } from "./settings.ts"
 import type { Settings } from "./settings.ts"
 
@@ -19,8 +20,8 @@ import type { Settings } from "./settings.ts"
 export interface TmuxVerbContext {
   settings: Settings
   tmux: Tmux
-  /** The session named by `--session`, else the one we run in, else undefined (outside tmux). */
-  session: string | undefined
+  /** `--session`, else the `pickSession` order down to the project name. */
+  session: string
   /** Our own pane and window when detectable; undefined outside tmux. */
   self: TmuxContext | undefined
   /** Path of this executable, used to build the normalize hook command. */
@@ -43,12 +44,12 @@ export async function createTmuxContext(sessionOverride: string | undefined, bin
   await tmux.requireVersion()
   // Outside tmux there is nothing to detect; `setup` is expected to run from there.
   const detected = await tmux.identity.detect(settings.currentPane).catch(() => undefined)
-  // A joined chat's session wins over TMUX_PANE: a harness service can hand its agents another session's pane.
   const joined = await chatSession(settings, tmux, binPath)
+  if (sessionOverride !== undefined && sessionOverride === (joined ?? detected?.session)) process.stderr.write("ttt: session is automatic here; omit --session.\n")
+  const session = await pickSession(sessionOverride, detected, joined)
+  // A pane in another session than the joined chat's is not this caller's seat.
   const self = joined === undefined || detected?.session === joined ? detected : undefined
-  const automatic = joined ?? self?.session
-  if (sessionOverride !== undefined && sessionOverride === automatic) process.stderr.write("ttt: session is automatic here; omit --session.\n")
-  return { settings, tmux, session: sessionOverride ?? automatic, self, binPath, version: TTT_VERSION }
+  return { settings, tmux, session, self, binPath, version: TTT_VERSION }
 }
 
 /** The session this process's joined chat belongs to; undefined with no chat, no store or no join. */

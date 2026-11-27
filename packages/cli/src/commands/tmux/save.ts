@@ -24,7 +24,6 @@ export const save: TmuxVerb = async(argv, ctx) => {
   const [name, ...extra] = positionals
   if (name === undefined || extra.length > 0) throw usageError("usage: ttt tmux save NAME [--force] [--session S]")
   const session = ctx.session
-  if (session === undefined) throw usageError("not inside tmux; add --session NAME after the verb")
   const tree = await ctx.tmux.inventory.tree(session)
   const stored = await withRecords(ctx.binPath, (call) => readSessionRecord(call, session))
   const record = stored === undefined ? undefined : parseSessionRecordText(stored.data, `session record ${stored.session}`)

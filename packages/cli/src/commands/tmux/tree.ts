@@ -10,7 +10,6 @@ const TREE_OPTIONS = { json: { type: "boolean", default: false } } as const
 export const tree: TmuxVerb = async(argv, ctx) => {
   const { values, positionals } = parseCommandArgs(argv, TREE_OPTIONS)
   if (positionals.length > 0) throw usageError("usage: ttt tmux tree [--json] [--session S]")
-  if (ctx.session === undefined) throw usageError("not inside tmux; add --session NAME after the verb")
   const found = await ctx.tmux.inventory.tree(ctx.session)
   process.stdout.write(values.json ? `${JSON.stringify(found, null, 2)}\n` : formatTree(found))
 }

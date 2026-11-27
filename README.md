@@ -234,9 +234,12 @@ A Claude Code, Codex, OpenCode v2 or Antigravity CLI (`agy`) chat, or a plain sh
      `CODEX_THREAD_ID`, `OPENCODE_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID` or `TTT_CHAT`). A plain shell with none gets a new
      `TTT_CHAT` ID and join prints `export TTT_CHAT=<id>`; run it with `eval "$(ttt join ...)"`.
    - Session: the argument, else the session of `TMUX_PANE`, else the session the chat already
-       joined, else refused. OpenCode strips `TMUX_PANE` from agent commands, so a new OpenCode chat
-       runs `ttt join SESSION --name NAME` once. A joined chat whose `TMUX_PANE` is in another session
-       is refused without the argument, so a stray pane variable never moves it across sessions.
+       joined, else the project: the main checkout's folder name (a git worktree joins its main
+       checkout's session), else the current folder's. Characters outside `A-Z a-z 0-9 _ -` become `-`;
+       `/`, `$HOME` or a name with no letter or digit gives `dir-` and 8 hex digits of the folder path's
+       hash. A chat started in another folder joins that folder's session. A joined chat whose `TMUX_PANE`
+       is in another session is refused without the argument, so a stray pane variable never moves it
+       across sessions.
    - Teammate: `--name`, else a new one named from the harness and a short chat ID, such as
      `codex-01a2`. Join never takes the pane teammate on its own.
    TTT creates missing sessions and teammates. Rejoining the same teammate keeps its binding and can
@@ -375,7 +378,7 @@ Ways to send something:
 | `ttt send TARGET [options] --file PATH` | Same, body read from a file. With neither `--` nor `--file`, the body is read from stdin. |
 | `ttt reply MESSAGE_ID [--to sender\|receiver\|both\|thread] [--reopen] [options] -- MESSAGE` | Reply in the same thread. Default audience is the original sender; `--to thread` reaches every participant. Open group threads with `send A B --subject`, continue with `--to thread`. A plain reply to a closed thread fails `THREAD_CLOSED` and changes nothing; `--reopen` reopens it and replies in one step (participants only, else `NOT_PARTICIPANT`). |
 | `ttt send TARGET TARGET... [options] -- MESSAGE` | One message, several recipients, one group thread. |
-| `ttt send --all [options] -- MESSAGE` | Target teammate names from tmux pane stamps in the sender's session. Skip the sender and scratch `W-N` names. To include chat-only teammates, list recipients by name without `--all`. |
+| `ttt send --all [options] -- MESSAGE` | Target every teammate of the sender's session, with or without a pane. Skip the sender and scratch `W-N` names. |
 
 Ways to catch up. Reading marks messages read; triage does not:
 
@@ -568,8 +571,8 @@ pinned tmux options, and unread badges, so agents and humans share one normalize
 Requires tmux 3.2 or newer. Restore creates the session or errors; it never reworks a session that
 already exists.
 
-`ttt tmux` verbs have their own composition root: no board, no sender identity. Outside tmux, add
-`--session NAME` after the verb (`ttt tmux tree --session S`).
+`ttt tmux` verbs have their own composition root: no board, no sender identity. They pick the session
+like `ttt join`; `--session NAME` after the verb overrides it (`ttt tmux tree --session S`).
 
 | Command | What it does |
 |---|---|
@@ -746,9 +749,8 @@ live windows and mailbox directories. A window named by its creator (`new-window
 keeps the name. The hook never stamps; the first ttt run inside registers the seat.
 
 `ttt send W-1 -- hi` to a window with no registered agent fails with `unknown target: W-1; names may have changed: run ttt tmux tree`.
-`ttt send --all` gets its recipients from `@ttt_agent` pane stamps in your session. It skips your
+`ttt send --all` sends to every teammate of your session, joined chats included. It skips your
 own name and scratch names. It reports scratch names on stderr, for example `ttt: skipping W-1: scratch name`.
-To include teammates without a stamped pane, list recipients by name without `--all`.
 
 | Command | What it does |
 |---|---|

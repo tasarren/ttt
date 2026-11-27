@@ -14,8 +14,8 @@ name is not a teammate name. `ttt whoami` prints your name. Other teammates are 
 ## Start here
 
 **Join a chat.** In a Claude Code, Codex or OpenCode chat, inside tmux or not, run
-`ttt join [SESSION] --name NAME` before other messaging commands. The chat ID decides who you are;
-the pane is not used. Outside tmux, supply `SESSION`. Without `--name` you get a generated name such
+`ttt join [SESSION] --name NAME` before other messaging commands. The chat ID decides who you are,
+never the pane. Without `SESSION`, the pane's session is used, else the project folder's name. Without `--name` you get a generated name such
 as `codex-01a2`. A name held by another chat fails `IDENTITY_CONFLICT`. To reclaim your own teammate
 after Claude `/clear` or a fork, run `ttt join SESSION --name NAME --replace`.
 A plain shell in a pane needs no join; its pane is its identity. Cross-session sends use
@@ -106,7 +106,7 @@ delivery or prompt hooks.
 | Reply | `ttt reply MESSAGE_ID -- 'your answer'` (`--to receiver` to widen, `--to thread` for group threads; add `--wait` to block until the reply lands) |
 | Group thread | `ttt send A B --subject 'topic' -- 'message'`, then `ttt reply ID --to thread -- 'answer'` |
 | Several named recipients | `ttt send A B -- 'message'`. List names without `--all` to include teammates without a stamped pane. |
-| Recipients with tmux pane stamps in your session | `ttt send --all -- 'message'` (skips you and scratch `W-N` names) |
+| Every teammate of your session | `ttt send --all -- 'message'` (skips you and scratch `W-N` names) |
 | Triage a busy mailbox (stays unread) | `ttt read --headers-only`, or `ttt read --count` for the number |
 | Mark handled | `ttt ack MESSAGE_ID -- 'note'`, or `ttt ack --all -- 'note'` for the whole mailbox |
 | Retract a stale message you sent | `ttt cancel MESSAGE_ID` (only while unread; `ttt cancel --replace KEY` retracts every pending one). The recipient's next `ttt read` says `(N cancelled)` instead of showing it |

@@ -51,9 +51,12 @@ export function send(store: { incarnation: string; configRevision: string }, bod
 export async function ttt(home: string, ...args: string[]): Promise<Run> { return tttEnv(home, {}, ...args) }
 
 /** Same, with extra child environment for a fault preload. */
-export async function tttEnv(home: string, env: NodeJS.ProcessEnv, ...args: string[]): Promise<Run> {
+export async function tttEnv(home: string, env: NodeJS.ProcessEnv, ...args: string[]): Promise<Run> { return tttIn(process.cwd(), home, env, ...args) }
+
+/** Same, run from `cwd`: the folder names the project session. */
+export async function tttIn(cwd: string, home: string, env: NodeJS.ProcessEnv, ...args: string[]): Promise<Run> {
   try {
-    return { code: 0, ...await exec(process.execPath, [BIN, ...args], { env: { ...process.env, TTT_HOME: home, ...env }, timeout: 30_000, maxBuffer: 64 << 20 }) }
+    return { code: 0, ...await exec(process.execPath, [BIN, ...args], { cwd, env: { ...process.env, TTT_HOME: home, ...env }, timeout: 30_000, maxBuffer: 64 << 20 }) }
   } catch(error) {
     const failed = error as { code?: unknown; stdout?: string; stderr?: string }
     return { code: typeof failed.code === "number" ? failed.code : -1, stdout: failed.stdout ?? "", stderr: failed.stderr ?? "" }

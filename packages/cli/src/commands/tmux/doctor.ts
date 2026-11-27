@@ -28,7 +28,6 @@ export interface Finding {
 export const doctor: TmuxVerb = async(argv, ctx) => {
   const { values, positionals } = parseCommandArgs(argv, DOCTOR_OPTIONS)
   if (positionals.length > 0) throw usageError("usage: ttt tmux doctor [--json] [--strict]")
-  if (ctx.session === undefined) throw usageError("not inside tmux; add --session NAME after the verb")
   const findings = await diagnose(ctx, ctx.session)
   if (values.json) process.stdout.write(`${JSON.stringify(findings, null, 2)}\n`)
   else process.stdout.write(findings.map(formatFinding).join("\n") + "\n")

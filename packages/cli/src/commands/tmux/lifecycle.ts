@@ -9,7 +9,7 @@ import type { TmuxVerb, TmuxVerbContext } from "../../tmux-context.ts"
 import { closeContext, seatContext } from "../../context.ts"
 import { ensureRegistered } from "../messages.ts"
 import { checkWindowName, generateSeatName, generateWindowName } from "./names.ts"
-import { requireSession, resolvePaneTarget } from "./target.ts"
+import { resolvePaneTarget } from "./target.ts"
 
 const CREATE_OPTIONS = {
   window: { type: "string" },
@@ -137,7 +137,7 @@ function readinessOf(values: CreateValues, harness: ResolvedHarness | undefined,
 }
 
 async function createWindow(ctx: TmuxVerbContext, values: CreateValues, program: Program): Promise<void> {
-  const session = requireSession(ctx)
+  const session = ctx.session
   const name = await pickWindow(ctx, session, values.window!, program.harness?.name)
   const { windowId, paneId } = await ctx.tmux.windows.open({ session, name, ...(values.cwd !== undefined ? { cwd: values.cwd } : {}), ...(program.command ? { command: program.command } : {}) })
   if (values.standalone) {
@@ -191,7 +191,7 @@ async function takenNames(ctx: TmuxVerbContext, session: string, live: LivePane[
 
 /** The lowest pane index of window NAME: where `--in NAME` splits. */
 async function firstIndex(ctx: TmuxVerbContext, name: string): Promise<number> {
-  const session = requireSession(ctx)
+  const session = ctx.session
   const window = await ctx.tmux.windows.find(session, name)
   if (!window) throw new CliError(`tmux window does not exist: ${session}:${name}`)
   const panes = (await ctx.tmux.inventory.listAllPanes()).filter((pane) => pane.windowId === window.id)
@@ -259,7 +259,7 @@ export const close: TmuxVerb = async(argv, ctx) => {
     process.stdout.write(`closed pane ${target.paneId} in ${target.window.name}\n`)
     return
   }
-  const session = requireSession(ctx)
+  const session = ctx.session
   const window = await ctx.tmux.windows.find(session, name)
   if (!window) throw new CliError(`tmux window does not exist: ${session}:${name}`)
   if (ctx.self?.windowId === window.id) throw new CliError("refusing to close the window this command runs in")
