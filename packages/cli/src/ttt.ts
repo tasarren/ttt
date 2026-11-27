@@ -8,6 +8,7 @@ import { db } from "./commands/db.ts"
 import { hook } from "./commands/hook.ts"
 import { join } from "./commands/join.ts"
 import { recover } from "./commands/recover.ts"
+import { session } from "./commands/session.ts"
 import { setup } from "./commands/setup.ts"
 import { candidate, guardian } from "./daemon/guardian.ts"
 import { daemonStatus, restartDaemon, startDaemon, stopDaemon } from "./daemon/start.ts"
@@ -30,6 +31,7 @@ async function run(argv: string[], binPath: string): Promise<void> {
   if (command === "db") { await db(args); return }
   if (command === "hook") { await hook(args, binPath); return }
   if (command === "join") { await join(args, binPath); return }
+  if (command === "session") { await session(args, binPath); return }
   if (command === "setup") { await setup(args); return }
   if (command === "--ttt-guardian" || command === "--ttt-candidate") {
     const [home, instanceId, configRevision] = args

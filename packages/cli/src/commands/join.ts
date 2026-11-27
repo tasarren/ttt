@@ -50,9 +50,10 @@ export async function join(argv: string[], binPath: string): Promise<void> {
     const here = settings.tmux.enabled ? await tmux.identity.detect(settings.currentPane).catch(() => null) : null
     const session = await pickSession(given, here ?? undefined, joined?.name)
     const teammate = values.name ?? defaultName(chat.harness, chat.chat)
-    // `--replace` inside a pane of that session also moves this pane to the teammate.
-    const pane = values.replace && here !== null && here.session.toLowerCase() === session.toLowerCase() ? here.paneId : null
-    const registration = pane === null ? undefined : { actor: await seatClaim(tmux, pane, session, teammate), targets: [] }
+    // A pane of that session binds its tmux session (A1); `--replace` also moves this pane to the teammate.
+    const inSession = here !== null && here.session.toLowerCase() === session.toLowerCase()
+    const pane = values.replace && inSession ? here.paneId : null
+    const registration = inSession ? { actor: await seatClaim(tmux, here.paneId, session, teammate), targets: [] } : undefined
     const route = await routeOf(settings, chat.harness, chat.chat)
     // A replace deactivates this chat's binding and the teammate's chat; their Claude wake files go with them.
     const replaced = values.replace ? await claudeChats(ctx, session, teammate, chat) : []

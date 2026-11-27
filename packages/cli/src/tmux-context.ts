@@ -53,7 +53,7 @@ export async function createTmuxContext(sessionOverride: string | undefined, bin
 }
 
 /** The session this process's joined chat belongs to; undefined with no chat, no store or no join. */
-async function chatSession(settings: Settings, tmux: Tmux, binPath: string): Promise<string | undefined> {
+export async function chatSession(settings: Settings, tmux: Tmux, binPath: string): Promise<string | undefined> {
   if (settings.chats.length === 0 || !existsSync(join(settings.home, "ttt.sqlite"))) return undefined
   const native = await nativeContext(baseContext(settings, tmux, binPath))
   if (native === null) return undefined

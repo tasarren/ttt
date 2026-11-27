@@ -5,7 +5,7 @@ import { assertName, canonicalJson, isErrno } from "@ttt/board"
 
 import { CliError } from "./cli-error.ts"
 
-/** What `ttt tmux setup` wrote for a session; read back by `doctor` and as `save` defaults. */
+/** What `ttt session create --tmux` or `ttt tmux restore` wrote for a session; read back by `doctor` and as `save` defaults. */
 export interface SessionRecord {
   version: 1
   session: string

@@ -8,7 +8,7 @@ import {
   BULK_LIMIT, CHUNK_LIMIT, FRAME_UUID, RESULT_LIMIT, OperationCode, OperationError, canonicalJson, digest, fail, messageId, parseClaimedRequest, parseRequest, sequence, stamp, uuid,
 } from "./boundary.ts"
 import type { AuditV1, BodyReferenceV1, BulkCursorV1, OperationReply, ReceiptViewV1, RegistrationV1, RequestV1, ResultLookup, RetainedResultV1 } from "./boundary.ts"
-import { applyRegistration, joinNative, joinPane, refsOf, renameTeammate } from "./identities.ts"
+import { applyRegistration, bindJoinedSession, createSession, joinNative, joinPane, refsOf, renameBoardSession, renameTeammate } from "./identities.ts"
 import { decodeResult } from "./results.ts"
 import { admitRead, admitSendWait, arrived, claimWait, finishWait, openWait, required, sendWait } from "./waits.ts"
 import type { WaitContext } from "./waits.ts"
@@ -90,11 +90,12 @@ export class MailboxOperations {
       }
       if (request.op === "join") {
         // Never retained: a lost response retries to the same binding (`changed: false`).
-        // Only `--replace` from inside a pane carries a claim: that pane then moves to the joined teammate.
-        if (claimed.registration !== null && (!request.input.replace || claimed.registration.targets.length > 0)) fail(OperationCode.InvalidRequest, "join names its teammate, not a pane")
+        // A claim from a pane of the joined session binds that tmux session; with `--replace` the pane also moves.
+        if (claimed.registration !== null && claimed.registration.targets.length > 0) fail(OperationCode.InvalidRequest, "join names its teammate, not a pane")
         if (request.configRevision !== this.configRevision) fail(OperationCode.ConfigMismatch)
         const joined = joinNative(tx, request.input, time)
-        const moved = claimed.registration !== null && joinPane(tx, claimed.registration.actor, joined.actor, time)
+        const claim = claimed.registration?.actor
+        const moved = claim !== undefined && (request.input.replace ? joinPane(tx, claim, joined.actor, time) : bindJoinedSession(tx, claim, joined.actor, time))
         const result: RetainedResultV1 = { resultVersion: 1, op: "join", kind: "snapshot",
           data: { actor: identity(tx, joined.actor), bindingId: joined.bindingId, changed: joined.changed || moved } }
         return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null,
@@ -109,6 +110,16 @@ export class MailboxOperations {
           data: { actor: identity(tx, actor), previousName: changed ? before.teammate : null, changed } }
         return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null, resolved: applied?.resolved ?? null },
           changed: changed || applied?.created === true }
+      }
+      if (request.op === "session-create" || request.op === "session-rename") {
+        // Never retained: both are idempotent by name, so a lost response retries to `changed: false`.
+        if (request.configRevision !== this.configRevision) fail(OperationCode.ConfigMismatch)
+        if (claimed.registration !== null && (request.op === "session-rename" || claimed.registration.targets.length > 0)) fail(OperationCode.InvalidRequest, "only session create carries one tmux claim")
+        const result: RetainedResultV1 = request.op === "session-create"
+          ? { resultVersion: 1, op: "session-create", kind: "snapshot", data: createSession(tx, request.input.name, claimed.registration?.actor ?? null, time) }
+          : { resultVersion: 1, op: "session-rename", kind: "snapshot", data: renameBoardSession(tx, request.input.from, request.input.to) }
+        return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null,
+          resolved: claimed.registration === null ? null : { actor: request.input.actor, targets: [] } }, changed: result.data.changed }
       }
       if (request.op === "warnings") {
         // Never retained: a lost response loses those lines; the warning is advice, and the message still waits.
@@ -159,7 +170,7 @@ export class MailboxOperations {
         case "ack-all": case "cancel": result = this.bulk(tx, effective, time); break
         case "wait": ({ result, after } = openWait(tx, effective, time, required(context))); break
         case "wait-finish": result = { resultVersion: 1, op: "wait-finish", kind: "snapshot", data: finishWait(tx, effective, required(context)) }; break
-        case "wait-claim": case "register": case "join": case "rename": case "warnings": case "thread-update": fail(OperationCode.InvalidRequest, "operation is never retained")
+        case "wait-claim": case "register": case "join": case "rename": case "session-create": case "session-rename": case "warnings": case "thread-update": fail(OperationCode.InvalidRequest, "operation is never retained")
       }
       fitResult(result, effective.incarnation, effective.requestId, effective.op === "ack-all" || effective.op === "cancel")
       // Decode our own output too: no invalid result may become a durable replay obligation.

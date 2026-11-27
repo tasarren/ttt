@@ -3,9 +3,9 @@ import { and, eq, ne, sql } from "drizzle-orm"
 import type { SQL } from "drizzle-orm"
 
 import type { BoardDatabase, BoardTransaction } from "../database.ts"
-import { RuntimeBindingKind, runtimeBindings, sessions, teammates, tmuxSessionBindings } from "../schema.ts"
-import { OperationCode, canonicalJson, fail, stamp } from "./boundary.ts"
-import type { ActorRef, ChatKind, RegistrationClaimV1, RegistrationV1, RequestV1, ResolvedRefsV1, TmuxEvidenceV1, TmuxServerEvidenceV1 } from "./boundary.ts"
+import { RuntimeBindingKind, layouts, runtimeBindings, sessionRecords, sessions, teammates, tmuxSessionBindings } from "../schema.ts"
+import { OperationCode, OperationError, canonicalJson, fail, stamp } from "./boundary.ts"
+import type { ActorRef, ChatKind, SessionViewV1, RegistrationClaimV1, RegistrationV1, RequestV1, ResolvedRefsV1, TmuxEvidenceV1, TmuxServerEvidenceV1 } from "./boundary.ts"
 
 // Durable registration: .orchestrator/plans/v0.2.1/SPEC.md#initial-schema and identity.md#caller-and-registration-operations.
 // A claim is resolved or created inside the caller's writer transaction, so a refusal leaves no identity.
@@ -320,6 +320,63 @@ export function joinPane(tx: BoardTransaction, claim: RegistrationClaimV1, actor
     sql`(${runtimeBindings.descriptor} = ${descriptor} or ${runtimeBindings.teammateId} = ${actor.teammateId})`)).run()
   tx.insert(runtimeBindings).values({ id: randomUUID(), teammateId: actor.teammateId, kind: RuntimeBindingKind.Tmux, descriptor, active: true, createdAt: now }).run()
   return true
+}
+
+/**
+ * `session create`: the board session NAME, created when missing. A claim (a pane of the new tmux session)
+ * also binds that tmux session (A4: a board-only session gets attached). Never creates a teammate.
+ */
+export function createSession(tx: BoardTransaction, name: string, claim: RegistrationClaimV1 | null, now: string): { session: SessionViewV1; changed: boolean } {
+  let session = tx.select().from(sessions).where(eq(sessions.nameKey, name.toLowerCase())).get()
+  let changed = false
+  if (session === undefined) {
+    session = { id: randomUUID(), name, nameKey: name.toLowerCase(), createdAt: now }
+    tx.insert(sessions).values(session).run()
+    changed = true
+  }
+  if (claim !== null) {
+    if (claim.session.toLowerCase() !== session.nameKey) fail(OperationCode.InvalidRequest, "the claim names another session")
+    const bound = connectSession(tx, claim, now)
+    if (bound.session.id !== session.id) fail(OperationCode.SessionConflict, `that tmux session is bound to ${bound.session.name}`)
+    changed ||= bound.created
+  }
+  return { session: { id: session.id, name: session.name }, changed }
+}
+
+/**
+ * A1: a join from a pane of the joined session also binds that tmux session, never the pane. An unverified
+ * previous server generation leaves the binding as it is.
+ * ponytail: no absence-proof retry here; the next pane claim or `session create --tmux` settles it.
+ */
+export function bindJoinedSession(tx: BoardTransaction, claim: RegistrationClaimV1, actor: ActorRef, now: string): boolean {
+  try {
+    const bound = connectSession(tx, claim, now)
+    return bound.session.id === actor.sessionId && bound.created
+  } catch(error) {
+    if (error instanceof OperationError && error.code === OperationCode.IdentityUncertain) return false
+    throw error
+  }
+}
+
+/**
+ * `session rename [OLD] NEW`: the board session, its session record and the layouts saved from it, in one
+ * transaction. Returns the bound tmux session so the client can rename it after the commit.
+ */
+export function renameBoardSession(tx: BoardTransaction, from: string, to: string): { session: SessionViewV1; previous: string; tmux: { socketPath: string; sessionId: string } | null; changed: boolean } {
+  const session = tx.select().from(sessions).where(eq(sessions.nameKey, from.toLowerCase())).get()
+  if (session === undefined) fail(OperationCode.UnknownTarget, `no session ${from}`)
+  const changed = renameSession(tx, session, to)
+  if (changed && tx.select({ session: sessionRecords.session }).from(sessionRecords).where(eq(sessionRecords.session, to)).get() !== undefined) {
+    fail(OperationCode.SessionConflict, `a session record for ${to} already exists`)
+  }
+  if (changed) {
+    tx.update(sessionRecords).set({ session: to }).where(eq(sessionRecords.session, session.name)).run()
+    tx.update(layouts).set({ sourceSession: to }).where(eq(layouts.sourceSession, session.name)).run()
+  }
+  const binding = activeSessionBinding(tx, session.id)
+  const server = binding === undefined ? undefined : descriptorServer(binding.descriptor)
+  const tmux = binding === undefined || server === undefined ? null : { socketPath: server.socketPath, sessionId: binding.sessionObjectId }
+  return { session: { id: session.id, name: to }, previous: session.name, tmux, changed }
 }
 
 /** Standalone registration for callers that do not yet run a mailbox operation (tests and daemon setup). */

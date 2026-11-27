@@ -51,6 +51,7 @@ export type RegistrationV1 = { actor: RegistrationClaimV1; targets: { position: 
 /** The concrete identities a claim resolved to; the client uses them to validate the result. */
 export type ResolvedRefsV1 = { actor: ActorRef; targets: ActorRef[] }
 export type IdentityViewV1 = ActorRef & { session: string; teammate: string }
+export type SessionViewV1 = { id: string; name: string }
 export type BodyReferenceV1 = { kind: "reference"; messageId: string; bytes: number; sha256: string }
 export type BodyV1 = { kind: "inline"; text: string } | BodyReferenceV1
 export type MessageViewV1 = {
@@ -89,6 +90,9 @@ type RequestInput =
   /** `actor` is an unused placeholder: the joined teammate is named by session and teammate. */
   | { op: "join"; input: { actor: ActorRef; session: string; teammate: string; harness: ChatKind; chat: string; replace: boolean; route: string | null } }
   | { op: "rename"; input: { actor: ActorRef; name: string } }
+  /** `actor` is an unused placeholder; a registration claim, when present, names the tmux session to bind. */
+  | { op: "session-create"; input: { actor: ActorRef; name: string } }
+  | { op: "session-rename"; input: { actor: ActorRef; from: string; to: string } }
   | { op: "warnings"; input: { actor: ActorRef; warnSeconds: number; bindingId: string | null; maxBytes: number | null } }
   | { op: "thread-update"; input: { actor: ActorRef; threadId: string; action: "title" | "close" | "reopen"; title: string | null } }
   | { op: "wait-finish"; input: { actor: ActorRef; waitId: string; outcome: "timed-out" | "interrupted" } }
@@ -111,6 +115,9 @@ type ResultData =
   | { op: "register"; data: { actor: IdentityViewV1 } }
   | { op: "join"; data: { actor: IdentityViewV1; bindingId: string; changed: boolean } }
   | { op: "rename"; data: { actor: IdentityViewV1; previousName: string | null; changed: boolean } }
+  | { op: "session-create"; data: { session: SessionViewV1; changed: boolean } }
+  /** `tmux`: the bound tmux session, which the client renames after the commit. */
+  | { op: "session-rename"; data: { session: SessionViewV1; previous: string; tmux: { socketPath: string; sessionId: string } | null; changed: boolean } }
   /** Messages the actor sent that no wake reached within `warnSeconds`; each appears in one result only. */
   | { op: "warnings"; data: { actor: IdentityViewV1; warnings: { messageId: string; recipient: IdentityViewV1 }[] } }
   | { op: "thread-update"; data: { thread: ThreadSummaryV1; changed: boolean } }
@@ -258,7 +265,7 @@ export function parseRequest(value: unknown): RequestV1 {
   const caller = parseObject(o["caller"], ["mode"])
   if (caller["mode"] !== "explicit") fail(OperationCode.InvalidRequest, "unsupported caller")
   const common = { v: 1, inputVersion: 1, resultVersion: 1, requestId: uuid(o["requestId"]), incarnation: uuid(o["incarnation"]), configRevision: digest(o["configRevision"]), caller: { mode: "explicit" } } as const
-  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "wait", "wait-claim", "wait-finish", "register", "join", "rename", "warnings", "thread-update"])
+  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "wait", "wait-claim", "wait-finish", "register", "join", "rename", "session-create", "session-rename", "warnings", "thread-update"])
   let request: RequestV1
   switch (op) {
     case "send": case "reply": case "broadcast": {
@@ -318,6 +325,16 @@ export function parseRequest(value: unknown): RequestV1 {
     case "rename": {
       const i = parseObject(o["input"], ["actor", "name"])
       request = { ...common, op, input: { actor: actorRef(i["actor"]), name: nameText(i["name"]) } }
+      break
+    }
+    case "session-create": {
+      const i = parseObject(o["input"], ["actor", "name"])
+      request = { ...common, op, input: { actor: actorRef(i["actor"]), name: nameText(i["name"]) } }
+      break
+    }
+    case "session-rename": {
+      const i = parseObject(o["input"], ["actor", "from", "to"])
+      request = { ...common, op, input: { actor: actorRef(i["actor"]), from: nameText(i["from"]), to: nameText(i["to"]) } }
       break
     }
     case "warnings": {

@@ -242,7 +242,8 @@ A Claude Code, Codex, OpenCode v2 or Antigravity CLI (`agy`) chat, or a plain sh
        across sessions.
    - Teammate: `--name`, else a new one named from the harness and a short chat ID, such as
      `codex-01a2`. Join never takes the pane teammate on its own.
-   TTT creates missing sessions and teammates. Rejoining the same teammate keeps its binding and can
+   TTT creates missing sessions (like `ttt session create`) and teammates. From a pane of that session,
+   join also binds the tmux session to it (like `session create --tmux`), never the pane. Rejoining the same teammate keeps its binding and can
    [refresh its wake route](#native-wake). If another chat holds the teammate, join fails with
    `IDENTITY_CONFLICT`. Use `--replace` to bind the teammate to this chat and keep its mail. With
    `TMUX_PANE` in that session, `--replace` also moves the pane to the teammate and restamps `@ttt_agent`;
@@ -564,6 +565,15 @@ vocabulary (agent, seat, scratch name) is stated in
 | `wake.warnSeconds` | integer 10–86,400 | `300` | Minimum age in seconds for a [sender warning](#sender-warnings) when an unread message has no accepted wake or pane paste. |
 | `harnesses` | object | absent | The harnesses `open` may start. Absent: every shipped preset (`claude`, `opencode`, `opencode2`, `codex`) is allowed and none is the default. Present: only declared names are allowed. Per entry: `bin` (string, default the preset's command; required without a preset), `ready` (string regex, default the preset's regex; required without a preset; invalid -> exit 2, `harnesses.NAME.ready is not a valid regular expression: ...`), `default` (boolean; exactly one true, else exit 2, `harnesses: 0 marked default; set harnesses.NAME.default to true on one of them` or `harnesses: 2 marked default: claude, codex; only one may be`), `limited` (string regex, placeholder: a screen line meaning the harness is out of tokens; no preset ships one yet and nothing matches against it). Unknown key -> `unknown setting "harnesses.claude.foo"`. Empty object -> `harnesses declares nothing; remove the section to allow the shipped presets`. Overriding `ready` drops the preset's note. |
 
+## Sessions
+
+| Command | What it does |
+|---|---|
+| `ttt session create [--name NAME]` | Create board session `NAME` (default: the project session, see [Join a chat](#join-a-chat)). Prints `created session NAME`, or `session NAME exists`. No teammate is created. |
+| `ttt session create [--name NAME] --tmux [--layout L] [--profile P] [--cwd DIR]` | Also create the tmux session like `ttt tmux restore` (profile, normalize hook, layout, session record), then bind it to the board session, which may already exist without tmux. Prints the restore lines, then `session NAME bound to tmux session NAME`. An existing tmux session `NAME` is refused (exit 1). If the board step fails, the new tmux session is killed; a board session is never deleted. |
+| `ttt session rename [OLD] NEW` | Rename the board session (default: your session), its session record and the layouts saved from it, then its bound tmux session. Refuses first when a tmux session `NEW` exists (exit 1). Prints `renamed session OLD to NEW`. Mail, teammates and IDs stay. |
+| `ttt session list` | `NAME  TEAMMATES  TMUX`: each board session, its teammate count, and `yes` when a tmux session of that name is live, else `-`. |
+
 ## Tmux setup
 
 `ttt tmux restore LAYOUT` creates a ready-to-work tmux session from a saved layout: named windows,
@@ -636,9 +646,9 @@ Worth knowing:
   because tmux's PATH is whatever the server started with. `_normalize-window` is internal, not for
   humans or agents, and silent on success.
 - If the binary moves after setup, new windows silently stay unnormalized; `doctor` reports FAIL,
-  and the fix is a new session via `ttt tmux restore`.
+  and the fix is a new session via `ttt session create --tmux` or `ttt tmux restore`.
 
-Setup writes a session record `~/.ttt/sessions/<S>/session.json` (`version`, `session`, `profile`,
+`session create --tmux` and `tmux restore` write a session record `~/.ttt/sessions/<S>/session.json` (`version`, `session`, `profile`,
 `hookBin`, `createdAt`, `layout` when the session was built from one) and stamps `@ttt_setup` on the
 session. The record lives outside the boards
 on purpose and is what `doctor` reads. Session options last for the session's lifetime; windows

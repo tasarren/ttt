@@ -413,7 +413,7 @@ export const layouts = sqliteTable("layouts", {
   check("layouts_updated_at", stamp(t.updatedAt)),
 ])
 
-/** What `ttt tmux setup` wrote for one session, with exact source text and a revision. */
+/** What `ttt session create --tmux` or `ttt tmux restore` wrote for one session, with exact source text and a revision. */
 export const sessionRecords = sqliteTable("session_records", {
   session: text("session").primaryKey(),
   version: integer("version").notNull(),

@@ -17,7 +17,7 @@ export interface CreateSessionInput {
   cwd?: string
 }
 
-/** The one session-creation flow, used by `restore` (and `session create` in T2). Validates everything before touching tmux. */
+/** The one tmux session-creation flow, used by `tmux restore` and `session create --tmux`. Validates everything before touching tmux. */
 export async function createSession(ctx: TmuxVerbContext, input: CreateSessionInput): Promise<void> {
   try {
     assertName(input.name, "session name")

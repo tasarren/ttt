@@ -118,6 +118,7 @@ delivery or prompt hooks.
 | Rename yourself | `ttt teammate rename NEWNAME` (yourself only; your live pane's stamp and old-named window follow, else `# no live tmux pane to update`, exit 0; the old name answers `RENAMED`) |
 | Peek at another agent's screen | `ttt tmux capture NAME --lines 40` (their seat, never the focused one; `--grep PATTERN`, or `--around PATTERN --context N`; TUI chrome is cleaned unless `--raw`) |
 | Who/where am I (session, name, window, pane) | `ttt whoami` (wrong window = broken runner env) |
+| Sessions: list, create (with tmux), rename | `ttt session list`, `ttt session create [--name N] [--tmux]`, `ttt session rename [OLD] NEW` |
 
 | Need | Run |
 |---|---|

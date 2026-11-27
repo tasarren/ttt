@@ -535,6 +535,35 @@ test("ACC-48/51 a chat ID decides the caller; join refuses a held name without -
   } finally { await dispose(home) }
 })
 
+test("T2 session create, --tmux attach, join binding, rename and list", async() => {
+  const home = await tempHome()
+  const { socket } = await server("sessions")
+  const path = (await raw(socket, "display-message", "-p", "#{socket_path}")).trim()
+  const env = { TMUX: `${path},0,0`, TMUX_PANE: "", CODEX_THREAD_ID: "", OPENCODE_SESSION_ID: "", TTT_CHAT: "", CLAUDE_CODE_SESSION_ID: "" }
+  const run = async(...args: string[]): Promise<string> => { const done = await tttEnv(home, env, ...args); assert.equal(done.code, 0, done.stderr); return done.stdout }
+  const bound = (): unknown => { const db = openReader(join(home, "ttt.sqlite")); try { return db.read((tx) => tx.all(sql`select s.name, count(b.id) as tmux
+    from sessions s left join tmux_session_bindings b on b.session_id = s.id and b.active = 1 group by s.id order by s.name_key`)) } finally { db.close() } }
+  try {
+    assert.equal(await run("session", "create", "--name", "Biz"), "created session Biz\n")
+    assert.equal(await run("session", "create", "--name", "Biz"), "session Biz exists\n")
+    // A4: --tmux attaches a new tmux session to the board-only Biz; an existing tmux session is refused.
+    assert.match(await run("session", "create", "--name", "Biz", "--tmux"), /attach with: tmux attach -t Biz\nsession Biz bound to tmux session Biz\n$/)
+    const again = await tttEnv(home, env, "session", "create", "--name", "Biz", "--tmux")
+    assert.deepEqual([again.code, again.stderr], [1, "ttt: tmux session already exists: Biz\n"])
+    // A1: a join from a pane of an unknown session creates it and binds its tmux session, not the pane.
+    const pane = await paneOf(socket, "A:A")
+    const joined = await tttEnv(home, { ...env, TMUX_PANE: pane, CLAUDE_CODE_SESSION_ID: "c1" }, "join", "--name", "Ann")
+    assert.equal(joined.stdout, "joined as A:Ann\n", joined.stderr)
+    assert.deepEqual(bound(), [{ name: "A", tmux: 1 }, { name: "Biz", tmux: 1 }])
+    // Rename: board session, then the bound tmux session by ID; a taken tmux name is refused first.
+    const taken = await tttEnv(home, env, "session", "rename", "Biz", "A")
+    assert.deepEqual([taken.code, taken.stderr], [1, "ttt: tmux session already exists: A\n"])
+    assert.equal(await run("session", "rename", "Biz", "Shop"), "renamed session Biz to Shop\n")
+    assert.match(await raw(socket, "list-sessions", "-F", "#{session_name}"), /^A\nShop\n$/)
+    assert.equal(await run("session", "list"), "NAME  TEAMMATES  TMUX\nA     1          yes\nShop  0          yes\n")
+  } finally { await dispose(home) }
+})
+
 test("ACC-61/70 join stores each chat's wake route without secrets; --replace deletes the old Claude trigger", async() => {
   const home = await tempHome()
   const state = join(home, "state")

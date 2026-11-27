@@ -93,6 +93,9 @@ Ownership rules:
   `(argv, ctx) => Promise<void>` and are dispatched from a single map in `main.ts`.
 - `packages/cli/src/tmux-context.ts` is the second composition root, for `ttt tmux` verbs:
   no store, no sender identity. `--session NAME` after the verb selects the session, else `pickSession` (`session-name.ts`); running outside tmux is fine.
+- `packages/cli/src/commands/session.ts` (`ttt session`, dispatched from `ttt.ts`) needs no caller identity. Board ops
+  `session-create` (binds a tmux session from a pane claim) and `session-rename` are never retained; tmux runs first on
+  create (`createSession` in `tmux/setup.ts`), last on rename.
 - Session records and layouts live in the application store. `packages/cli/src/session-record.ts` and
   `layout.ts` parse, validate and serialize their JSONC text; runtime never reads old files.
 - Layouts live in `packages/cli/src/layout.ts` (schema, parser, file io — every error names file

@@ -3,13 +3,18 @@ import {
   BULK_LIMIT, OperationCode, OperationError, actorRef, array, audit, boolean, canonicalJson, choice, digest, fail,
   messageId, nullable, optional, parseJson, parseObject, sequence, stamp, text, unique, uuid,
 } from "./boundary.ts"
-import type { BodyV1, BulkCursorV1, IdentityViewV1, MessageHeaderV1, MessageViewV1, PageKeyV1, ReceiptViewV1, RequestV1, RetainedResultV1, ThreadSummaryV1, WaitDeadlineV1 } from "./boundary.ts"
+import type { BodyV1, BulkCursorV1, IdentityViewV1, MessageHeaderV1, MessageViewV1, PageKeyV1, ReceiptViewV1, RequestV1, RetainedResultV1, SessionViewV1, ThreadSummaryV1, WaitDeadlineV1 } from "./boundary.ts"
 import { bodyReferences } from "./views.ts"
 
 export function identityView(value: unknown): IdentityViewV1 {
   const o = parseObject(value, ["sessionId", "teammateId", "session", "teammate"])
   const ref = actorRef({ sessionId: o["sessionId"], teammateId: o["teammateId"] })
   return { ...ref, session: text(o["session"]), teammate: text(o["teammate"]) }
+}
+
+function sessionView(value: unknown): SessionViewV1 {
+  const o = parseObject(value, ["id", "name"])
+  return { id: uuid(o["id"]), name: text(o["name"]) }
 }
 
 function bodyView(value: unknown): BodyV1 {
@@ -88,7 +93,7 @@ function decode(value: unknown): RetainedResultV1 {
   const o = parseObject(parseJson(value), ["resultVersion", "op", "kind", "data"])
   if (o["resultVersion"] !== 1) fail(OperationCode.UnsupportedVersion)
   const kind = choice(o["kind"], ["snapshot", "body-refs"])
-  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "wait", "wait-claim", "wait-finish", "register", "join", "rename", "warnings", "thread-update"])
+  const op = choice(o["op"], ["send", "reply", "broadcast", "read", "ack", "ack-all", "cancel", "wait", "wait-claim", "wait-finish", "register", "join", "rename", "session-create", "session-rename", "warnings", "thread-update"])
   switch (op) {
     case "thread-update": {
       const d = parseObject(o["data"], ["thread", "changed"])
@@ -106,6 +111,18 @@ function decode(value: unknown): RetainedResultV1 {
       const d = parseObject(o["data"], ["actor", "previousName", "changed"])
       if (typeof d["changed"] !== "boolean") fail(OperationCode.InvalidRequest)
       return { resultVersion: 1, op, kind, data: { actor: identityView(d["actor"]), previousName: nullable(d["previousName"], text), changed: d["changed"] } }
+    }
+    case "session-create": {
+      const d = parseObject(o["data"], ["session", "changed"])
+      return { resultVersion: 1, op, kind, data: { session: sessionView(d["session"]), changed: boolean(d["changed"]) } }
+    }
+    case "session-rename": {
+      const d = parseObject(o["data"], ["session", "previous", "tmux", "changed"])
+      const tmux = nullable(d["tmux"], (value) => {
+        const t = parseObject(value, ["socketPath", "sessionId"])
+        return { socketPath: text(t["socketPath"]), sessionId: text(t["sessionId"]) }
+      })
+      return { resultVersion: 1, op, kind, data: { session: sessionView(d["session"]), previous: text(d["previous"]), tmux, changed: boolean(d["changed"]) } }
     }
     case "warnings": {
       const d = parseObject(o["data"], ["actor", "warnings"])
@@ -274,6 +291,12 @@ export function decodeResult(value: unknown, request: RequestV1, committedAt: st
         break
       case "rename":
         if (request.op !== "rename" || !sameActor(result.data.actor) || result.data.actor.teammate !== request.input.name) fail(OperationCode.InvalidRequest)
+        break
+      case "session-create":
+        if (request.op !== "session-create") fail(OperationCode.InvalidRequest)
+        break
+      case "session-rename":
+        if (request.op !== "session-rename" || result.data.session.name !== request.input.to) fail(OperationCode.InvalidRequest)
         break
       case "warnings":
         if (request.op !== "warnings" || !sameActor(result.data.actor) || result.data.warnings.length > BULK_LIMIT) fail(OperationCode.InvalidRequest)

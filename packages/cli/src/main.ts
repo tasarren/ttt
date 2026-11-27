@@ -36,6 +36,10 @@ agents:
   ttt thread MESSAGE_ID --title TEXT | --close | --reopen
   ttt threads [--session S] [--state open|closed|stale] [--with NAME] [--op NAME] [--max N] [--json]
 
+sessions:
+  ttt session create [--name NAME] [--tmux [--layout L] [--profile P] [--cwd DIR]]
+  ttt session rename [OLD] NEW                  ttt session list
+
 tmux:
 ${TMUX_USAGE}
 

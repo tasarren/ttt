@@ -12,6 +12,12 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
   on the first model call of each turn. There is no wake for idle Antigravity chats. Store schema 7 allows
   the `antigravity` binding kind; the daemon upgrades older stores on start.
 
+- `ttt session create [--name NAME] [--tmux [--layout L] [--profile P] [--cwd DIR]]`,
+  `ttt session rename [OLD] NEW` and `ttt session list`. `--tmux` also creates and binds the tmux
+  session, also for a session that exists only on the board. Rename also renames the session record,
+  the layouts' source session and the bound tmux session.
+- `ttt join` from a pane of the joined session binds that tmux session to it.
+
 ### Changed
 
 - `ttt join` and `ttt tmux` verbs without a session use the project: the main checkout's folder name

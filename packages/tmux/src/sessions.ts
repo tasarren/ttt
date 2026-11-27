@@ -31,6 +31,11 @@ export class Sessions {
     return { sessionId, windowId, paneId }
   }
 
+  /** `target` may be a name or a `$id`; the ID survives an earlier rename. */
+  async rename(target: string, name: string): Promise<void> {
+    await this.run(["rename-session", "-t", target, name])
+  }
+
   async kill(name: string): Promise<void> {
     await this.run(["kill-session", "-t", name])
   }

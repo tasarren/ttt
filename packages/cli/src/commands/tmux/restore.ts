@@ -6,7 +6,7 @@ import { createSession } from "./setup.ts"
 const RESTORE_OPTIONS = { name: { type: "string" }, cwd: { type: "string" } } as const
 
 /**
- * `ttt tmux restore NAME [--name SESSION] [--cwd DIR]`: `setup --layout NAME --name (SESSION ?? NAME)`.
+ * `ttt tmux restore NAME [--name SESSION] [--cwd DIR]`: creates tmux session SESSION (default NAME) from layout NAME.
  * Restoring under the same name reconnects to the same board (boards are keyed by session name).
  */
 export const restore: TmuxVerb = async(argv, ctx) => {
