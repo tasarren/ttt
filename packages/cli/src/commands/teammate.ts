@@ -7,12 +7,53 @@ import type { Context, Handler } from "../context.ts"
 import { actorInput, dispatch } from "./messages.ts"
 import { query, registrationOf } from "../context.ts"
 
-/** `ttt teammate rename NEWNAME`: renames the caller only (DEC-132); ID, mailbox, history and bindings stay. */
+const USAGE = "usage: ttt teammate list [--session S | --all] [--json]\n       ttt teammate rename NEWNAME"
+const LIST_OPTIONS = { session: { type: "string" }, all: { type: "boolean", default: false }, json: { type: "boolean", default: false } } as const
+
+/** `ttt teammate list|rename`. Rename renames the caller only (DEC-132); ID, mailbox, history and bindings stay. */
 export const teammate: Handler = async(argv, ctx) => {
-  const { positionals } = parseCommandArgs(argv, {} as const)
-  const [verb, name, ...extra] = positionals
-  if (verb !== "rename" || name === undefined || extra.length > 0) throw usageError("usage: ttt teammate rename NEWNAME")
+  const [verb, ...rest] = argv
+  if (verb === "list") { await list(ctx, rest); return }
+  const { positionals } = parseCommandArgs(rest, {} as const)
+  const [name, ...extra] = positionals
+  if (verb !== "rename" || name === undefined || extra.length > 0) throw usageError(USAGE)
   await renameSelf(ctx, name)
+}
+
+/**
+ * `NAME  HARNESS  WINDOW` (SESSION first with `--all`) from the receipt-neutral directory. HARNESS is the active chat
+ * kind, WINDOW the window of a tmux binding whose exact descriptor is live on this server; else `-`, never an error.
+ */
+async function list(ctx: Context, argv: string[]): Promise<void> {
+  const { values, positionals } = parseCommandArgs(argv, LIST_OPTIONS)
+  if (positionals.length > 0 || values.all && values.session !== undefined) throw usageError(USAGE)
+  const found = await query<DirectoryDataV1>(ctx, { op: "directory", input: { session: values.all ? null : values.session ?? ctx.session } })
+  const windows = await liveWindows(ctx)
+  const sessionName = new Map(found.sessions.map((item) => [item.id, item.name]))
+  const rows = found.teammates.map((item) => {
+    const bindings = found.bindings.filter((binding) => binding.teammateId === item.id)
+    const pane = bindings.find((binding) => binding.kind === "tmux")
+    return { session: sessionName.get(item.sessionId) ?? "", name: item.name,
+      harness: bindings.find((binding) => binding.kind !== "tmux")?.kind ?? null,
+      window: pane === undefined ? null : windows.get(pane.descriptor) ?? null }
+  }).sort((a, b) => a.session.localeCompare(b.session) || a.name.localeCompare(b.name))
+  if (values.json) { process.stdout.write(`${JSON.stringify(rows)}\n`); return }
+  const table = [[...values.all ? ["SESSION"] : [], "NAME", "HARNESS", "WINDOW"],
+    ...rows.map((row) => [...values.all ? [row.session] : [], row.name, row.harness ?? "-", row.window ?? "-"])]
+  const widths = table[0]!.map((_, column) => Math.max(...table.map((row) => row[column]!.length)))
+  process.stdout.write(`${table.map((row) => row.map((cell, column) => column === row.length - 1 ? cell : cell.padEnd(widths[column]!)).join("  ")).join("\n")}\n`)
+}
+
+/** Pane descriptor to window name for every pane in one session on this server; no tmux gives an empty map. */
+async function liveWindows(ctx: Context): Promise<Map<string, string>> {
+  if (!ctx.settings.tmux.enabled) return new Map()
+  const snapshot = await ctx.tmux.inventory.identitySnapshot().catch(() => undefined)
+  return new Map((snapshot?.panes ?? []).flatMap((pane) => {
+    const [session, ...linked] = pane.memberships
+    if (session === undefined || linked.length > 0) return []
+    return [[canonicalJson({ version: 1, kind: "tmux", server: snapshot!.server, session: { id: session.id, created: session.created },
+      pane: { id: pane.id, windowId: pane.windowId } }), pane.windowName] as const]
+  }))
 }
 
 /**

@@ -17,6 +17,8 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
   session, also for a session that exists only on the board. Rename also renames the session record,
   the layouts' source session and the bound tmux session.
 - `ttt join` from a pane of the joined session binds that tmux session to it.
+- `ttt teammate list [--session S | --all] [--json]`: `NAME  HARNESS  WINDOW` per teammate; `-` for no
+  joined chat or no live pane.
 
 ### Changed
 

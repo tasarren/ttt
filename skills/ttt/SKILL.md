@@ -9,7 +9,7 @@ description: "Send, read, reply to, or retract TTT teammate mail from a joined c
 `ttt` sends durable mail between named teammates in joined chats or tmux panes. In a plain tmux shell,
 your first `ttt` run registers the pane. `ttt tmux create` registers teammate panes at creation. A window
 name is not a teammate name. `ttt whoami` prints your name. Other teammates are not subagents.
-`ttt tmux tree` lists the windows, panes and their teammates.
+`ttt teammate list` lists your session's teammates with their harness and window (`--all` for every session).
 
 ## Start here
 
@@ -117,6 +117,7 @@ delivery or prompt hooks.
 | Answer in a closed thread | `ttt reply ID --reopen -- 'answer'` (a plain reply fails `THREAD_CLOSED`) |
 | Rename yourself | `ttt teammate rename NEWNAME` (yourself only; your live pane's stamp and old-named window follow, else `# no live tmux pane to update`, exit 0; the old name answers `RENAMED`) |
 | Peek at another agent's screen | `ttt tmux capture NAME --lines 40` (their seat, never the focused one; `--grep PATTERN`, or `--around PATTERN --context N`; TUI chrome is cleaned unless `--raw`) |
+| Who are my teammates, their harness and window | `ttt teammate list` (`--session S`, `--all`, `--json`) |
 | Who/where am I (session, name, window, pane) | `ttt whoami` (wrong window = broken runner env) |
 | Sessions: list, create (with tmux), rename | `ttt session list`, `ttt session create [--name N] [--tmux]`, `ttt session rename [OLD] NEW` |
 

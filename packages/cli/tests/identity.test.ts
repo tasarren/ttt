@@ -535,7 +535,7 @@ test("ACC-48/51 a chat ID decides the caller; join refuses a held name without -
   } finally { await dispose(home) }
 })
 
-test("T2 session create, --tmux attach, join binding, rename and list", async() => {
+test("T2/T3 session create, --tmux attach, join binding, rename, session and teammate list", async() => {
   const home = await tempHome()
   const { socket } = await server("sessions")
   const path = (await raw(socket, "display-message", "-p", "#{socket_path}")).trim()
@@ -561,6 +561,20 @@ test("T2 session create, --tmux attach, join binding, rename and list", async() 
     assert.equal(await run("session", "rename", "Biz", "Shop"), "renamed session Biz to Shop\n")
     assert.match(await raw(socket, "list-sessions", "-F", "#{session_name}"), /^A\nShop\n$/)
     assert.equal(await run("session", "list"), "NAME  TEAMMATES  TMUX\nA     1          yes\nShop  0          yes\n")
+    // T3: a chat-only teammate, a live pane and a closed pane; --all and --json for another session too.
+    const seat = async(window: string): Promise<string> => {
+      const id = (await raw(socket, "new-window", "-d", "-t", "A:", "-n", window, "-P", "-F", "#{pane_id}", "sh")).trim()
+      assert.match(await run2(id, "whoami"), new RegExp(`name: ${window}`))
+      return id
+    }
+    const run2 = async(id: string, ...args: string[]): Promise<string> => { const done = await tttEnv(home, { ...env, TMUX_PANE: id }, ...args); assert.equal(done.code, 0, done.stderr); return done.stdout }
+    const bee = await seat("Bee")
+    await raw(socket, "kill-pane", "-t", await seat("Gone"))
+    await run("session", "create", "--name", "Ops")
+    await tttEnv(home, { ...env, CLAUDE_CODE_SESSION_ID: "c2" }, "join", "Ops", "--name", "Cy")
+    assert.equal(await run2(bee, "teammate", "list"), "NAME  HARNESS  WINDOW\nAnn   claude   -\nBee   -        Bee\nGone  -        -\n")
+    assert.equal(await run2(bee, "teammate", "list", "--session", "Ops", "--json"), `${JSON.stringify([{ session: "Ops", name: "Cy", harness: "claude", window: null }])}\n`)
+    assert.match(await run2(bee, "teammate", "list", "--all"), /^SESSION {2}NAME {2}HARNESS {2}WINDOW\nA {8}Ann[^]*\nOps {6}Cy {4}claude {3}-\n$/)
   } finally { await dispose(home) }
 })
 

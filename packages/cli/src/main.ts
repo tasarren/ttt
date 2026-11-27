@@ -14,7 +14,7 @@ import { COMMAND_USAGE } from "./commands/usage.ts"
 import { TTT_VERSION } from "./version.ts"
 
 /** Commands that only read: no receipt changes, so no badge to refresh. */
-const READ_ONLY = new Set(["thread", "threads", "whoami"])
+const READ_ONLY = new Set(["thread", "threads", "whoami", "teammate"])
 
 const COMMANDS: Record<string, Handler> = { send, reply, ack, cancel, read, thread, threads, whoami, teammate }
 
@@ -23,6 +23,7 @@ export const USAGE = `ttt — durable, batched messaging between teammates of on
 agents:
   ttt join [SESSION] [--name NAME] [--replace]  bind this chat (claude|codex|opencode|antigravity|shell) to a teammate
   ttt whoami                                    ttt teammate rename NEWNAME
+  ttt teammate list [--session S | --all] [--json]   NAME HARNESS WINDOW of your session
   ttt send TARGET... [options] -- 'MESSAGE'     ttt send --all [options] -- 'MESSAGE'
   ttt send TARGET [options] --file PATH         (or pipe the body on stdin)
   ttt reply MESSAGE_ID [--to sender|receiver|both|thread] [--reopen] [options] -- 'MESSAGE'

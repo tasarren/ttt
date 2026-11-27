@@ -75,7 +75,7 @@ and name to save its wake route. A bare `ttt join` only reports the existing bin
 - Name the thread when it matters: `ttt send NAME --subject 'topic' -- 'your message'`.
 - `ttt tmux capture NAME --lines 40` shows the registered seat of NAME (never the focused pane). Read it instead of asking "what are you
   doing". TUI chrome is cleaned automatically; pass `--raw` for the untouched pane.
-- Use `ttt tmux create` for new teammates and `ttt tmux` for other terminal operations:
+- Find teammates with `ttt teammate list` (name, harness, window). Use `ttt tmux create` for new teammates and `ttt tmux` for other terminal operations:
   `ttt tmux tree` (who owns which pane), `ttt tmux doctor` (setup and declared harnesses),
   `ttt tmux respawn NAME` (revive a dead agent), `ttt tmux press NAME C-c` (stop its command),
   `ttt tmux wait NAME --for REGEX` (wait for screen output), `ttt tmux type` / `ttt tmux press`
