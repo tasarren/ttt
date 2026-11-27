@@ -7,11 +7,11 @@ import type { Context, Handler } from "../context.ts"
 import { actorInput, dispatch } from "./messages.ts"
 import { query, registrationOf } from "../context.ts"
 
-/** `ttt rename NEWNAME`: renames the caller only (DEC-132); ID, mailbox, history and bindings stay. */
-export const rename: Handler = async(argv, ctx) => {
+/** `ttt teammate rename NEWNAME`: renames the caller only (DEC-132); ID, mailbox, history and bindings stay. */
+export const teammate: Handler = async(argv, ctx) => {
   const { positionals } = parseCommandArgs(argv, {} as const)
-  const [name, ...extra] = positionals
-  if (name === undefined || extra.length > 0) throw usageError("usage: ttt rename NEWNAME")
+  const [verb, name, ...extra] = positionals
+  if (verb !== "rename" || name === undefined || extra.length > 0) throw usageError("usage: ttt teammate rename NEWNAME")
   await renameSelf(ctx, name)
 }
 
@@ -19,7 +19,7 @@ export const rename: Handler = async(argv, ctx) => {
  * The DB rename commits first. Under tmux the caller's window follows when it carries the old name,
  * then the pane stamp; a tmux failure after the commit is reported, never rolled back.
  */
-export async function renameSelf(ctx: Context, name: string): Promise<void> {
+async function renameSelf(ctx: Context, name: string): Promise<void> {
   try { assertName(name, "teammate name") } catch(error) { throw usageError(error instanceof Error ? error.message : String(error)) }
   const before = ctx.senderName
   const { outcome, complete } = await dispatch(ctx, "rename", { actor: actorInput(ctx), name }, registrationOf(ctx))

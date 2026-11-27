@@ -102,7 +102,7 @@ export async function readLayout(home: string, name: string): Promise<Layout> {
   try {
     text = await readFile(path, "utf8")
   } catch(error) {
-    if (isErrno(error, "ENOENT")) throw new CliError(`no layout named ${name} (run: ttt tmux layouts)`, 2)
+    if (isErrno(error, "ENOENT")) throw new CliError(`no layout named ${name} (run: ttt tmux layout list)`, 2)
     throw error
   }
   return parseLayout(text, path)

@@ -166,7 +166,7 @@ test("ACC-65 the sender's next prompt notice and inbox say once that no wake rea
     for (const [env, name] of [[s, "S"], [t, "T"], [{ ...outside, CODEX_THREAD_ID: "a1", CODEX_HOME: join(home, "none") }, "A"], [{ ...outside, CLAUDE_CODE_SESSION_ID: "k1" }, "K"]] as const) {
       assert.equal((await tttEnv(home, env, "join", "W", "--name", name)).code, 0)
     }
-    const m1 = (await tttEnv(home, s, "broadcast", "A", "K", "--no-reply", "--", "m1")).stdout.match(/ttt-\S+/)?.[0]
+    const m1 = (await tttEnv(home, s, "send", "A", "K", "--no-reply", "--", "m1")).stdout.match(/ttt-\S+/)?.[0]
     const m2 = (await tttEnv(home, t, "send", "A", "--no-reply", "--", "m2")).stdout.match(/ttt-\S+/)?.[0]
     // A valid 8,000-character name: its notice header shortens the label, and mail plus warnings stay in budget.
     const l = { ...outside, CODEX_THREAD_ID: "l1", CODEX_HOME: join(home, "none") }
@@ -179,10 +179,10 @@ test("ACC-65 the sender's next prompt notice and inbox say once that no wake rea
     const prompt = async(): Promise<string> => (await hook(home, outside, "codex", JSON.stringify({ session_id: "s1" }))).stdout
     const line = (name: string, id = m1): string => `ttt: could not wake ${name} for ${String(id)}; it waits for ${name}'s next prompt\n`
     assert.deepEqual([await prompt(), await prompt()], [line("A") + line("K"), ""])
-    // A refused option consumes no warning: the next inbox still shows it.
-    assert.equal((await tttEnv(home, t, "inbox", "--detail", "--max", "0")).stdout, "")
-    const inbox = async(): Promise<string> => (await tttEnv(home, t, "inbox")).stdout
-    assert.deepEqual([await inbox(), await inbox()].map((out) => out.replace(/ttt inbox for T:.*\n/, "")), [line("A", m2), ""])
+    // A refused option consumes no warning: the next count still shows it.
+    assert.equal((await tttEnv(home, t, "read", "--count", "--max", "1")).code, 2)
+    const count = async(): Promise<string> => (await tttEnv(home, t, "read", "--count")).stderr
+    assert.deepEqual([await count(), await count()], [line("A", m2), ""])
     assert.deepEqual([sql("select count(*) from messages"), sql("select state from receipts")], [messages, Array(5).fill("unread")])
     for (const wake of [true, false]) {
       await writeFile(join(home, "config.json"), JSON.stringify({ wake: { enabled: wake, warnSeconds: 10 } }))

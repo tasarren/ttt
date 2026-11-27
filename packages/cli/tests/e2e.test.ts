@@ -55,25 +55,25 @@ afterAll(async() => {
 
 test("mail flow: batched notice, badge, read, ack, reply, urgent, cancel and refusals", async() => {
   const id = sent(await ttt("A", "send", "B", "--", "hello from A"))
-  assert.match(await ttt("A", "B", "--no-reply", "--", "second, via shorthand"), /^queued ttt-/)
+  assert.match(await ttt("A", "send", "B", "--no-reply", "--", "second message"), /^queued ttt-/)
   await shows(panes["B"]!, "ttt: 2 new from A(2); 2 unread. Run: ttt read")
   assert.equal(await option("work:B", "@ttt_unread"), "2")
-  assert.match(await ttt("B", "read"), /^ttt: 2 messages[^]*hello from A[^]*second, via shorthand[^]*0 unread messages remain\.$/)
+  assert.match(await ttt("B", "read"), /^ttt: 2 messages[^]*hello from A[^]*second message[^]*0 unread messages remain\.$/)
   assert.equal(await option("work:B", "@ttt_unread"), "")
   assert.match(await ttt("B", "reply", id, "--", "on it"), new RegExp(`-> A \\(thread ${id}\\)$`))
   assert.match(await ttt("A", "thread", id), /\(2 messages\)[^]*on it/)
   assert.deepEqual(await call("B", ["ack", id, "--", "handled"]), { stdout: `acked ${id}\n`, stderr: "" }, "answered: plain ack")
-  assert.match(await ttt("A", "status", id), /^B: acked .*note "handled"/m)
+  assert.match(await ttt("A", "thread", id), /^ {2}B: acked .*note "handled"/m)
   const body = "urgent-body: keep \"quotes\", $(cmd) and `ticks`\n\nline two"
   const urgent = sent(await ttt("A", "send", "B", "--urgent", "--no-reply", "--", body))
   assert.doesNotMatch(await shows(panes["B"]!, `ttt: URGENT from A(1) [${urgent}]. Run: ttt read`), /urgent-body/)
-  assert.match(await ttt("A", "status", urgent), /^B: unread .* n /m)
+  assert.match(await ttt("A", "thread", urgent), /^ {2}B: unread .* n /m)
   assert.ok((await ttt("B", "read", "--peek")).includes(body))
   assert.match(await ttt("B", "read", "--headers-only"), /\(headers; still unread\)[^]*\(no-reply\)/)
   assert.ok((await ttt("B", "read")).includes(body))
   const owed = sent(await ttt("A", "send", "B", "--", "answer me"))
   await assert.rejects(call("B", ["ack", owed]), (error: { code: number; stderr: string }) => error.code === 1 && error.stderr.includes(`${owed} from A expects a reply; ack does not answer it. Use: ttt reply ${owed}`))
-  assert.match(await ttt("A", "status", owed), /^B: unread /m, "refused ack leaves the receipt")
+  assert.match(await ttt("A", "thread", owed), /^ {2}B: unread /m, "refused ack leaves the receipt")
   const noted = await call("B", ["ack", owed, "--", "my answer"])
   assert.match(noted.stdout, new RegExp(`^queued ttt-\\S+ -> A \\(thread ${owed}\\)\\nacked ${owed}\\n$`))
   assert.match(noted.stderr, new RegExp(`${owed} expected a reply; your note was sent as a reply\\. Next time use: ttt reply ${owed}`))
@@ -85,16 +85,16 @@ test("mail flow: batched notice, badge, read, ack, reply, urgent, cancel and ref
   assert.match(lost.stderr, new RegExp(`note was sent as the reply to ${unsure}; the ack outcome is unknown: .*ttt recover show`))
   const request = /request (\S+) outcome unknown/.exec(lost.stderr)?.[1] ?? assert.fail(lost.stderr)
   await ttt("B", "recover", "retry", request)
-  assert.match(await ttt("A", "status", unsure), /^B: acked .*note "sent once"/m)
+  assert.match(await ttt("A", "thread", unsure), /^ {2}B: acked .*note "sent once"/m)
   assert.match(await ttt("A", "thread", unsure), /\(2 messages\)/, "recovery sends no second reply")
-  const before = await ttt("A", "inbox")
+  const before = await ttt("A", "read", "--count")
   await assert.rejects(call("B", ["ack", "ttt-20260101-000000-0000dead", "--", "lost"]), /UNKNOWN_MESSAGE|unknown message/i, "a failed check stops before any reply")
   const dropped = sent(await ttt("A", "send", "B", "--", "dropped ask"))
   await ttt("A", "cancel", dropped)
   await assert.rejects(call("B", ["ack", dropped, "--", "late"]), "a terminal receipt gets no reply")
   await assert.rejects(call("A", ["ack", dropped, "--", "mine"]), "a non-recipient gets no reply")
   assert.match(await ttt("A", "thread", dropped), /\(1 message\)/)
-  assert.equal(await ttt("A", "inbox"), before)
+  assert.equal(await ttt("A", "read", "--count"), before)
   const fyi = sent(await ttt("A", "send", "B", "--no-reply", "--", "fyi"))
   const ask = sent(await ttt("A", "send", "B", "--", "ask"))
   await assert.rejects(call("B", ["ack", "--all"]), (error: { code: number; stdout: string; stderr: string }) => error.code === 1
@@ -104,7 +104,7 @@ test("mail flow: batched notice, badge, read, ack, reply, urgent, cancel and ref
   const retract = sent(await ttt("A", "send", "B", "--no-reply", "--", "please ignore"))
   assert.equal(await ttt("A", "cancel", retract), `cancelled ${retract} -> B`)
   assert.equal(await ttt("B", "read"), "ttt: no unread messages (2 cancelled).")
-  assert.match(await ttt("A", "status", retract), /^B: cancelled\b[^]*\bby A\b/m)
+  assert.match(await ttt("A", "thread", retract), /^ {2}B: cancelled\b[^]*\bby A\b/m)
   await assert.rejects(ttt("A", "send", "A", "--", "me"), /refusing to send a message to yourself/)
   await assert.rejects(ttt("A", "send", "ZZZ", "--", "x"), /unknown target: ZZZ/)
   assert.match(await ttt("A", "tmux", "capture", "B", "--lines", "40", "--grep", "URGENT from A"), /URGENT from A/)
@@ -127,8 +127,7 @@ test("identity follows TMUX_PANE, never ancestry; a second pane is its own seat;
   await ttt("B", "send", "A-2", "--no-reply", "--", "second seat probe")
   await shows(second, "ttt: 1 new from B(1);")
   assert.equal(await ttt("A-2", "whoami"), `session: work\nname: A-2\nwindow: A\npane: ${second}`)
-  assert.match(await ttt("B", "tmux", "windows"), /^A\t@\d+\tA, A-2$/m)
-  const wide = await ttt("B", "broadcast", "--all", "--no-reply", "--", "all hands")
+  const wide = await ttt("B", "send", "--all", "--no-reply", "--", "all hands")
   assert.match(wide, /-> A, A-2$/)
   // A window with no registered agent is not a target: no first-pane stand-in.
   await tmux("new-window", "-d", "-t", "work", "-n", "EMPTY", "sh")
@@ -145,10 +144,10 @@ test("identity follows TMUX_PANE, never ancestry; a second pane is its own seat;
   await tmux("kill-window", "-t", "work:EMPTY")
   // The daemon settles an overdue unread receipt by itself; status names it before and after.
   const short = sent(await ttt("A", "send", "B", "--ttl", "1", "--no-reply", "--", "short-lived"))
-  assert.match(await until(async() => ttt("A", "status", short), (text) => /^B: superseded /m.test(text)), /^B: superseded .*expired$/m)
+  assert.match(await until(async() => ttt("A", "thread", short), (text) => /^ {2}B: superseded /m.test(text)), /^ {2}B: superseded .*expired$/m)
   await ttt("B", "read", "--gui")
   const gui = sent(await ttt("A", "send", "B", "--urgent", "--no-reply", "--", "gui now"))
-  assert.match(await ttt("A", "status", gui), /^B: unread {2}q /m)
+  assert.match(await ttt("A", "thread", gui), /^ {2}B: unread {2}q /m)
   await tmux("set-option", "-p", "-t", panes["B"]!, "-u", "@ttt_gui")
   await ttt("B", "read")
 })
@@ -168,7 +167,7 @@ test("tmux.enabled false refuses tmux work before any effect; joined chats join,
   const off = await mkdtemp(join(tmpdir(), "ttt-off-"))
   try {
     await writeFile(join(off, "config.jsonc"), "{\"tmux\": {\"enabled\": false}}")
-    for (const args of [["send", "B", "--", "hello"], ["tmux", "windows"]]) {
+    for (const args of [["send", "B", "--", "hello"], ["tmux", "tree"]]) {
       await assert.rejects(call("A", args, { TTT_HOME: off }), (error: { code?: number; stderr?: string }) =>
         error.code === 2 && /tmux is disabled by tmux\.enabled: false/.test(error.stderr ?? ""))
     }
@@ -190,7 +189,7 @@ test("tmux.enabled false refuses tmux work before any effect; joined chats join,
   } finally { await rm(off, { recursive: true, force: true }) }
 })
 
-test("setup from a hostile install path normalizes session and hook windows; create, drive, save and restore", async() => {
+test("restore from a hostile install path normalizes session and hook windows; create, drive, save and restore", async() => {
   const root = await mkdtemp(join(tmpdir(), "tm-"))
   const isolated = await mkdtemp(join(tmpdir(), "ttt-e2e-layout-"))
   await writeFile(join(isolated, "config.jsonc"), await readFile(join(home, "config.jsonc"), "utf8"))
@@ -205,7 +204,9 @@ test("setup from a hostile install path normalizes session and hook windows; cre
     await copyFile(process.execPath, join(odd, "node")) // a symlink would resolve back to the ordinary path
     await symlink(BIN, join(odd, "ttt.mjs"))
     await server("-f", "/dev/null", "new-session", "-d", "-s", "anchor", "sh")
-    const created = await exec(join(odd, "node"), [join(odd, "ttt.mjs"), "tmux", "setup", "--name", "team", "--cwd", root, "--non-interactive"], { env, cwd: root })
+    await writeFile(join(root, "base.jsonc"), "{ \"version\": 1, \"windows\": [{ \"name\": \"MAIN\", \"panes\": [{ \"command\": \"sh\" }] }] }")
+    await outside("tmux", "layout", "import", join(root, "base.jsonc"))
+    const created = await exec(join(odd, "node"), [join(odd, "ttt.mjs"), "tmux", "restore", "base", "--name", "team", "--cwd", root], { env, cwd: root })
     assert.match(created.stdout, /^ttt: session team set up with profile agents: .*hook after-new-window installed\.$/m)
     assert.equal(await server("show-options", "-v", "-t", "team", "@ttt_setup"), "agents")
     assert.doesNotMatch(await server("show-options", "-g"), /@ttt_/)
@@ -213,14 +214,14 @@ test("setup from a hostile install path normalizes session and hook windows; cre
     await until(async() => server("display-message", "-p", "-t", scratch, "#{window_name}"), (name) => name === "W-1")
     assert.equal(await server("show-options", "-wA", "-v", "-t", scratch, "remain-on-exit"), "on")
     assert.equal((await readdir(root)).some((name) => /^(INJECTED|TICK)$/.test(name)), false, "path text never ran as shell")
-    assert.match(await outside("--session", "team", "tmux", "doctor"), /^ok {3}setup: profile agents/m)
-    assert.match(await outside("--session", "team", "tmux", "create", "--window", "CODER", "--harness", "shell"), /^created CODER @\d+ pane %\d+ \(shell, ready after/)
-    await outside("--session", "team", "tmux", "type", "CODER", "--", "echo typed-ok")
-    await outside("--session", "team", "tmux", "press", "CODER", "Enter")
-    assert.equal(await outside("--session", "team", "tmux", "wait", "CODER", "--for", "^typed-ok[ \\t]*$", "--timeout", "5"), "typed-ok")
-    assert.match(await outside("--session", "team", "tmux", "save", "team-copy"), /^saved \d+ windows to layout team-copy \(revision 1\)$/m)
+    assert.match(await outside("tmux", "doctor", "--session", "team"), /^ok {3}setup: profile agents/m)
+    assert.match(await outside("tmux", "create", "--session", "team", "--window", "CODER", "--harness", "shell"), /^created CODER @\d+ pane %\d+ \(shell, ready after/)
+    await outside("tmux", "type", "--session", "team", "CODER", "--", "echo typed-ok")
+    await outside("tmux", "press", "--session", "team", "CODER", "Enter")
+    assert.equal(await outside("tmux", "wait", "--session", "team", "CODER", "--for", "^typed-ok[ \\t]*$", "--timeout", "5"), "typed-ok")
+    assert.match(await outside("tmux", "save", "--session", "team", "team-copy"), /^saved \d+ windows to layout team-copy \(revision 1\)$/m)
     assert.match(await outside("tmux", "restore", "team-copy", "--name", "team2"), /^layout team-copy: \d+ windows created\.$/m)
-    assert.match(await outside("--session", "team2", "tmux", "tree"), /CODER/)
+    assert.match(await outside("tmux", "tree", "--session", "team2"), /CODER/)
   } finally {
     await exec(join(odd, "node"), [join(odd, "ttt.mjs"), "daemon", "stop"], { env }).catch(() => undefined)
     await server("kill-server").catch(() => undefined)

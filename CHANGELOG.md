@@ -18,6 +18,22 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
   chat ID or `pane not moved` line. A new shell chat still gets `export TTT_CHAT=...` first.
 - Commands run outside tmux no longer print `ttt: badge sync skipped: ...` when the session has no tmux
   session. Other badge failures still print it.
+- Smaller CLI. Removed commands now fail with `unknown command` or `unknown tmux verb` (exit 2), with
+  no "moved" hints:
+  - `ttt broadcast A B` and `ttt broadcast --all`: use `ttt send A B` and `ttt send --all`.
+  - `ttt inbox`: use `ttt read --count` (unread number; sender warnings on stderr) and
+    `ttt read --headers-only`.
+  - `ttt status ID`: `ttt thread ID` now lists each recipient's receipt under every message.
+  - `ttt rename NEW` and `ttt whoami --rename NEW`: use `ttt teammate rename NEW`.
+  - The `ttt TARGET -- MESSAGE` shorthand: use `ttt send TARGET -- MESSAGE`.
+  - Global `--session`, `--from` and `--as`: tmux verbs take `--session S` after the verb.
+  - `ttt tmux setup`: use `ttt tmux restore LAYOUT`. `ttt tmux windows` and `ttt tmux panes`: use
+    `ttt tmux tree`. `ttt tmux layouts`: use `ttt tmux layout list`. `ttt tmux interrupt NAME`: use
+    `ttt tmux press NAME C-c`. `ttt tmux popup` and `ttt tmux flash` have no replacement.
+- `ttt help` lists agent and tmux commands; `ttt help admin` lists setup, daemon, config, recover, db
+  and migrate.
+- Mail from another session names its sender and recipients `SESSION:NAME` in `ttt read`, `ttt thread`
+  and wait output. Before, they showed the bare name.
 
 ### Fixed
 

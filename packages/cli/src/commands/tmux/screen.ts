@@ -1,9 +1,9 @@
 import { WaitOutcome } from "@ttt/tmux"
 
-import { boundedInt, parseCommandArgs, splitAtTerminator } from "../../args.ts"
+import { boundedInt, parseCommandArgs } from "../../args.ts"
 import { CliError, usageError } from "../../cli-error.ts"
 import type { TmuxVerb } from "../../tmux-context.ts"
-import { requireSession, resolvePaneTarget } from "./target.ts"
+import { resolvePaneTarget } from "./target.ts"
 
 const WAIT_OPTIONS = { for: { type: "string" }, timeout: { type: "string" } } as const
 
@@ -45,30 +45,4 @@ export const wait: TmuxVerb = async(argv, ctx) => {
     process.off("SIGINT", stop)
     process.off("SIGTERM", stop)
   }
-}
-
-const POPUP_OPTIONS = { title: { type: "string" }, width: { type: "string" }, height: { type: "string" }, cwd: { type: "string" } } as const
-
-/** `ttt tmux popup [--title T] [--width W] [--height H] [--cwd DIR] -- COMMAND`: a floating window for the human; needs an attached client. */
-export const popup: TmuxVerb = async(argv, ctx) => {
-  const { head, body } = splitAtTerminator(argv)
-  const { values, positionals } = parseCommandArgs(head, POPUP_OPTIONS)
-  if (positionals.length > 0 || body === undefined || body.length === 0) throw usageError("usage: ttt tmux popup [--title TEXT] [--width W] [--height H] [--cwd DIR] -- COMMAND")
-  const session = requireSession(ctx)
-  await ctx.tmux.screen.popup({
-    session,
-    command: body.join(" "),
-    ...(values.title !== undefined ? { title: values.title } : {}),
-    ...(values.width !== undefined ? { width: values.width } : {}),
-    ...(values.height !== undefined ? { height: values.height } : {}),
-    ...(values.cwd !== undefined ? { cwd: values.cwd } : {}),
-  })
-}
-
-/** `ttt tmux flash -- TEXT`: one line on the status line; harmless without a client. */
-export const flash: TmuxVerb = async(argv, ctx) => {
-  const { head, body } = splitAtTerminator(argv)
-  const { positionals } = parseCommandArgs(head, {} as const)
-  if (positionals.length > 0 || body === undefined || body.length === 0) throw usageError("usage: ttt tmux flash -- TEXT")
-  await ctx.tmux.screen.flash(requireSession(ctx), body.join(" "))
 }

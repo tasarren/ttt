@@ -16,15 +16,20 @@ export function bodyOf(view: MessageViewV1 | MessageHeaderV1, bodies: Map<string
 }
 
 /** Adapter to the existing renderers; one behavior lives in the formatters, not here. */
-export function toBoardMessage(view: MessageViewV1 | MessageHeaderV1, bodies: Map<string, string>): BoardMessage {
+/** A teammate as the caller names it: NAME in the caller's session, SESSION:NAME from another one. */
+export function labelOf(view: { session: string; teammate: string }, session: string): string {
+  return view.session.toLowerCase() === session.toLowerCase() ? view.teammate : `${view.session}:${view.teammate}`
+}
+
+export function toBoardMessage(view: MessageViewV1 | MessageHeaderV1, bodies: Map<string, string>, session: string): BoardMessage {
   return {
     boardVersion: BOARD_VERSION,
     messageId: view.messageId,
     threadId: view.threadId,
     kind: view.kind,
     timestamp: view.timestamp,
-    from: view.sender.teammate,
-    recipients: view.recipients.map((recipient) => recipient.teammate),
+    from: labelOf(view.sender, session),
+    recipients: view.recipients.map((recipient) => labelOf(recipient, session)),
     ...(view.inReplyTo === null ? {} : { inReplyTo: view.inReplyTo }),
     replyExpected: view.replyExpected,
     priority: view.priority,
@@ -145,7 +150,7 @@ export async function waitForArrival(ctx: Context, waitId: string, deadline: Wai
     }
     const data = (executed.outcome.result as { data: { items: { message: MessageViewV1; receipt: ReceiptViewV1 }[]; empty: boolean } }).data
     await executed.complete()
-    if (!data.empty) return data.items.map((item) => toBoardMessage(item.message, executed.bodies))
+    if (!data.empty) return data.items.map((item) => toBoardMessage(item.message, executed.bodies, ctx.session))
     const left = deadline.wallMs - Date.now()
     if (left <= 0) return null
     await sleep(Math.min(left, 250))

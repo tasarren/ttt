@@ -27,8 +27,6 @@ const CREATE_OPTIONS = {
 
 export const CREATE_USAGE = `ttt create — create a registered teammate window or pane
 
-Identity is automatic inside tmux. Omit global --session and --from.
-
 usage:
   ttt create --window NAME|auto [--shell | --harness [NAME] | --standalone] [--cwd DIR] [-- COMMAND]
   ttt create --pane [NAME] [--in WINDOW] [--shell | --harness [NAME] | --standalone] [--horizontal] [--size PERCENT] [--cwd DIR] [-- COMMAND]
@@ -42,7 +40,7 @@ auto names windows HARNESS-N or SHELL-N; a nameless pane becomes WINDOW-N.
 --in defaults to your own window. Existing window or agent names are refused.
 Harnesses wait for their ready prompt. Custom commands may use --ready REGEX|none.
 --ready-timeout SECONDS changes the readiness timeout; shells do not wait.
-Outside tmux, put --session NAME before create. --from does not apply.
+Outside tmux, add --session NAME after create.
 
 examples:
   ttt create --window REVIEWER --shell

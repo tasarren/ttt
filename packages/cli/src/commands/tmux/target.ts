@@ -15,7 +15,7 @@ export interface PaneTarget {
 
 /** The session these verbs act on: `--session` or the one we run in. */
 export function requireSession(ctx: TmuxVerbContext): string {
-  if (ctx.session === undefined) throw usageError("not inside tmux; pass --session NAME before the command")
+  if (ctx.session === undefined) throw usageError("not inside tmux; add --session NAME after the verb")
   return ctx.session
 }
 

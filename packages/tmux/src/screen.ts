@@ -1,6 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises"
 
-import { TmuxError, TmuxFailure } from "./runner.ts"
 import type { TmuxRunner } from "./runner.ts"
 
 export interface WaitForInput {
@@ -25,16 +24,6 @@ export interface WaitForResult {
   outcome: WaitOutcome
   /** The matching line when `outcome` is `matched`. */
   line?: string
-}
-
-export interface PopupInput {
-  session: string
-  command: string
-  title?: string
-  /** Columns or a percentage string (`80%`). */
-  width?: string
-  height?: string
-  cwd?: string
 }
 
 /** How long one quiet sample lasts, how many steady samples open the gate, and the wait cap. */
@@ -102,25 +91,6 @@ export class Screen {
     }
   }
 
-  /** A floating window running `command`; needs an attached client (`no_client` otherwise). */
-  async popup(input: PopupInput): Promise<void> {
-    const [client] = await this.clients(input.session)
-    if (client === undefined) {
-      throw new TmuxError(TmuxFailure.NoClient, "display-popup", `no client attached to session ${input.session}`)
-    }
-    const args = ["display-popup", "-E", "-c", client]
-    if (input.title !== undefined) args.push("-T", input.title)
-    if (input.width !== undefined) args.push("-w", input.width)
-    if (input.height !== undefined) args.push("-h", input.height)
-    if (input.cwd !== undefined) args.push("-d", input.cwd)
-    await this.run([...args, input.command])
-  }
-
-  /** One-line notice on the session's status line; silently a no-op without a client. */
-  async flash(session: string, text: string): Promise<void> {
-    await this.run(["display-message", "-t", session, text])
-  }
-
   /** Redraws the status line of every client on the session now instead of at the next `status-interval`. */
   async refreshStatus(session: string): Promise<void> {
     for (const client of await this.clients(session)) {
@@ -128,7 +98,7 @@ export class Screen {
     }
   }
 
-  /** `refresh-client` and `display-popup` address clients, not sessions; a detached session has none. */
+  /** `refresh-client` addresses clients, not sessions; a detached session has none. */
   private async clients(session: string): Promise<string[]> {
     const stdout = await this.run(["list-clients", "-t", session, "-F", "#{client_name}"])
     return stdout.split("\n").filter((line) => line !== "")

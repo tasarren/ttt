@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto"
 
 import { wakeWarningLine } from "@ttt/board"
-import type { ActorRef, MessageHeaderV1, MessageViewV1, ObservedResultV1, ReceiptViewV1, RetainedResultV1, ThreadSummaryV1, WaitPolicyV1 } from "@ttt/board"
+import type { ActorRef, BoardMessage, MessageHeaderV1, MessageReceipt, MessageViewV1, ObservedResultV1, ReceiptViewV1, RetainedResultV1, ThreadSummaryV1, WaitPolicyV1 } from "@ttt/board"
 import { OptionScope, UserOption } from "@ttt/tmux"
 
 import { boundedInt, parseCommandArgs, splitAtTerminator } from "../args.ts"
 import { CliError, usageError } from "../cli-error.ts"
 import type { Context, Handler } from "../context.ts"
 import { actorOf, actorOfOptional, query, registrationOf } from "../context.ts"
-import { actorInput, auditOf, claimWait, dispatch, ensureRegistered, finishWait, openWait, toBoardMessage, toReceipt, waitForArrival } from "./messages.ts"
+import { actorInput, auditOf, claimWait, dispatch, ensureRegistered, finishWait, labelOf, openWait, toBoardMessage, toReceipt, waitForArrival } from "./messages.ts"
 import { reply } from "./send.ts"
 
 interface PeekData {
@@ -54,6 +54,7 @@ const READ_OPTIONS = {
   "headers-only": { type: "boolean", default: false },
   wait: { type: "boolean", default: false },
   gui: { type: "boolean", default: false },
+  count: { type: "boolean", default: false },
   timeout: { type: "string" },
 } as const
 
@@ -70,6 +71,15 @@ export const read: Handler = async(argv, ctx) => {
   const { values, positionals } = parseCommandArgs(argv, READ_OPTIONS)
   if (positionals.length > 0) throw usageError("read takes no positional arguments")
   if (values.gui) await stampGuiSeat(ctx)
+  if (values.count) {
+    if (values.peek || values.latest || values.wait || values["headers-only"] || values.max !== undefined) throw usageError("--count cannot be combined with other read options")
+    await ensureRegistered(ctx)
+    const self = await actorOfOptional(ctx)
+    // Sender warnings go to stderr, so stdout stays one number for scripts.
+    if (self !== null) process.stderr.write(await wakeWarnings(ctx, self))
+    process.stdout.write(`${(await queryInbox(ctx))?.counts["unread"] ?? 0}\n`)
+    return
+  }
   const max = boundedInt(values.max, "--max", ctx.settings.readMax, 1_000)
   const headersOnly = values["headers-only"]
   if (values.timeout !== undefined && !values.wait) throw usageError("--timeout needs --wait")
@@ -110,7 +120,7 @@ export const read: Handler = async(argv, ctx) => {
       process.stdout.write(`${headersOnly ? formatHeaders([], 0) : formatBatch([], 0, values.peek)}\n`)
       return
     }
-    const messages = data.items.map((item) => toBoardMessage(item.message, new Map()))
+    const messages = data.items.map((item) => toBoardMessage(item.message, new Map(), ctx.session))
     const note = cancelledNote(data.cancelled)
     process.stdout.write(`${headersOnly ? formatHeaders(messages, data.remaining, note) : formatBatch(messages, data.remaining, values.peek, note)}\n`)
     return
@@ -119,17 +129,10 @@ export const read: Handler = async(argv, ctx) => {
   const executed = await dispatch(ctx, "read", { actor: actorInput(ctx), max, latest: values.latest, only: null, audit: auditOf(ctx) }, registration)
   const { outcome, bodies } = executed
   const data = (outcome.result as { data: { items: { message: MessageViewV1 }[]; remaining: number; cancelled: number } }).data
-  const messages = data.items.map((item) => toBoardMessage(item.message, bodies))
+  const messages = data.items.map((item) => toBoardMessage(item.message, bodies, ctx.session))
   process.stdout.write(`${formatBatch(messages, data.remaining, false, cancelledNote(data.cancelled))}\n`)
   await executed.complete()
 }
-
-const INBOX_OPTIONS = {
-  count: { type: "boolean", default: false },
-  detail: { type: "boolean", default: false },
-  max: { type: "string" },
-  from: { type: "string" },
-} as const
 
 /**
  * REQ-39: one line per message `actor` sent that no route or paste woke within `wake.warnSeconds`. The board
@@ -143,37 +146,6 @@ export async function wakeWarnings(ctx: Context, actor: ActorRef, bindingId: str
   await complete()
   const { actor: self, warnings } = (outcome.result as Extract<RetainedResultV1, { op: "warnings" }>).data
   return warnings.map((warning) => wakeWarningLine(self, warning)).join("")
-}
-
-export const inbox: Handler = async(argv, ctx) => {
-  const { values, positionals } = parseCommandArgs(argv, INBOX_OPTIONS)
-  if (positionals.length > 0) throw usageError("inbox takes no positional arguments")
-  if (values.count && values.detail) throw usageError("--count cannot be combined with --detail")
-  if (values.from !== undefined && !values.detail) throw usageError("--from needs --detail")
-  if (values.max !== undefined && !values.detail) throw usageError("--max needs --detail")
-  const max = boundedInt(values.max, "--max", ctx.settings.readMax, 1_000)
-  await ensureRegistered(ctx)
-  if (values.count) {
-    const summary = await queryInbox(ctx)
-    process.stdout.write(`${summary?.counts["unread"] ?? 0}\n`)
-    return
-  }
-  const self = await actorOfOptional(ctx)
-  if (self !== null) process.stdout.write(await wakeWarnings(ctx, self))
-  if (values.detail) {
-    const data = await queryPeek(ctx, { max, latest: false, headersOnly: true })
-    if (data === null) {
-      process.stdout.write(`${formatHeaders([], 0)}\n`)
-      return
-    }
-    let messages = data.items.map((item) => toBoardMessage(item.message, new Map()))
-    if (values.from !== undefined) messages = messages.filter((message) => message.from.toLowerCase() === values.from!.toLowerCase())
-    process.stdout.write(`${formatHeaders(messages, data.remaining, cancelledNote(data.cancelled))}\n`)
-    return
-  }
-  const summary = await queryInbox(ctx)
-  const counts = summary?.counts ?? {}
-  process.stdout.write(`ttt inbox for ${ctx.senderName}: unread ${counts["unread"] ?? 0}, read ${counts["read"] ?? 0}, acked ${counts["acked"] ?? 0}, superseded ${counts["superseded"] ?? 0}, cancelled ${counts["cancelled"] ?? 0}\n`)
 }
 
 type AckCheck = Extract<ObservedResultV1, { op: "ack-check" }>["data"]
@@ -237,19 +209,6 @@ async function ackAll(ctx: Context, note: string | undefined): Promise<void> {
   if (skipped > 0) throw new CliError(`${skipped} message(s) still expect a reply; ack --all does not answer them.`)
 }
 
-export const status: Handler = async(argv, ctx) => {
-  const { positionals } = parseCommandArgs(argv, {} as const)
-  const [messageId, ...extra] = positionals
-  if (messageId === undefined || extra.length > 0) throw usageError("usage: ttt status MESSAGE_ID")
-  const result = await queryStatus(ctx, messageId)
-  const names = new Map(result.message.recipients.map((recipient) => [recipient.teammateId, recipient.teammate]))
-  process.stdout.write(`${formatStatus(toBoardMessage(result.message, new Map()), result.receipts.flatMap((item) => {
-    if (item.receipt === null) return []
-    const name = names.get(item.recipient.teammateId) ?? item.recipient.teammate
-    return [toReceipt(item.receipt, name)]
-  }))}\n`)
-}
-
 const THREAD_OPTIONS = {
   "headers-only": { type: "boolean", default: false },
   title: { type: "string" },
@@ -267,9 +226,11 @@ export const thread: Handler = async(argv, ctx) => {
   if (values.title !== undefined && !values.title.trim()) throw usageError("--title cannot be empty")
   if (actions === 0) {
     const result = await queryThread(ctx, messageId, values["headers-only"])
-    const messages = result.messages.map((item) => toBoardMessage(item, new Map()))
+    const messages = result.messages.map((item) => toBoardMessage(item, new Map(), ctx.session))
     const members = [...new Set(messages.flatMap((message) => [message.from, ...message.recipients]))]
-    const formatted = values["headers-only"] ? formatThreadHeaders(messages, members, result.subject, result.state) : formatThread(messages, members, result.subject, result.state)
+    const formatted = values["headers-only"]
+      ? formatThreadHeaders(messages, members, result.subject, result.state)
+      : formatThread(messages, members, result.subject, result.state, await receiptLines(ctx, messages))
     process.stdout.write(`${formatted}\n`)
     return
   }
@@ -283,6 +244,20 @@ export const thread: Handler = async(argv, ctx) => {
       : (data.changed ? `reopened ${messageId}` : `${messageId} is already open`)
   process.stdout.write(`${text}\n`)
   await executed.complete()
+}
+
+/**
+ * Each message's receipt lines, keyed by message ID (was `ttt status`).
+ * ponytail: one status query per message; a thread-wide receipts query when threads grow past ~100 messages.
+ */
+async function receiptLines(ctx: Context, messages: BoardMessage[]): Promise<Map<string, string[]>> {
+  const lines = new Map<string, string[]>()
+  for (const message of messages) {
+    const result = await queryStatus(ctx, message.messageId)
+    const receipts = result.receipts.flatMap((item) => item.receipt === null ? [] : [toReceipt(item.receipt, labelOf(item.recipient, ctx.session))])
+    lines.set(message.messageId, receiptLinesOf(message, receipts))
+  }
+  return lines
 }
 
 function plural(count: number, noun: string): string {
@@ -302,7 +277,7 @@ export function shortStamp(iso: string): string {
   return `${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}`
 }
 
-function messageTags(message: import("@ttt/board").BoardMessage, includeReplyExpected: boolean): string[] {
+function messageTags(message: BoardMessage, includeReplyExpected: boolean): string[] {
   return [
     ...(message.subject ? [`subj: ${message.subject}`] : []),
     ...(includeReplyExpected ? [message.replyExpected ? "needs reply" : "no-reply"] : []),
@@ -319,7 +294,7 @@ export function cancelledNote(cancelled: number): string | undefined {
   return cancelled > 0 ? `${cancelled} cancelled` : undefined
 }
 
-export function formatHeaders(messages: import("@ttt/board").BoardMessage[], remaining: number, extraInfo?: string): string {
+export function formatHeaders(messages: BoardMessage[], remaining: number, extraInfo?: string): string {
   if (messages.length === 0) return emptyLine(extraInfo)
   const lines = [`ttt: ${plural(messages.length, "message")} (headers; still unread)`]
   messages.forEach((message, index) => {
@@ -339,7 +314,7 @@ function remainingLine(shown: number, remaining: number, peek: boolean): string 
   return `${plural(remaining, "unread message")} remain${remaining === 1 ? "s" : ""}.`
 }
 
-export function formatBatch(messages: import("@ttt/board").BoardMessage[], remaining: number, peek: boolean, extraInfo?: string): string {
+export function formatBatch(messages: BoardMessage[], remaining: number, peek: boolean, extraInfo?: string): string {
   if (messages.length === 0) return emptyLine(extraInfo)
   const lines = [`ttt: ${plural(messages.length, "message")}${peek ? " (peek; still unread)" : ""}`]
   messages.forEach((message, index) => {
@@ -357,12 +332,10 @@ export function formatBatch(messages: import("@ttt/board").BoardMessage[], remai
   return lines.join("\n")
 }
 
-export function formatStatus(message: import("@ttt/board").BoardMessage, receipts: import("@ttt/board").MessageReceipt[]): string {
+/** One `RECIPIENT: STATE  stamps` line per recipient; stamps: q queued, n notified, r read, a acked. */
+function receiptLinesOf(message: BoardMessage, receipts: MessageReceipt[]): string[] {
   const byRecipient = new Map(receipts.map((receipt) => [receipt.recipient, receipt]))
-  const lines = [
-    `${message.messageId} from ${message.from}, ${message.priority}, thread ${message.threadId}, ${message.replyExpected ? "reply expected" : "no reply needed"}`,
-    "stamps: q queued, n notified, r read, a acked",
-  ]
+  const lines: string[] = []
   for (const recipient of message.recipients) {
     const receipt = byRecipient.get(recipient)
     if (!receipt) { lines.push(`${recipient}: missing receipt`); continue }
@@ -380,28 +353,30 @@ export function formatStatus(message: import("@ttt/board").BoardMessage, receipt
     ]
     lines.push(`${recipient}: ${receipt.state}  ${stamps.join("  ")}`)
   }
-  return lines.join("\n")
+  return lines
 }
 
-export function topicOf(root: import("@ttt/board").BoardMessage, subject: string | null = null): string {
+export function topicOf(root: BoardMessage, subject: string | null = null): string {
   const title = subject ?? root.subject ?? null
   if (title !== null) return title
   const preview = previewBody(root.body, 80)
   return preview === "" ? "untitled" : `untitled: ${preview}`
 }
 
-export function formatThread(messages: import("@ttt/board").BoardMessage[], members: string[], subject: string | null = null, state = "open"): string {
+export function formatThread(messages: BoardMessage[], members: string[], subject: string | null, state: string, receipts: Map<string, string[]>): string {
   const first = messages[0]
   if (!first) return "ttt: empty thread."
-  const lines = [`thread ${first.threadId} (${plural(messages.length, "message")}) topic: ${topicOf(first, subject)} state: ${state} members: ${members.join(", ")}`]
+  const lines = [`thread ${first.threadId} (${plural(messages.length, "message")}) topic: ${topicOf(first, subject)} state: ${state} members: ${members.join(", ")}`,
+    "receipt stamps: q queued, n notified, r read, a acked"]
   for (const message of messages) {
     const reply = message.replyExpected ? `reply: ttt reply ${message.messageId} -- 'MESSAGE'` : "reply: none needed"
-    lines.push("", `${shortStamp(message.timestamp)} ${message.from} -> ${message.recipients.join(", ")} [${message.messageId}]${message.inReplyTo ? ` re: ${message.inReplyTo}` : ""}`, reply, message.body, "---")
+    lines.push("", `${shortStamp(message.timestamp)} ${message.from} -> ${message.recipients.join(", ")} [${message.messageId}]${message.inReplyTo ? ` re: ${message.inReplyTo}` : ""}`,
+      reply, message.body, ...(receipts.get(message.messageId) ?? []).map((line) => `  ${line}`), "---")
   }
   return lines.join("\n")
 }
 
-export function formatThreadHeaders(messages: import("@ttt/board").BoardMessage[], members: string[], subject: string | null = null, state = "open"): string {
+export function formatThreadHeaders(messages: BoardMessage[], members: string[], subject: string | null = null, state = "open"): string {
   const first = messages[0]
   if (!first) return "ttt: empty thread."
   const lines = [`thread ${first.threadId} (${plural(messages.length, "message")}) topic: ${topicOf(first, subject)} state: ${state} members: ${members.join(", ")} (headers)`]

@@ -9,22 +9,15 @@ import { CliError, usageError } from "../cli-error.ts"
 import type { Context, Handler } from "../context.ts"
 import { registrationOf, resolveTargets } from "../context.ts"
 import { formatBatch, queryInbox, queryStatus, queryThread } from "./inbox.ts"
-import { actorInput, auditOf, claimWait, dispatch, finishWait, toBoardMessage, waitForArrival } from "./messages.ts"
+import { actorInput, auditOf, claimWait, dispatch, finishWait, labelOf, toBoardMessage, waitForArrival } from "./messages.ts"
 import { isScratchName } from "./tmux/normalize-window.ts"
 
+const SEND_OPTIONS = { ...MESSAGE_OPTIONS, all: { type: "boolean", default: false } } as const
+
+/** `ttt send TARGET... | --all`: one target is a message; several, or `--all`, share one group thread. */
 export const send: Handler = async(argv, ctx) => {
   const { head, body } = splitAtTerminator(argv)
-  const { values, positionals } = parseCommandArgs(head, MESSAGE_OPTIONS)
-  const [target, ...extra] = positionals
-  if (target === undefined || extra.length > 0) throw usageError("usage: ttt send TARGET [options] -- MESSAGE")
-  await deliver(ctx, { targets: [target], kind: MessageKind.Message, op: "send" }, values, body)
-}
-
-const BROADCAST_OPTIONS = { ...MESSAGE_OPTIONS, all: { type: "boolean", default: false } } as const
-
-export const broadcast: Handler = async(argv, ctx) => {
-  const { head, body } = splitAtTerminator(argv)
-  const { values, positionals } = parseCommandArgs(head, BROADCAST_OPTIONS)
+  const { values, positionals } = parseCommandArgs(head, SEND_OPTIONS)
   let targets = positionals
   if (values.all) {
     if (positionals.length > 0) throw usageError("--all cannot be combined with target names")
@@ -33,9 +26,11 @@ export const broadcast: Handler = async(argv, ctx) => {
     const skipped = agents.filter(isScratchName)
     targets = agents.filter((agent) => !isScratchName(agent))
     if (skipped.length > 0) process.stderr.write(`ttt: skipping ${skipped.join(", ")}: scratch name\n`)
+    if (targets.length === 0) throw usageError("send --all has no recipients")
   }
-  if (targets.length === 0) throw usageError("broadcast has no recipients")
-  await deliver(ctx, { targets, kind: MessageKind.Broadcast, op: "broadcast" }, values, body)
+  if (targets.length === 0) throw usageError("usage: ttt send TARGET... [options] -- MESSAGE")
+  const group = values.all || targets.length > 1
+  await deliver(ctx, group ? { targets, kind: MessageKind.Broadcast, op: "broadcast" } : { targets, kind: MessageKind.Message, op: "send" }, values, body)
 }
 
 const REPLY_OPTIONS = { ...MESSAGE_OPTIONS, to: { type: "string", default: "sender" }, reopen: { type: "boolean", default: false } } as const
@@ -57,7 +52,7 @@ async function replyAudience(ctx: Context, messageId: string, to: string): Promi
   const status = await queryStatus(ctx, messageId)
   const audience = new Set<string>()
   const add = (view: { session: string; teammate: string }): void => {
-    const qualified = view.session.toLowerCase() === ctx.session.toLowerCase() ? view.teammate : `${view.session}:${view.teammate}`
+    const qualified = labelOf(view, ctx.session)
     if (qualified.toLowerCase() !== ctx.senderName.toLowerCase()) audience.add(qualified)
   }
   if (to === "thread") {
@@ -111,7 +106,7 @@ async function deliver(
   const executed = await dispatch(ctx, route.op, input, registration)
   const { outcome, bodies } = executed
   const data = (outcome.result as { data: { message: MessageViewV1; wait?: { waitId: string; deadline: WaitDeadlineV1 } } }).data
-  const message = toBoardMessage(data.message, bodies)
+  const message = toBoardMessage(data.message, bodies, ctx.session)
   const to = message.recipients.join(", ")
   const thread = route.kind === MessageKind.Reply ? ` (thread ${message.threadId})` : ""
   const listening = data.wait === undefined ? "" : " (delivered directly)"

@@ -7,8 +7,7 @@ Paste this block into the system prompt of an agent that uses TTT with teammates
 
 You communicate with teammates through `ttt`. In a plain tmux shell, your first `ttt` run registers
 your pane. `ttt whoami` is diagnostic, not a setup step.
-`ttt inbox --detail --from NAME` filters incoming mail, not sender warnings. Find teammate names with
-`ttt tmux tree`, `ttt tmux windows` and `ttt tmux panes`. In a Claude Code, Codex or OpenCode chat, run
+Find teammate names with `ttt tmux tree`. Mail from another session names its sender `SESSION:NAME`. In a Claude Code, Codex or OpenCode chat, run
 `ttt join [SESSION] --name NAME`. Outside tmux, supply `SESSION`. Later commands use the chat ID. After
 upgrading from v0.2.3, run `ttt join SESSION --name NAME` in the existing chat with its current session
 and name to save its wake route. A bare `ttt join` only reports the existing binding.
@@ -48,9 +47,9 @@ and name to save its wake route. A bare `ttt join` only reports the existing bin
   another thread for the answer. If it says `reply: none needed`, run `ttt ack MESSAGE_ID -- 'short note'`
   after handling the message. The ACK is not a message to the sender.
 - `ttt: could not wake NAME for MESSAGE_ID; it waits for NAME's next prompt` is a warning about mail you
-  sent, not new mail. Your prompt notice or `ttt inbox` can show it if mail stays unread and unexpired
+  sent, not new mail. Your prompt notice or `ttt read --count` (on stderr) can show it if mail stays unread and unexpired
   for `wake.warnSeconds` seconds (default 300) with no accepted wake or pane paste. TTT shows it at
-  most once per message and recipient. Use `ttt status MESSAGE_ID` to check its receipt. `wake.enabled`
+  most once per message and recipient. Use `ttt thread MESSAGE_ID` to check its receipt. `wake.enabled`
   defaults to `true`. Setting it to `false` turns off native wake and sender warnings, not pane delivery
   or prompt hooks.
 - If native wake works for this chat, end your turn when idle. Otherwise, use one `ttt read --wait` per
@@ -59,14 +58,14 @@ and name to save its wake route. A bare `ttt join` only reports the existing bin
   empty waits, the next call tells you to end your turn. Follow that instruction.
 - If you need an answer to continue, use `ttt send NAME --wait -- 'question'` or
   `ttt reply MESSAGE_ID --wait -- 'answer'`. These waits print only mail from that thread. Follow
-  each message's `reply:` line. To see headers for other unread mail, use `ttt inbox --detail`.
+  each message's `reply:` line. To see headers for other unread mail, use `ttt read --headers-only`.
 - If you do not need an answer now, send without `--wait`. Use `--no-reply` if no answer is needed.
 - Never `--wait` when the teammate might be waiting on you; ttt refuses the obvious case, the rest
   is on you.
-- Triage a busy mailbox before reading bodies: `ttt inbox --detail` or `ttt read --headers-only`.
-- For group threads: `ttt broadcast A B --subject 'topic' -- 'message'`, then
+- Triage a busy mailbox before reading bodies: `ttt read --headers-only`.
+- For group threads: `ttt send A B --subject 'topic' -- 'message'`, then
   `ttt reply MESSAGE_ID --to thread -- 'your answer'`.
-- Never poll with `ttt read` or `ttt inbox`. A live wait suppresses new wake and pane paste attempts for
+- Never poll with `ttt read`. A live wait suppresses new wake and pane paste attempts for
   the mail it covers. A reply wait covers only its thread.
 - Status updates use a key so stale ones disappear: `ttt send NAME --replace status -- 'tests green'`.
 - OpenCode and Codex queue normal notices when busy. `--urgent` skips batching and asks those routes to
@@ -78,10 +77,10 @@ and name to save its wake route. A bare `ttt join` only reports the existing bin
   doing". TUI chrome is cleaned automatically; pass `--raw` for the untouched pane.
 - Use `ttt tmux create` for new teammates and `ttt tmux` for other terminal operations:
   `ttt tmux tree` (who owns which pane), `ttt tmux doctor` (setup and declared harnesses),
-  `ttt tmux respawn NAME` (revive a dead agent), `ttt tmux interrupt NAME` (stop its command),
+  `ttt tmux respawn NAME` (revive a dead agent), `ttt tmux press NAME C-c` (stop its command),
   `ttt tmux wait NAME --for REGEX` (wait for screen output), `ttt tmux type` / `ttt tmux press`
-  (drive a program, never send messages), `ttt tmux popup` / `ttt tmux flash` (show the human),
-  `ttt rename NEWNAME` (rename yourself; mail stays), `ttt tmux close NAME` (remove a window),
+  (drive a program, never send messages),
+  `ttt teammate rename NEWNAME` (rename yourself; mail stays), `ttt tmux close NAME` (remove a window),
   `ttt tmux close --pane NAME` (remove an agent pane).
 - `ttt tmux create --window auto --harness` then `ttt send NAME --wait -- 'task'` is two commands.
   The harness creation already waits until it accepts input: no extra screen wait or capture.

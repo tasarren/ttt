@@ -9,7 +9,7 @@ description: "Send, read, reply to, or retract TTT teammate mail from a joined c
 `ttt` sends durable mail between named teammates in joined chats or tmux panes. In a plain tmux shell,
 your first `ttt` run registers the pane. `ttt tmux create` registers teammate panes at creation. A window
 name is not a teammate name. `ttt whoami` prints your name. Other teammates are not subagents.
-`ttt tmux windows` lists the windows and their teammates. `ttt tmux panes` shows a window's panes.
+`ttt tmux tree` lists the windows, panes and their teammates.
 
 ## Start here
 
@@ -18,13 +18,12 @@ name is not a teammate name. `ttt whoami` prints your name. Other teammates are 
 the pane is not used. Outside tmux, supply `SESSION`. Without `--name` you get a generated name such
 as `codex-01a2`. A name held by another chat fails `IDENTITY_CONFLICT`. To reclaim your own teammate
 after Claude `/clear` or a fork, run `ttt join SESSION --name NAME --replace`.
-A plain shell in a pane needs no join; its pane is its identity. `--as` no longer exists; cross-session
-sends use `SESSION:NAME` targets. `ttt whoami` is a diagnostic, never a required setup step.
+A plain shell in a pane needs no join; its pane is its identity. Cross-session sends use
+`SESSION:NAME` targets; mail from another session shows its sender as `SESSION:NAME`. `ttt whoami` is a diagnostic, never a required setup step.
 `ttt setup HARNESS` installs the TTT prompt hook or OpenCode plugin. A prompt can show unread mail
 or remind an unjoined chat to run `ttt join`.
 
-`ttt inbox --detail --from NAME` filters incoming mail, not sender warnings. For `ttt tmux`, `--session S`
-alone selects the target session, not the caller's identity.
+For `ttt tmux` verbs, `--session S` after the verb selects the target session, not your identity.
 
 - New shell window: `ttt tmux create --window REVIEWER` or explicitly `--shell`.
 - New shell pane: `ttt tmux create --pane TESTER` (your window), or add `--in REVIEWER`.
@@ -65,14 +64,14 @@ eligible bound pane when tmux delivery is enabled. An active TTT prompt hook or 
 unread mail on the next prompt.
 
 If mail you sent to another teammate stays unread and unexpired for `wake.warnSeconds` seconds
-(default 300) without an accepted wake or pane paste, your prompt notice or `ttt inbox` can show this warning:
+(default 300) without an accepted wake or pane paste, your prompt notice or `ttt read --count` (on stderr) can show this warning:
 
 ```text
 ttt: could not wake NAME for MESSAGE_ID; it waits for NAME's next prompt
 ```
 
-TTT shows it at most once per message and recipient. `ttt inbox --count` does not show it.
-This is not incoming mail. Use `ttt status MESSAGE_ID` to check its receipt. `wake.enabled` defaults
+TTT shows it at most once per message and recipient.
+This is not incoming mail. Use `ttt thread MESSAGE_ID` to check its receipt. `wake.enabled` defaults
 to `true`. The operator can set it to `false` to disable native wake and sender warnings, not pane
 delivery or prompt hooks.
 
@@ -92,7 +91,7 @@ delivery or prompt hooks.
   to end your turn. Follow that instruction.
 - If you need an answer to continue, use `ttt send NAME --wait -- 'question'` or
   `ttt reply ID --wait -- 'answer'`. These waits print only mail from that thread. Follow each
-  message's `reply:` line. To see headers for other unread mail, use `ttt inbox --detail`.
+  message's `reply:` line. To see headers for other unread mail, use `ttt read --headers-only`.
 - A live wait suppresses new wake and pane paste attempts for the mail it covers. A reply wait covers
   only its thread.
 - If you do not need an answer now, send without `--wait`. Use `--no-reply` if no answer is needed.
@@ -105,21 +104,20 @@ delivery or prompt hooks.
 | Message a teammate | `ttt send NAME -- 'your message'` (`--file PATH` for multi-line; add `--wait` to block until the reply) |
 | Idle: wait for mail to come to you | `ttt read --wait` (returns on arrival or at the timeout) |
 | Reply | `ttt reply MESSAGE_ID -- 'your answer'` (`--to receiver` to widen, `--to thread` for group threads; add `--wait` to block until the reply lands) |
-| Group thread | `ttt broadcast A B --subject 'topic' -- 'message'`, then `ttt reply ID --to thread -- 'answer'` |
-| Several named recipients | `ttt broadcast A B -- 'message'`. List names without `--all` to include teammates without a stamped pane. |
-| Recipients with tmux pane stamps in your session | `ttt broadcast --all -- 'message'` (skips you and scratch `W-N` names) |
-| Triage a busy mailbox (stays unread) | `ttt inbox --detail`, `ttt read --headers-only`, `ttt inbox --detail --from NAME` |
+| Group thread | `ttt send A B --subject 'topic' -- 'message'`, then `ttt reply ID --to thread -- 'answer'` |
+| Several named recipients | `ttt send A B -- 'message'`. List names without `--all` to include teammates without a stamped pane. |
+| Recipients with tmux pane stamps in your session | `ttt send --all -- 'message'` (skips you and scratch `W-N` names) |
+| Triage a busy mailbox (stays unread) | `ttt read --headers-only`, or `ttt read --count` for the number |
 | Mark handled | `ttt ack MESSAGE_ID -- 'note'`, or `ttt ack --all -- 'note'` for the whole mailbox |
 | Retract a stale message you sent | `ttt cancel MESSAGE_ID` (only while unread; `ttt cancel --replace KEY` retracts every pending one). The recipient's next `ttt read` says `(N cancelled)` instead of showing it |
-| Check delivery | `ttt status MESSAGE_ID` (`q/n/r/a` = queued/notified/read/acked; `cancelled` when retracted; `by WINDOW` when someone else read, acked, or cancelled) |
-| Full thread | `ttt thread MESSAGE_ID` (header shows `topic:` + `members:`; `--headers-only` to triage) |
+| Check delivery | `ttt thread MESSAGE_ID`: each message lists its receipts (`q/n/r/a` = queued/notified/read/acked; `cancelled` when retracted; `by NAME` when someone else read, acked, or cancelled) |
+| Full thread | `ttt thread MESSAGE_ID` (header shows `topic:` + `members:`; `--headers-only` to triage without receipts) |
 | List threads | `ttt threads` (newest first; `--state open\|closed\|stale`, `--with NAME`, `--op NAME`) |
 | Title, close or reopen a thread you took part in | `ttt thread ID --title 'text'`, `ttt thread ID --close`, `ttt thread ID --reopen` |
 | Answer in a closed thread | `ttt reply ID --reopen -- 'answer'` (a plain reply fails `THREAD_CLOSED`) |
-| Rename yourself | `ttt rename NEWNAME` (yourself only; your live pane's stamp and old-named window follow, else `# no live tmux pane to update`, exit 0; the old name answers `RENAMED`) |
+| Rename yourself | `ttt teammate rename NEWNAME` (yourself only; your live pane's stamp and old-named window follow, else `# no live tmux pane to update`, exit 0; the old name answers `RENAMED`) |
 | Peek at another agent's screen | `ttt tmux capture NAME --lines 40` (their seat, never the focused one; `--grep PATTERN`, or `--around PATTERN --context N`; TUI chrome is cleaned unless `--raw`) |
 | Who/where am I (session, name, window, pane) | `ttt whoami` (wrong window = broken runner env) |
-| Who sits where in a window | `ttt tmux panes` (your window) or `ttt tmux panes --window NAME` |
 
 | Need | Run |
 |---|---|
@@ -131,12 +129,11 @@ delivery or prompt hooks.
 | Command teammate pane next to you | `ttt tmux create --pane tests -- pnpm test --watch` |
 | Which harnesses exist here | `ttt tmux doctor` (harness rows) |
 | Revive a dead agent pane | `ttt tmux respawn NAME` |
-| Stop what a teammate's pane is running | `ttt tmux interrupt NAME` (use before `--urgent` messages when a process, not the agent, is the problem) |
+| Stop what a teammate's pane is running | `ttt tmux press NAME C-c` (use before `--urgent` messages when a process, not the agent, is the problem) |
 | Wait for a teammate's screen to show something | `ttt tmux wait NAME --for REGEX` |
 | Drive a program in a teammate's pane | `ttt tmux type` / `ttt tmux press` (never for messages — those go through `ttt send`) |
-| Show something to the human | `ttt tmux popup` / `ttt tmux flash` |
 | Remove a window | `ttt tmux close` |
-| Rename a window with no agent | `tmux rename-window -t OLD NEW` (rename yourself with `ttt rename`) |
+| Rename a window with no agent | `tmux rename-window -t OLD NEW` (rename yourself with `ttt teammate rename`) |
 | A plain window or pane that is not a teammate | `ttt tmux create --window NAME --standalone -- COMMAND` |
 
 ## Cheapest forms
@@ -161,7 +158,7 @@ delivery or prompt hooks.
   Prefer single quotes: double quotes still expand `$` and backticks. Escape an apostrophe as
   `'"'"'` (example: `ttt ack ID -- 'It'"'"'s done; tests passed'`). For complex message bodies,
   use `--file PATH` or stdin with a quoted heredoc delimiter, such as `<<'MESSAGE'`.
-- Never run `ttt read` or `ttt inbox` in a polling loop.
+- Never run `ttt read` in a polling loop.
 - Use `ttt tmux create` for new teammates and `ttt tmux` for other terminal operations.
 - Keep teammate window names short: at most 12 characters, so they fit the status bar.
 - `ttt tmux capture` to look, `ttt tmux wait` to wait for the screen, `ttt send --wait` to wait for an answer.
@@ -176,7 +173,7 @@ delivery or prompt hooks.
 - If a command says `ttt needs a registered tmux pane or a joined chat`, run `ttt join --name NAME`.
   Use your teammate name; it can differ from its window name.
 - Bodies are plain text read by a model: request first, context second, keep them short.
-- A window named like a command needs the explicit form: `ttt send NAME -- 'message'`.
+- Always name the command: `ttt send NAME -- 'message'`. Run `ttt help admin` for setup, daemon and store commands.
 
 ## If `ttt` is missing
 

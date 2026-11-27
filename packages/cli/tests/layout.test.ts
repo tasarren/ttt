@@ -172,7 +172,7 @@ test("restore with a missing layout refuses before any tmux work", { timeout: 12
     await assert.rejects(execFileAsync(process.execPath, [BIN, "tmux", "restore", "missing", "--name", "ghost"], { env, cwd: root }), (error: unknown) => {
       const failure = error as { code?: number; stderr?: string }
       assert.equal(failure.code, 2)
-      assert.match(failure.stderr ?? "", /no layout named missing \(run: ttt tmux layouts\)/)
+      assert.match(failure.stderr ?? "", /no layout named missing \(run: ttt tmux layout list\)/)
       return true
     })
     const exists = await execFileAsync("tmux", ["has-session", "-t", "ghost"], { env }).then(() => true, () => false)

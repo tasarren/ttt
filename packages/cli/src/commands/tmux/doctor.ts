@@ -28,7 +28,7 @@ export interface Finding {
 export const doctor: TmuxVerb = async(argv, ctx) => {
   const { values, positionals } = parseCommandArgs(argv, DOCTOR_OPTIONS)
   if (positionals.length > 0) throw usageError("usage: ttt tmux doctor [--json] [--strict]")
-  if (ctx.session === undefined) throw usageError("not inside tmux; pass --session NAME before the command")
+  if (ctx.session === undefined) throw usageError("not inside tmux; add --session NAME after the verb")
   const findings = await diagnose(ctx, ctx.session)
   if (values.json) process.stdout.write(`${JSON.stringify(findings, null, 2)}\n`)
   else process.stdout.write(findings.map(formatFinding).join("\n") + "\n")
@@ -99,7 +99,7 @@ function clientFindings(tree: TreeSession, session: string): Finding[] {
 async function profileOf(ctx: TmuxVerbContext, session: string): Promise<{ profile: SetupProfile | undefined; findings: Finding[] }> {
   const name = await ctx.tmux.options.get({ scope: OptionScope.Session, target: session, key: UserOption.Setup })
   if (name === undefined) {
-    return { profile: undefined, findings: [{ severity: Severity.Warn, subject: "setup", detail: "session was not set up by ttt", fix: `ttt tmux setup --name ${session} (new session) or run inside one created by setup` }] }
+    return { profile: undefined, findings: [{ severity: Severity.Warn, subject: "setup", detail: "session was not set up by ttt", fix: "restore a saved layout with ttt tmux restore NAME" }] }
   }
   const profile = PROFILES[name]
   if (!profile) return { profile: undefined, findings: [{ severity: Severity.Fail, subject: "setup", detail: `session claims profile ${name}, which this ttt does not know` }] }
@@ -108,7 +108,7 @@ async function profileOf(ctx: TmuxVerbContext, session: string): Promise<{ profi
   const findings: Finding[] = [{ severity: Severity.Ok, subject: "setup", detail: `profile ${profile.name}${record ? `, recorded ${record.createdAt}` : " (no session record stored)"}` }]
   if (record) {
     await access(record.hookBin).catch(() => {
-      findings.push({ severity: Severity.Fail, subject: "hook", detail: `hook binary ${record.hookBin} no longer exists; new windows silently stay unnormalized`, fix: "recreate the session with ttt tmux setup, or reinstall ttt at that path" })
+      findings.push({ severity: Severity.Fail, subject: "hook", detail: `hook binary ${record.hookBin} no longer exists; new windows silently stay unnormalized`, fix: "recreate the session with ttt tmux restore, or reinstall ttt at that path" })
     })
   }
   return { profile, findings }

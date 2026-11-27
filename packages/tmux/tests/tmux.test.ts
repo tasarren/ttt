@@ -117,7 +117,6 @@ test("private server: inventory, windows, panes, paste, capture, options, hooks,
   await assert.rejects(tmux.input.sendText(paneId, "x", { quiet: false }), failsWith(TmuxFailure.PaneDead))
   await tmux.panes.respawn(paneId, "sh")
   assert.equal(await tmux.panes.isDead(paneId), false)
-  await assert.rejects(tmux.screen.popup({ session: "A", command: "true" }), failsWith(TmuxFailure.NoClient))
 })
 
 test("control mode keeps pane IDs and streams only shown panes", { timeout: 30_000 }, async() => {

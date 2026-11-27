@@ -51,7 +51,7 @@ ttt --help
 
 Global live link: the command above puts a `ttt` on your PATH that runs the checkout source. Edits
 under `packages/*/src` take effect on the next invocation with no build. Verify with `which ttt` and
-`ttt tmux windows` from outside the checkout (inside any tmux session). Re-run `pnpm add -g .` only if the
+`ttt tmux tree` from outside the checkout (inside any tmux session). Re-run `pnpm add -g .` only if the
 `bin` entry itself changes. Never point the link at `dist/` for development.
 
 Build the package for machines without the checkout:
@@ -178,15 +178,15 @@ ttt read
 ttt reply ttt-20260902-173355-a1b2c3d4 -- 'on it'
 
 # in window A
-ttt status ttt-20260902-173355-a1b2c3d4
+ttt thread ttt-20260902-173355-a1b2c3d4   # messages plus each recipient's receipt
 ```
 
 When the mailbox fills up, look before you read. Triage shows headers and one-line previews and
 leaves everything unread, so nothing is accidentally marked handled:
 
 ```sh
-ttt inbox --detail            # headers + one-line previews, stays unread
-ttt read --headers-only       # same, explicit triage mode
+ttt read --headers-only       # headers + one-line previews, stays unread
+ttt read --count              # unread number only
 ttt ack --all -- cleared      # ack everything at once
 ```
 
@@ -209,10 +209,9 @@ the session has it, else `WINDOW-N`; that is only a naming default. Scratch name
 Identity is automatic for a plain shell in tmux.
 `ttt tmux create` registers every new shell, harness, or command pane immediately, so mail reaches it
 before it runs ttt. `--standalone` creates a plain window or pane with no teammate. Your first ttt
-run in any other pane registers it, `ttt whoami` and `ttt inbox` included.
-`--as` is removed from every command; `--as` and the old global `--from` fail with a usage error that
-points to `ttt join`. `ttt inbox --detail --from NAME` filters incoming mail by sender. Cross-session sends
-use `SESSION:NAME` targets.
+run in any other pane registers it, `ttt whoami` included. No command acts as another teammate.
+Cross-session sends use `SESSION:NAME` targets. Mail labels a teammate `NAME` in your session and
+`SESSION:NAME` from another one.
 
 ### Join a chat
 
@@ -279,12 +278,7 @@ timeout for each:
   removal, or no unread mail. It does not mark mail as read.
 
 ttt has no accounts. Your name is what `ttt whoami` prints as `name:`; it also prints the session,
-window and pane, so agents never need raw tmux to learn them. Find agents with `ttt tmux windows`,
-panes with `ttt tmux panes`.
-
-A window named like a command (`send`, `read`, `inbox`, `status`, `thread`, `threads`, `capture`, `broadcast`,
-`reply`, `whoami`, `rename`, `join`, `hook`, `setup`, `migrate`, `tmux`) needs the explicit `ttt send` form. The
-shorthand `ttt NAME -- MESSAGE` resolves the command first.
+window and pane, so agents never need raw tmux to learn them. Find agents with `ttt tmux tree`.
 
 Acking without a prior `ttt read` warns on stderr. The receipt is still marked acked. Ack is for
 messages marked `reply: none needed`; its note normally stays in your own mailbox. For a message that
@@ -348,10 +342,10 @@ ttt: could not wake NAME for MESSAGE_ID; it waits for NAME's next prompt
 ```
 
 For a recipient in another session, the warning uses `SESSION:NAME`. TTT shows the warning at most
-once per message and recipient, in your prompt hook notice or in `ttt inbox` (also with `--detail`).
+once per message and recipient, in your prompt hook notice or on stderr of `ttt read --count`.
 The prompt hook only shows warnings for an active chat or pane binding. Warnings that do not fit can
-appear at a later prompt or in `ttt inbox` if they still qualify.
-`ttt inbox --count` and `ttt hook claude --wake` do not show warnings. The warning creates no new
+appear at a later prompt or in `ttt read --count` if they still qualify.
+`ttt hook claude --wake` does not show warnings. The warning creates no new
 message. The recipient can still run `ttt read` to get the original mail.
 
 Set `wake.enabled` to `false` in [settings](#settings) to disable native wake and sender warnings.
@@ -377,11 +371,11 @@ Ways to send something:
 
 | Command | What it does |
 |---|---|
-| `ttt send TARGET [options] -- MESSAGE` | Queue a message for teammate `TARGET`. `ttt TARGET -- MESSAGE` is a shorthand. |
+| `ttt send TARGET [options] -- MESSAGE` | Queue a message for teammate `TARGET` (`NAME`, or `SESSION:NAME` in another session). |
 | `ttt send TARGET [options] --file PATH` | Same, body read from a file. With neither `--` nor `--file`, the body is read from stdin. |
-| `ttt reply MESSAGE_ID [--to sender\|receiver\|both\|thread] [--reopen] [options] -- MESSAGE` | Reply in the same thread. Default audience is the original sender; `--to thread` reaches every participant. Open group threads with `broadcast` + `--subject`, continue with `--to thread`. A plain reply to a closed thread fails `THREAD_CLOSED` and changes nothing; `--reopen` reopens it and replies in one step (participants only, else `NOT_PARTICIPANT`). |
-| `ttt broadcast TARGET... [options] -- MESSAGE` | One message, several recipients. |
-| `ttt broadcast --all [options] -- MESSAGE` | Target teammate names from tmux pane stamps in the sender's session. Skip the sender and scratch `W-N` names. To include chat-only teammates, list recipients by name without `--all`. |
+| `ttt reply MESSAGE_ID [--to sender\|receiver\|both\|thread] [--reopen] [options] -- MESSAGE` | Reply in the same thread. Default audience is the original sender; `--to thread` reaches every participant. Open group threads with `send A B --subject`, continue with `--to thread`. A plain reply to a closed thread fails `THREAD_CLOSED` and changes nothing; `--reopen` reopens it and replies in one step (participants only, else `NOT_PARTICIPANT`). |
+| `ttt send TARGET TARGET... [options] -- MESSAGE` | One message, several recipients, one group thread. |
+| `ttt send --all [options] -- MESSAGE` | Target teammate names from tmux pane stamps in the sender's session. Skip the sender and scratch `W-N` names. To include chat-only teammates, list recipients by name without `--all`. |
 
 Ways to catch up. Reading marks messages read; triage does not:
 
@@ -390,8 +384,7 @@ Ways to catch up. Reading marks messages read; triage does not:
 | `ttt read [--max N] [--peek] [--latest]` | Print unread messages (oldest first) and mark them read. Every message states its reply obligation explicitly (`reply: ...` or `reply: none needed`). | `--peek` keeps them unread. `--latest` picks the newest N. Partial reads report `N shown, M still unread`. An empty read reports `(N cancelled)` when senders have retracted mail. |
 | `ttt read --headers-only` | Headers + one-line previews. No bodies, no state change. |
 | `ttt read --gui` | Stamp this pane as a GUI seat (`@ttt_gui`) to suppress notification pastes. Does not disable native wake. |
-| `ttt inbox [--count]` | Counts by state (unread/read/acked/superseded/cancelled) and any [sender warnings](#sender-warnings). `--count` prints only the unread number. |
-| `ttt inbox --detail [--max N] [--from NAME]` | Headers and previews for the oldest unread mail, plus any sender warnings. `--from` filters the incoming mail by sender. |
+| `ttt read --count` | Print only the unread number. Any [sender warnings](#sender-warnings) go to stderr. |
 | `ttt ack MESSAGE_ID [NOTE]` | Mark a message handled. The note needs no `--`. Board state only, except for an unanswered reply-expected message: the note is sent as the reply first (warning on stderr), and without a note the ack is refused (exit 1). |
 | `ttt ack --all [-- NOTE]` | Ack every unacked message in your mailbox at once. Unanswered reply-expected messages are skipped and listed with their `ttt reply` command; exit 1 when any were skipped. |
 
@@ -400,17 +393,14 @@ Ways to check what happened to something you sent, or to look at another agent's
 | Command | What it does |
 |---|---|
 | `ttt cancel MESSAGE_ID...` / `ttt cancel --replace KEY` | Retract messages you sent that the recipient has not read. Sender-only; replies included; the same `--replace KEY` you sent with retracts every pending one. A recipient who already read it is reported, not changed. An already-pasted line cannot be un-pasted. |
-| `ttt status MESSAGE_ID` | Per-recipient receipt state and short stamps (`q/n/r/a` = queued/notified/read/acked; a cancelled receipt shows `cancelled` and when), with `by NAME` (the acting teammate) when someone else read, acked, or cancelled, and `expired` for mail past its TTL. |
-| `ttt thread MESSAGE_ID [--headers-only]` | Every message in the thread, oldest first, with `topic:` and `members:` header and the thread state. An untitled thread shows its first body line as a fallback. `--headers-only` triages without bodies. |
+| `ttt thread MESSAGE_ID [--headers-only]` | Every message in the thread, oldest first, with `topic:` and `members:` header and the thread state. An untitled thread shows its first body line as a fallback. Under each message body, one indented line per recipient gives the receipt state and short stamps (`q/n/r/a` = queued/notified/read/acked; a cancelled receipt shows `cancelled` and when), with `by NAME` (the acting teammate) when someone else read, acked, or cancelled, and `expired` for mail past its TTL. `--headers-only` triages without bodies or receipts. |
 | `ttt thread MESSAGE_ID --title TEXT \| --close \| --reopen` | Set the title (last writer wins), close or reopen the thread. Any participant may; others fail `NOT_PARTICIPANT`. Repeating the current state succeeds with no change. |
 | `ttt threads [--session S] [--state open\|closed\|stale] [--with NAME] [--op NAME] [--max N] [--json]` | Threads of the session, newest activity first, with state, message and unread counts, the original poster and participants. `stale` means no message for `staleMinutes`. `--with` filters by participant, `--op` by original poster. |
 | `ttt tmux capture TARGET [--lines N] [--raw] [--grep PATTERN] [--around PATTERN] [--context N]` | Last N lines of the agent's seat (the pane their name resolves to, never the focused one). TUI chrome (borders, spinners, padding) is cleaned; `--raw` skips the cleanup and keeps tmux line wrapping. `--grep` keeps matching lines. `--around` keeps matches plus N context lines each side (default 3). |
-| `ttt tmux windows` | One line per window in this session: name, id and the agents seated in it (`-` for none); `(you)` marks the caller. |
-| `ttt tmux panes [--window NAME] [--json]` | One line per pane of one window (default: the caller's): index, pane id, the agent stamped there or `-`, and what runs (harness, else helper title, else the foreground command), with `(dead)`. `--json` prints `{ window, id, panes: [{ index, pane, agent, runs, dead }] }`. |
 | `ttt whoami` | Print `session:`, `name:`, `window:` and `pane:`. Registers an unbound pane; on that run the pane line reads `pane: %id (registered now as NAME: messages to that name land here)`. |
-| `ttt rename NEWNAME` (alias `ttt whoami --rename NEWNAME`) | Rename yourself only. Your ID, mail, threads and bindings stay. If your teammate has a live pane on this tmux server (also when you rename from a joined chat), its stamp takes the new name, and its window too when the window carries the old name. Otherwise ttt makes no tmux call, prints `# no live tmux pane to update` and exits 0; a chat-only teammate never touches any pane. You cannot rename another teammate. Your previous name stays reserved: sending to it fails `RENAMED: OLD is now NEW (ID)` and sends nothing. A current or previous name of another teammate in the session fails `IDENTITY_CONFLICT`. You may take back your own previous name; after a second rename the oldest name is free. Renaming to your current name changes nothing. If the window rename fails after the commit, the rename stays and the error is reported. |
+| `ttt teammate rename NEWNAME` | Rename yourself only. Your ID, mail, threads and bindings stay. If your teammate has a live pane on this tmux server (also when you rename from a joined chat), its stamp takes the new name, and its window too when the window carries the old name. Otherwise ttt makes no tmux call, prints `# no live tmux pane to update` and exits 0; a chat-only teammate never touches any pane. You cannot rename another teammate. Your previous name stays reserved: sending to it fails `RENAMED: OLD is now NEW (ID)` and sends nothing. A current or previous name of another teammate in the session fails `IDENTITY_CONFLICT`. You may take back your own previous name; after a second rename the oldest name is free. Renaming to your current name changes nothing. If the window rename fails after the commit, the rename stays and the error is reported. |
 | `ttt join [SESSION] [--name NAME] [--replace] [--harness claude\|codex\|opencode]` | Bind this chat to a teammate; see [Join a chat](#join-a-chat). Prints `joined as S:T` (`already joined as S:T` on a repeat). A plain shell with no chat ID also gets `export TTT_CHAT=<id>`. Several chat IDs without `--harness`: exit 2. |
-| `ttt setup claude\|codex\|opencode\|antigravity [--project] [--remove]` | Add or remove TTT entries: three hooks for Claude Code, one hook for Codex, a plugin entry for OpenCode, or a `ttt` hook group for Antigravity CLI. The OpenCode entry names a copy at `<TTT_HOME>/opencode-plugin`, so upgrades keep it valid; entries from earlier setups are replaced. Prints `updated PATH` or `unchanged`. Refuses a file it cannot parse. Claude `--remove` also deletes `<TTT_HOME>/wake/`, even if no settings changed or `--project` is set. |
+| `ttt setup claude\|codex\|opencode\|antigravity [--project] [--remove]` (admin) | Add or remove TTT entries: three hooks for Claude Code, one hook for Codex, a plugin entry for OpenCode, or a `ttt` hook group for Antigravity CLI. The OpenCode entry names a copy at `<TTT_HOME>/opencode-plugin`, so upgrades keep it valid; entries from earlier setups are replaced. Prints `updated PATH` or `unchanged`. Refuses a file it cannot parse. Claude `--remove` also deletes `<TTT_HOME>/wake/`, even if no settings changed or `--project` is set. |
 | `ttt hook claude\|codex` (hook JSON on stdin) / `ttt hook opencode SESSION_ID` | Prompt hook commands, not for manual use. Print unread notices and sender warnings for the joined chat or pane, or a join reminder for an unjoined chat. Exit 0. |
 | `ttt hook claude --watch` / `ttt hook claude --wake` | Claude Code hook commands, not for manual use. See [Join a chat](#join-a-chat) for their events, output, and exit codes. |
 
@@ -420,7 +410,13 @@ Ways to clean up and to move the board forward across versions:
 |---|---|
 | `ttt migrate [--dry-run] [--force] [--cleanup] [--backup]` | Offline import of `~/.ttt/boards` into the SQLite store. `--dry-run` writes nothing; `--force` rebuilds a guarded destination; `--backup` writes a verified archive; `--cleanup` removes old sources after a verified import (a TTY is asked once without it). Stop the daemon first. |
 
-Message options (for `send`, `reply`, `broadcast`):
+Admin commands (`setup`, `daemon`, `config`, `recover`, `db`, `migrate`) are listed by `ttt help admin`.
+Commands removed in 0.2.4 (`broadcast`, `inbox`, `status`, `rename`, the `ttt TARGET -- MESSAGE` shorthand,
+global `--session`) fail with `unknown command`; `ttt tmux setup|windows|panes|layouts|interrupt|popup|flash`
+fail with `unknown tmux verb`. Use `send A B`/`send --all`, `read --count`, `thread ID`, `teammate rename`,
+`tmux restore`, `tmux tree`, `tmux layout list` and `tmux press NAME C-c` instead.
+
+Message options (for `send` and `reply`):
 
 | Option | Effect |
 |---|---|
@@ -474,18 +470,18 @@ Thread and name errors (exit 1, nothing is sent or changed):
   who had not read it: their receipt becomes `cancelled` and the message never appears in `ttt read`
   (an empty read says `(N cancelled)`), though it stays in `ttt thread`. All three keep history and
   count as terminal for delivery scheduling.
-- **Badges.** After every command that changes receipts (send, reply, broadcast, read, ack, and the
+- **Badges.** After every command that changes receipts (send, reply, read, ack, and the
   detached notifier), ttt mirrors each agent's unread counter into the `@ttt_unread` window option;
   a window's badge `[N]` sums the unread of every agent seated in it (lowest window id wins on
   duplicate names; a count of zero unsets the option).
-  Attached clients' status bars redraw immediately. Other commands (inbox, status, thread,
-  capture, tmux, whoami, migrate) leave badges alone. The mirror is best-effort: a failure
+  Attached clients' status bars redraw immediately. Other commands (thread, threads,
+  tmux, whoami, migrate) leave badges alone. The mirror is best-effort: a failure
   prints one line (`ttt: badge sync skipped: ...`) and the command still succeeds; with no tmux session
   for the board session (a chat outside tmux) it prints nothing. A stale badge
-  self-heals on anyone's next command. The default status line starts rendering the badge with
-  `ttt tmux setup`; until then, `tmux display -p -t <window> '#{@ttt_unread}'` shows the value.
+  self-heals on anyone's next command. The default status line starts rendering the badge in a
+  session that `ttt tmux restore` created; elsewhere, `tmux display -p -t <window> '#{@ttt_unread}'` shows the value.
 - **Reads are cheap.** `ttt read` prints a compact batch: one header line per message, then the body.
-  When the mailbox is busy, triage first (`--headers-only`, `inbox --detail`): headers and previews only.
+  When the mailbox is busy, triage first (`ttt read --headers-only`): headers and previews only.
 
 ## Settings
 
@@ -571,20 +567,20 @@ vocabulary (agent, seat, scratch name) is stated in
 
 ## Tmux setup
 
-`ttt tmux setup` creates a ready-to-work tmux session: named windows, pinned tmux options, and
-unread badges, so agents and humans share one normalized environment. Requires tmux 3.2 or newer.
-Setup creates the session or errors; it never reworks a session that already exists.
+`ttt tmux restore LAYOUT` creates a ready-to-work tmux session from a saved layout: named windows,
+pinned tmux options, and unread badges, so agents and humans share one normalized environment.
+Requires tmux 3.2 or newer. Restore creates the session or errors; it never reworks a session that
+already exists.
 
-`ttt tmux create` and `ttt tmux` share a composition root: no board, no sender identity. `--session NAME` alone is
-allowed before the command; `--from` is rejected; running outside tmux is fine.
+`ttt tmux` verbs have their own composition root: no board, no sender identity. Outside tmux, add
+`--session NAME` after the verb (`ttt tmux tree --session S`).
 
 | Command | What it does |
 |---|---|
-| `ttt tmux setup --name SESSION [--profile agents] [--cwd DIR] [--layout NAME]` | Create a detached session and normalize it with the profile. With `--layout`, builds the layout's windows inside the session and prints `layout NAME: N windows created[, skipped X, Y]` before the attach hint. `--cwd` overrides the layout's cwd; `--profile` overrides the layout's profile. Prints `ttt: session S set up with profile agents: N options pinned, hook after-new-window installed.`, then `attach with: tmux attach -t S`, plus `note: ...` lines for assert-only options that are off-profile. Errors: session exists (exit 1), bad name (exit 2, same charset rule as window names), unknown profile (exit 2), missing `--name` (exit 2). Any failure after the session was created kills the session again and exits 1. |
 | `ttt tmux save NAME [--force]` | Save the current session as layout `NAME` in the application store. Prints `saved N windows to layout NAME (revision R)`. Refuses to overwrite without `--force` (exit 1). |
-| `ttt tmux restore NAME [--name SESSION] [--cwd DIR]` | Shortcut for `ttt tmux setup --name <SESSION or NAME> --layout NAME`. See [Layouts](#layouts) for board semantics. |
-| `ttt tmux layouts [--json]` | List saved layouts, one name per line (or a JSON array). Empty: `ttt: no layouts saved yet (ttt tmux save NAME).` |
-| `ttt tmux tree [--json]` | Live session > window > pane view: `S $id [(attached)]`, then `  index:name @id [*]`, then `    index %id command cwd [agent=..., title=..., harness=..., dead, active]`. `--json` prints the `TreeSession` object. Needs `--session S` when run outside tmux. |
+| `ttt tmux restore NAME [--name SESSION] [--cwd DIR]` | Create a detached session `SESSION` (default `NAME`), normalize it with the layout's profile (default `agents`) and build the layout's windows. Prints `ttt: session S set up with profile agents: N options pinned, hook after-new-window installed.`, `layout NAME: N windows created[, skipped X, Y]`, then `attach with: tmux attach -t S`, plus `note: ...` lines for assert-only options that are off-profile. `--cwd` overrides the layout's cwd. Errors: session exists (exit 1), bad name or unknown layout (exit 2). Any failure after the session was created kills the session again and exits 1. See [Layouts](#layouts) for board semantics. |
+| `ttt tmux layout list [--json]` | List saved layouts, one name per line (or a JSON array). Empty: `ttt: no layouts saved yet (ttt tmux save NAME).` |
+| `ttt tmux tree [--json]` | Live session > window > pane view: `S $id [(attached)]`, then `  index:name @id [*]`, then `    index %id command cwd [agent=..., title=..., harness=..., dead, active]`. `--json` prints the `TreeSession` object. Needs `--session S` after the verb when run outside tmux. |
 | `ttt tmux doctor [--json] [--strict]` | Read-only check of a session against its profile. Lines `ok subject: detail`, `warn ...`, `FAIL ...`, each optionally followed by `fix: <command>`. Exit 1 on any FAIL; `--strict` also exits 1 on warn. |
 
 `doctor` checks: tmux version, socket, config files; attached clients; session group; the
@@ -641,7 +637,7 @@ Worth knowing:
   because tmux's PATH is whatever the server started with. `_normalize-window` is internal, not for
   humans or agents, and silent on success.
 - If the binary moves after setup, new windows silently stay unnormalized; `doctor` reports FAIL,
-  and the fix is a new session via setup.
+  and the fix is a new session via `ttt tmux restore`.
 
 Setup writes a session record `~/.ttt/sessions/<S>/session.json` (`version`, `session`, `profile`,
 `hookBin`, `createdAt`, `layout` when the session was built from one) and stamps `@ttt_setup` on the
@@ -698,10 +694,10 @@ explicitly; runtime never reads old layout files.
   name) -> `<file>: windows[i] seats agent "X" twice`.
 - `harness` is per pane (the pane that runs it), not per window — a window-level key is exit 2,
   `<file>: windows[i].harness moved to windows[i].panes[j].harness (the pane that runs it)`. It
-  stamps `@ttt_harness` on that pane, agent or helper. At `setup --layout` / `restore`, every
+  stamps `@ttt_harness` on that pane, agent or helper. At `restore`, every
   pane's harness must be declared in settings: exit 2,
   `layout NAME: windows[CODER].panes[0].harness "x" is not a declared harness (opencode2, opencode, claude, codex)`.
-- `ttt tmux restore` / `setup --layout` builds the windows: panes in file order — each extra pane is
+- `ttt tmux restore` builds the windows: panes in file order — each extra pane is
   split from the pane created last, so `pane_index` 1..N follows the file and the saved `layout`
   string binds cells correctly — then the layout applied, then every layout window gets the
   profile's window options and the stamps: `@ttt_agent` on the agent pane, `@ttt_harness` on every
@@ -711,7 +707,7 @@ explicitly; runtime never reads old layout files.
   kills the session.
 - Restoring under the same session name reconnects to the same durable session identity, so unread
   messages survive; `restore NAME --name OTHER` starts with a fresh mailbox. A missing
-  layout exits 2 with `no layout named X (run: ttt tmux layouts)`.
+  layout exits 2 with `no layout named X (run: ttt tmux layout list)`.
 - `ttt tmux save` captures each window's name, geometry (only for
   multi-pane windows), and panes in index order with cwd, command, the helper-pane title
   (`@ttt_title`), the agent (`@ttt_agent`: `true` when it equals the window name, else the name the
@@ -730,10 +726,9 @@ and hand-editable jsonc.
 
 ## Tmux commands
 
-`ttt tmux create`, `ttt tmux capture`, `ttt tmux windows`, `ttt tmux panes` and top-level `whoami`
-are the tmux-facing commands. Every other tmux operation lives behind `ttt tmux`.
-`ttt tmux create --help` and `ttt tmux --help` work without settings or a tmux session. Outside tmux,
-select the session with `--session S` before `tmux`; these commands never touch mailboxes.
+Every tmux operation lives behind `ttt tmux`. `ttt tmux create --help` and `ttt tmux --help` work
+without settings or a tmux session. Outside tmux, select the session with `--session S` after the
+verb; these commands never touch mailboxes.
 
 An agent's seat is where its messages land: the pane stamped `@ttt_agent=NAME` in the session.
 A window name is not an agent: a window with no registered agent is an unknown target. The first
@@ -755,7 +750,7 @@ live windows and mailbox directories. A window named by its creator (`new-window
 keeps the name. The hook never stamps; the first ttt run inside registers the seat.
 
 `ttt send W-1 -- hi` to a window with no registered agent fails with `unknown target: W-1; names may have changed: run ttt tmux tree`.
-`ttt broadcast --all` gets its recipients from `@ttt_agent` pane stamps in your session. It skips your
+`ttt send --all` gets its recipients from `@ttt_agent` pane stamps in your session. It skips your
 own name and scratch names. It reports scratch names on stderr, for example `ttt: skipping W-1: scratch name`.
 To include teammates without a stamped pane, list recipients by name without `--all`.
 
@@ -765,16 +760,12 @@ To include teammates without a stamped pane, list recipients by name without `--
 | `ttt tmux create --pane [NAME] [--shell \| --harness [NAME] \| --standalone] [--ready REGEX\|none] [--ready-timeout SECONDS] [--in WINDOW] [--horizontal] [--size PERCENT] [--cwd DIR] [-- COMMAND]` | Creates a registered teammate pane, including shells and custom commands. `--in` defaults to your own window and splits its lowest-index pane; outside tmux it is required. A nameless pane becomes `WINDOW-N` (N starts at 2), avoiding windows, agents, and old mailboxes. Named panes follow the same validation and collision rules as windows. `--horizontal` places it to the right, otherwise below; `--size` is 1..99 percent. Prints `created pane %id in WINDOW (agent NAME[, harness, ready after Ns])`. `--standalone` creates a pane with no teammate, as for windows. |
 | `ttt tmux close NAME` | Kills the window; refuses to close the window the command itself runs in (exit 1). Prints `closed NAME @id`. Stored messages are untouched. Takes any window, registered or not. |
 | `ttt tmux close --pane TARGET` | Kills one pane (`NAME`, `NAME.N`, or `%id`) in the selected session. Refuses the pane the command itself runs in. Closing the last pane closes its window. Message history remains on disk. |
-| `ttt tmux rename` | Removed: exits 2. Rename yourself with `ttt rename NEWNAME`; rename an agent-less window with plain `tmux rename-window`. |
 | `ttt tmux respawn TARGET [-- COMMAND]` | Restarts a pane's command (`NAME`, `WINDOW.N` or `%id`): `COMMAND`, else the recorded `@ttt_command`, else the default shell. Re-stamps the agent and harness. Prints `respawned TARGET pane %id[ with: COMMAND]`. The fix for a `[dead]` pane. |
 | `ttt tmux type NAME -- TEXT` | Bracketed paste into NAME's seat, no Enter. Not for messages — those go through `ttt send`. Prints `typed into NAME pane %id`. |
-| `ttt tmux press NAME KEY` | One tmux key name (`Enter`, `Escape`, `Tab`, `C-c`, `M-x`, ...). Prints `pressed KEY in NAME pane %id`. |
-| `ttt tmux interrupt NAME` | Ctrl-C to NAME's seat. Prints `interrupted NAME pane %id`. |
+| `ttt tmux press NAME KEY` | One tmux key name (`Enter`, `Escape`, `Tab`, `C-c`, `M-x`, ...). `C-c` interrupts the running command. Prints `pressed KEY in NAME pane %id`. |
 | `ttt tmux wait NAME --for REGEX [--timeout SECONDS]` | Polls NAME's seat's screen (last 200 lines, every 500 ms) until a line matches the JS regular expression; prints the matching line, exit 0. Timeout: exit 1, `NAME did not show /REGEX/ within Ns`. Bad regex: exit 2. `--timeout` defaults to `wait.seconds`, capped by `wait.maxSeconds` — same settings as message waits. Screen state, not messages. |
-| `ttt tmux popup [--title TEXT] [--width W] [--height H] [--cwd DIR] -- COMMAND` | `display-popup -E` on the session's first attached client; blocks until the popup closes. Width/height take columns or percentages (`80%`). Without a client: exit 1. |
-| `ttt tmux flash -- TEXT` | One line on the status line. Harmless without a client. |
 
-`type`, `press`, and `interrupt` refuse two things, both exit 1: a dead pane (`pane %id of NAME is
+`type` and `press` refuse two things, both exit 1: a dead pane (`pane %id of NAME is
 dead; run: ttt tmux respawn NAME` — tmux's `send-keys` into a dead pane silently succeeds, so the
 refusal is the point) and a window with `synchronize-panes` on (keys would reach every pane).
 
@@ -791,7 +782,7 @@ skips the wait. Custom commands do not wait unless given `--ready`. Plain shells
 `wait.maxSeconds`. A timeout exits 1, names the unmatched pattern, and leaves the created
 window or pane available. Readiness reads only the visible screen, not old scrollback.
 
-Driving verbs (`type`, `press`, `interrupt`, `wait`, `create --pane --in`) take a pane target:
+Driving verbs (`type`, `press`, `wait`, `create --pane --in`) take a pane target:
 NAME (the pane stamped NAME in the session), WINDOW.N (`pane_index` N — base-index 1 under the
 agents profile), or %id. A NAME with no registered agent is exit 1,
 `unknown target: S:NAME (no registered agent; use NAME.N or %id for a pane)`; a wrong pane index is
@@ -806,13 +797,6 @@ ttt tmux create --pane TESTER --in REVIEWER
 # Both names are already registered.
 ```
 
-`ttt tmux open` and `ttt tmux split` have been removed. Use `ttt tmux create`; no aliases remain.
-
-`ttt tmux setup` without `--name`, on a terminal, is a wizard: `Session name:`, then
-`Layout (none, a, b) [none]:` when layouts exist, then `Working directory [cwd]:`. `--layout`/`--cwd`
-given on the command line skip their question. `--non-interactive` or a non-TTY stdin: exit 2,
-`setup needs --name SESSION (or a terminal, for the wizard)`.
-
 ## Waiting for messages
 
 If native wake works for your chat, you can end your turn when idle. No `ttt read --wait` is needed for wake.
@@ -824,10 +808,10 @@ Otherwise, use one `ttt read --wait` per idle period rather than polling.
 |---|---|
 | `ttt send B --wait [--timeout SECONDS] -- question` | Print the send status, then wait for unread mail in this thread. Print the returned batch in full and mark only those messages read. |
 | `ttt reply MESSAGE_ID --wait [--timeout SECONDS] -- answer` | Same, in-thread. |
-| `ttt broadcast ... --wait` | Same, for the broadcast thread. |
+| `ttt send A B ... --wait` | Same, for the group thread. |
 | `ttt read --wait [--timeout SECONDS]` | Block until anything is unread, then print the batch exactly like `ttt read` (marks read). Without `--timeout`, consecutive empty waits last `wait.seconds + 60 * streak`, capped at `wait.maxSeconds` (120, 180, 240, then 300 seconds with defaults). An arrival resets the streak. Ramped waits announce it on stderr: `ttt: waiting 180s after 1 empty wait; any arrival resets it`. After `wait.maxIdle` (default 5) consecutive empty waits, the next wait tells you to end your turn. Do not loop waits. Cannot combine with `--peek`, `--latest`, or `--headers-only`. |
 
-Reply waits do not print headers from other threads. Use `ttt inbox --detail` to see other unread mail
+Reply waits do not print headers from other threads. Use `ttt read --headers-only` to see other unread mail
 without marking it read.
 
 `--timeout` is an integer between 1 and `wait.maxSeconds` (default `wait.seconds`, 120; cap 300); out
@@ -865,9 +849,9 @@ verbs look. A stamp is never cleared by another pane's claim (only the same name
 dedupe).
 
 A chat ID comes before the pane: a harness chat resolves only through `ttt join`, never through the
-pane it runs in (see [Join a chat](#join-a-chat)). Detected origin stays separate. `ttt tmux` uses
-`--session NAME` as a local target option, never as an actor override; the global `--as`, `--session`
-and `--from` actor options are rejected.
+pane it runs in (see [Join a chat](#join-a-chat)). Detected origin stays separate. `ttt tmux` verbs take
+`--session NAME` after the verb as a local target option, never as an actor override. No command
+acts as another teammate.
 
 ## Agents
 

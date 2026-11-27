@@ -22,9 +22,9 @@ const SHELLS = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh
 export const save: TmuxVerb = async(argv, ctx) => {
   const { values, positionals } = parseCommandArgs(argv, SAVE_OPTIONS)
   const [name, ...extra] = positionals
-  if (name === undefined || extra.length > 0) throw usageError("usage: ttt tmux save NAME [--force] (use --session S before the command when outside tmux)")
+  if (name === undefined || extra.length > 0) throw usageError("usage: ttt tmux save NAME [--force] [--session S]")
   const session = ctx.session
-  if (session === undefined) throw usageError("not inside tmux; pass --session NAME before the command")
+  if (session === undefined) throw usageError("not inside tmux; add --session NAME after the verb")
   const tree = await ctx.tmux.inventory.tree(session)
   const stored = await withRecords(ctx.binPath, (call) => readSessionRecord(call, session))
   const record = stored === undefined ? undefined : parseSessionRecordText(stored.data, `session record ${stored.session}`)

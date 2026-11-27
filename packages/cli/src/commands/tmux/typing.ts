@@ -25,14 +25,3 @@ export const press: TmuxVerb = async(argv, ctx) => {
   await ctx.tmux.input.press(target.paneId, key)
   process.stdout.write(`pressed ${key} in ${name} pane ${target.paneId}\n`)
 }
-
-/** `ttt tmux interrupt TARGET`: Ctrl-C to a pane; named so a model finds it without knowing tmux key syntax. */
-export const interrupt: TmuxVerb = async(argv, ctx) => {
-  const { positionals } = parseCommandArgs(argv, {} as const)
-  const [name, ...extra] = positionals
-  if (name === undefined || extra.length > 0) throw usageError("usage: ttt tmux interrupt TARGET")
-  const target = await resolvePaneTarget(ctx, name)
-  await requireTypable(ctx, target)
-  await ctx.tmux.input.interrupt(target.paneId)
-  process.stdout.write(`interrupted ${name} pane ${target.paneId}\n`)
-}

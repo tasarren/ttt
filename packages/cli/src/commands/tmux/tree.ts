@@ -9,8 +9,8 @@ const TREE_OPTIONS = { json: { type: "boolean", default: false } } as const
 /** `ttt tmux tree [--json]`: the live Session > Window > Pane view with the ttt stamps. */
 export const tree: TmuxVerb = async(argv, ctx) => {
   const { values, positionals } = parseCommandArgs(argv, TREE_OPTIONS)
-  if (positionals.length > 0) throw usageError("usage: ttt tmux tree [--json] (use --session NAME before the command to pick a session)")
-  if (ctx.session === undefined) throw usageError("not inside tmux; pass --session NAME before the command")
+  if (positionals.length > 0) throw usageError("usage: ttt tmux tree [--json] [--session S]")
+  if (ctx.session === undefined) throw usageError("not inside tmux; add --session NAME after the verb")
   const found = await ctx.tmux.inventory.tree(ctx.session)
   process.stdout.write(values.json ? `${JSON.stringify(found, null, 2)}\n` : formatTree(found))
 }

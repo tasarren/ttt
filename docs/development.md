@@ -91,8 +91,8 @@ Ownership rules:
 - `packages/cli/src/context.ts` is the composition root: it resolves settings, resolves the caller
   (joined chat, else registered tmux pane), and opens one daemon connection and recovery store per invocation. Commands are
   `(argv, ctx) => Promise<void>` and are dispatched from a single map in `main.ts`.
-- `packages/cli/src/tmux-context.ts` is the second composition root, for `ttt tmux create` and `ttt tmux`:
-  no store, no sender identity. `--session NAME` alone is accepted; running outside tmux is fine.
+- `packages/cli/src/tmux-context.ts` is the second composition root, for `ttt tmux` verbs:
+  no store, no sender identity. `--session NAME` after the verb selects the session; running outside tmux is fine.
 - Session records and layouts live in the application store. `packages/cli/src/session-record.ts` and
   `layout.ts` parse, validate and serialize their JSONC text; runtime never reads old files.
 - Layouts live in `packages/cli/src/layout.ts` (schema, parser, file io — every error names file
@@ -105,11 +105,11 @@ Ownership rules:
   `title` stamps `@ttt_title`; `setup.ts` validates each pane's `harness` against the declared
   harnesses before building (exit 2 naming the pane); the shorthand `{ "name": "X" }` parses as one
   shell agent pane.
-  `save.ts` captures (`savePane` emits `@ttt_title` as `title`; without `@ttt_command` the launch line comes from the process tree via `ps -e`, saver subtree excluded, `source: "tree"`), `restore.ts` restores and lists.
+  `save.ts` captures (`savePane` emits `@ttt_title` as `title`; without `@ttt_command` the launch line comes from the process tree via `ps -e`, saver subtree excluded, `source: "tree"`), `restore.ts` restores, `layout.ts` lists, imports and exports.
   `createSession` in `commands/tmux/setup.ts` is the shared flow; the placeholder window
   `ttt-setup` exists only until the layout's windows are up. Layout parsing is covered by
   `packages/cli/tests/layout.test.ts`.
-- One operation lives in one file. `commands/send.ts` holds `send`, `broadcast`, and `reply` because they
+- One operation lives in one file. `commands/send.ts` holds `send` (one target, several, or `--all`) and `reply` because they
   share the same `deliver` flow; `commands/inbox.ts` holds the read side and its formatters;
   `commands/cancel.ts` owns the sender's retract flow over `board.cancel` and `board.messagesByReplaceKey`.
 
@@ -226,7 +226,7 @@ and worker code bundle Drizzle. Generated Board SQL/snapshot assets ship under t
 
 ## Blocking reads (`--wait`)
 
-`read --wait` and `send/reply/broadcast --wait` create a durable wait row in the daemon. The CLI opens
+`read --wait` and `send/reply --wait` create a durable wait row in the daemon. The CLI opens
 the wait (or claims the one a send opened), polls a linked read against the frozen deadline, and finishes
 it with `wait-finish` on timeout; a `WAIT_CLOSED` answer is terminal. Idle waits ramp 120/180/240/300 s
 and exit after `wait.maxIdle` empties. The daemon refuses a mutual wait. A waiting recipient is not
@@ -281,25 +281,23 @@ a window with no registered agent is an unknown target; mail queued before regis
 - `packages/cli/src/context.ts` builds the `Context`. An unstamped caller's default name is the
   window name when no live agent in the session has it, else `WINDOW-N` (`defaultName`; naming
   only, no routing meaning). A committed claim stamps the pane (`adoptClaims`); `Context.claimed`
-  says this run registered it. `whoami` and `inbox` call `ensureRegistered` (`commands/messages.ts`),
+  says this run registered it. `whoami` and `read --count` call `ensureRegistered` (`commands/messages.ts`),
   which binds an unbound pane through the `register` operation (no message, cancel or receipt row;
   never retained, so repeating it is a no-op). `requireAgent`/`agentIn` resolve a name to
   `Agent = { window, seat }` through `resolveAgent`: the pane stamped NAME in the session, nothing
   else; a window name is never an agent.
-- `commands/panes.ts` is `ttt panes [--window NAME] [--json]`: one `PaneRow` per pane (`index`,
-  `pane`, `agent` (the stamp), `runs` (harness, else title, else command), `dead`).
 - `commands/tmux/target.ts` holds the shared pane truth: `requireSession`, `resolveAgentTarget`
   (NAME -> the pane stamped NAME, else `unknown target`), `resolvePaneTarget` (`parsePaneAddress`:
   NAME -> agent, WINDOW.N -> `pane_index`, %id; `agent` is the stamp there if any), and `requireTypable` (the two refusals: dead pane,
   `synchronize-panes` on).
-- `lifecycle.ts` is create/close/rename/respawn; `typing.ts` is type/press/interrupt; `screen.ts`
-  is wait/popup/flash. The interactive setup wizard lives in `setup.ts`. Pastes go through
+- `lifecycle.ts` is create/close/rename/respawn; `typing.ts` is type/press; `screen.ts`
+  is wait. `setup.ts` holds `createSession`, the session-creation flow behind `restore`. Pastes go through
   `Input.sendText` (`@ttt/tmux`), which waits for 2 s of screen quiet first
   (`Screen.waitForQuiet`, hashes only, 15 s cap, urgent skips it) so a notification never
   clears a line a human is typing in.
 - `normalize-window.ts` (the hook verb) pins the profile on a new window and, when tmux named the
   window itself, renames it `W-N` — `FURNITURE_STEM` in `names.ts` and `isScratchName`, the one
-  shape `broadcast --all` skips. Lowest free N against live
+  shape `send --all` skips. Lowest free N against live
   windows and mailbox directories. It never stamps.
 - `packages/cli/src/harnesses.ts` owns the harness settings: `HarnessSettings` (`declared`,
   `defaultName`, `source`), `ResolvedHarness` (`name`, `bin`, `ready`, `limited?`, `note?`), `shippedHarnesses`

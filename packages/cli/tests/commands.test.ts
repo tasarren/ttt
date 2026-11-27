@@ -97,8 +97,13 @@ test("skill installs are reported read-only per harness", async() => {
 test("caller selection and exit codes refuse before any registration", async() => {
   const home = await scratch()
   const env = { PATH: "", TMUX: "", TMUX_PANE: "" }
-  await assert.rejects(cli(home, env, "--from", "A", "send", "B", "--", "x"), refused(2, /global --from was removed/))
-  await assert.rejects(cli(home, env, "--session", "A", "send", "B", "--", "x"), refused(2, /local target option/))
+  for (const removed of [["--from", "A", "send"], ["broadcast", "B"], ["inbox"], ["status", "M"], ["rename", "X"], ["B", "--", "x"]]) {
+    await assert.rejects(cli(home, env, ...removed), refused(2, new RegExp(`^ttt: unknown command: ${removed[0]!} \\(see: ttt --help\\)\\n$`)))
+  }
+  for (const verb of ["setup", "windows", "panes", "layouts", "interrupt", "popup", "flash"]) {
+    await assert.rejects(cli(home, env, "tmux", verb), refused(2, new RegExp(`unknown tmux verb: ${verb}`)))
+  }
+  assert.match((await cli(home, env, "help", "admin")).stdout, /ttt daemon start\|status\|stop\|restart/)
   await assert.rejects(cli(home, env, "send", "B", "--", "x"), refused(2, /ttt needs a registered tmux pane or a joined chat; run ttt join/))
   assert.equal(existsSync(join(home, "ttt.sqlite")), false, "no store, so no registration")
 })
@@ -144,8 +149,7 @@ test("every nested tmux verb answers --help locally without a runtime", async() 
   const home = await scratch()
   await writeFile(join(home, "config.jsonc"), "{ oops", "utf8")
   const before = (await readdir(home)).sort()
-  const verbs = ["create", "capture", "windows", "panes", "setup", "save", "restore", "layouts", "layout", "record",
-    "doctor", "tree", "close", "respawn", "type", "press", "interrupt", "wait", "popup", "flash"]
+  const verbs = ["create", "capture", "save", "restore", "layout", "record", "doctor", "tree", "close", "respawn", "type", "press", "wait"]
   for (const verb of verbs) {
     const out = await cli(home, { PATH: "", TMUX: "", TMUX_PANE: "" }, "tmux", verb, "--help")
     assert.match(out.stdout, new RegExp(`^usage: ttt tmux ${verb}(?: |\\n)`), verb)

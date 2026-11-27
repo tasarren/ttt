@@ -488,22 +488,22 @@ test("ACC-48/51 a chat ID decides the caller; join refuses a held name without -
     assert.match(await run(inPane(""), "whoami"), /name: A/)
     assert.match(await run(chat("s4"), "whoami"), /session: A\nname: A/)
     // TASK-50: a rename from the joined chat follows the pane teammate's live pane (window and stamp).
-    assert.match(await run(inPane("s4"), "rename", "Ay"), /renamed A to Ay/)
+    assert.match(await run(inPane("s4"), "teammate", "rename", "Ay"), /renamed A to Ay/)
     assert.equal((await raw(socket, "display-message", "-p", "-t", pane, "#{window_name} #{@ttt_agent}")).trim(), "Ay Ay")
-    assert.match(await run(inPane("s3"), "rename", "Cee"), /renamed claude-s3 to Cee.*\n# no live tmux pane to update\n$/)
+    assert.match(await run(inPane("s3"), "teammate", "rename", "Cee"), /renamed claude-s3 to Cee.*\n# no live tmux pane to update\n$/)
     assert.equal((await raw(socket, "display-message", "-p", "-t", pane, "#{window_name} #{@ttt_agent}")).trim(), "Ay Ay")
     // ACC-51: the chat ID decides inside the pane too; a plain shell gets TTT_CHAT.
     await run(inPane(""), "send", "Demo:Ann", "--", "for-ann")
     // R6: Demo has no tmux session, so the badge sync stays silent.
     const sent = await tttEnv(home, chat("s2"), "send", "A:Cee", "--", "for-s3")
     assert.deepEqual([sent.code, sent.stderr], [0, ""])
-    assert.match(await run(inPane("s2"), "read"), /for-ann/)
+    // T8: a sender from another session reads as SESSION:NAME.
+    assert.match(await run(inPane("s2"), "read"), /\[1\/1\] A:Ay ttt-\S+ [^]*for-ann/)
     const shell = await run({ ...chat(""), TTT_CHAT: "" }, "join", "Demo", "--name", "Sh")
     const id = /^export TTT_CHAT=(\S+)\n# joined as Demo:Sh\n$/.exec(shell)?.[1]
     assert.ok(id !== undefined, shell)
     assert.match(await run({ ...chat(""), TTT_CHAT: id }, "whoami"), /name: Sh/)
     await refused(2, /ttt needs a registered tmux pane or a joined chat/, { ...chat(""), PATH: "" }, "read")
-    await refused(2, /global --as was removed; run ttt join/, chat(""), "--as", "Demo:Ann", "read")
     const db = openReader(join(home, "ttt.sqlite"))
     try {
       assert.deepEqual(db.read((tx) => tx.all(sql`select m.body, t.name as recipient, r.state from receipts r join messages m on m.id = r.message_id
@@ -623,7 +623,7 @@ test("ACC-45 renames keep mail, threads and replies on the ID and reserve one pr
     await ok(as("ann", "send", "mike", "--subject", "plan", "--", "queued"))
     const [mike] = rows("select id from teammates where name = 'mike'")
     const before = rows("select recipient_id, state from receipts")
-    assert.match(await ok(as("mike", "rename", "alex")), /renamed mike to alex/)
+    assert.match(await ok(as("mike", "teammate", "rename", "alex")), /renamed mike to alex/)
     assert.deepEqual([names(), await windows()], [["alex/mike", "ann/null"], "A,alex,ann"])
     assert.deepEqual(rows("select recipient_id, state from receipts"), before)
     assert.equal(rows("select id from teammates where name = 'alex'")[0]?.["id"], mike?.["id"])
@@ -636,16 +636,14 @@ test("ACC-45 renames keep mail, threads and replies on the ID and reserve one pr
     await ok(as("mike", "reply", String(root?.["id"]), "--no-reply", "--", "on it"))
     assert.deepEqual(rows("select sender_id, thread_id from messages order by store_seq").map((row) => row["sender_id"] === mike?.["id"] ? "alex" : "ann"), ["ann", "alex"])
 
-    const conflict = await as("ann", "rename", "mike")
+    const conflict = await as("ann", "teammate", "rename", "mike")
     assert.deepEqual([conflict.code, /IDENTITY_CONFLICT/.test(conflict.stderr), names()], [1, true, ["alex/mike", "ann/null"]])
-    await ok(as("mike", "whoami", "--rename", "mike"))
+    await ok(as("mike", "teammate", "rename", "mike"))
     assert.deepEqual([names(), await windows()], [["mike/alex", "ann/null"], "A,mike,ann"])
-    await ok(as("mike", "rename", "bob"))
-    await ok(as("ann", "rename", "alex"))
+    await ok(as("mike", "teammate", "rename", "bob"))
+    await ok(as("ann", "teammate", "rename", "alex"))
     assert.deepEqual([names(), await windows()], [["bob/mike", "alex/ann"], "A,bob,alex"])
     assert.equal((await raw(socket, "show-options", "-pqv", "-t", seats.mike, "@ttt_agent")).trim(), "bob")
-    const gone = await as("ann", "tmux", "rename", "x", "y")
-    assert.deepEqual([gone.code, /ttt rename NEWNAME/.test(gone.stderr)], [2, true])
   } finally { await dispose(home) }
 })
 

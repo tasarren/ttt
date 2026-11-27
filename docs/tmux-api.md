@@ -145,7 +145,6 @@ Data:
 | `sendText` | `(target, text) => Promise<void>` | Clears the input line, pastes, presses Enter `enterPresses` times. The messaging path. |
 | `type` | `(target, text) => Promise<void>` | Bracketed paste (`-p`), no clearing, no Enter. |
 | `press` | `(target, key) => Promise<void>` | `key` is a tmux key name (`Enter`, `C-c`, `M-x`, ...). |
-| `interrupt` | `(target) => Promise<void>` | `C-c`. |
 
 ## screen.ts
 
@@ -161,8 +160,6 @@ Data:
 |---|---|---|
 | `capture` | `(target, lines, joinWrapped) => Promise<string>` | Last `lines` lines; `-J` re-joins lines tmux wrapped at the pane width. A window id reads as its active pane. |
 | `waitFor` | `(input: WaitForInput) => Promise<WaitForResult>` | Polls the screen until a line matches; bounded by `timeoutMs` and the optional signal. |
-| `popup` | `(input: PopupInput) => Promise<void>` | Floating window on the first attached client; throws `no_client` when the session has none. |
-| `flash` | `(session, text) => Promise<void>` | One-line status-line notice; a no-op without a client. |
 | `refreshStatus` | `(session) => Promise<void>` | `refresh-client -S` per attached client, now instead of the next `status-interval`. |
 
 ## options.ts
