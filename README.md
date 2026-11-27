@@ -411,10 +411,6 @@ Ways to clean up and to move the board forward across versions:
 | `ttt migrate [--dry-run] [--force] [--cleanup] [--backup]` | Offline import of `~/.ttt/boards` into the SQLite store. `--dry-run` writes nothing; `--force` rebuilds a guarded destination; `--backup` writes a verified archive; `--cleanup` removes old sources after a verified import (a TTY is asked once without it). Stop the daemon first. |
 
 Admin commands (`setup`, `daemon`, `config`, `recover`, `db`, `migrate`) are listed by `ttt help admin`.
-Commands removed in 0.2.4 (`broadcast`, `inbox`, `status`, `rename`, the `ttt TARGET -- MESSAGE` shorthand,
-global `--session`) fail with `unknown command`; `ttt tmux setup|windows|panes|layouts|interrupt|popup|flash`
-fail with `unknown tmux verb`. Use `send A B`/`send --all`, `read --count`, `thread ID`, `teammate rename`,
-`tmux restore`, `tmux tree`, `tmux layout list` and `tmux press NAME C-c` instead.
 
 Message options (for `send` and `reply`):
 

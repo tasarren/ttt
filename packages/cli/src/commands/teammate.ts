@@ -27,10 +27,10 @@ async function renameSelf(ctx: Context, name: string): Promise<void> {
   const data = (outcome.result as Extract<RetainedResultV1, { op: "rename" }>).data
   ctx.senderName = data.actor.teammate
   if (!data.changed) {
-    process.stdout.write(`already named ${data.actor.teammate} (${data.actor.teammateId})\n`)
+    process.stdout.write(`already named ${data.actor.teammate}\n`)
     return
   }
-  process.stdout.write(`renamed ${data.previousName ?? before} to ${data.actor.teammate} (${data.actor.teammateId}); ${data.previousName ?? before} stays reserved for you\n`)
+  process.stdout.write(`renamed ${data.previousName ?? before} to ${data.actor.teammate}; ${data.previousName ?? before} stays reserved for you\n`)
   const pane = await livePane(ctx, data.actor.teammateId)
   if (pane === undefined) { process.stdout.write("# no live tmux pane to update\n"); return }
   try {

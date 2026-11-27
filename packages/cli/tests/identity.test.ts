@@ -626,7 +626,7 @@ test("ACC-45 renames keep mail, threads and replies on the ID and reserve one pr
     await ok(as("ann", "send", "mike", "--subject", "plan", "--", "queued"))
     const [mike] = rows("select id from teammates where name = 'mike'")
     const before = rows("select recipient_id, state from receipts")
-    assert.match(await ok(as("mike", "teammate", "rename", "alex")), /renamed mike to alex/)
+    assert.match(await ok(as("mike", "teammate", "rename", "alex")), /^renamed mike to alex; mike stays reserved for you\n/)
     assert.deepEqual([names(), await windows()], [["alex/mike", "ann/null"], "A,alex,ann"])
     assert.deepEqual(rows("select recipient_id, state from receipts"), before)
     assert.equal(rows("select id from teammates where name = 'alex'")[0]?.["id"], mike?.["id"])

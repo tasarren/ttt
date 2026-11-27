@@ -7,7 +7,7 @@ import { MESSAGE_OPTIONS, boundedInt, parseCommandArgs, readMessagePayload, spli
 import type { Parsed } from "../args.ts"
 import { CliError, usageError } from "../cli-error.ts"
 import type { Context, Handler } from "../context.ts"
-import { registrationOf, resolveTargets } from "../context.ts"
+import { directory, registrationOf, resolveTargets } from "../context.ts"
 import { formatBatch, queryInbox, queryStatus, queryThread } from "./inbox.ts"
 import { actorInput, auditOf, claimWait, dispatch, finishWait, labelOf, toBoardMessage, waitForArrival } from "./messages.ts"
 import { isScratchName } from "./tmux/normalize-window.ts"
@@ -21,8 +21,9 @@ export const send: Handler = async(argv, ctx) => {
   let targets = positionals
   if (values.all) {
     if (positionals.length > 0) throw usageError("--all cannot be combined with target names")
-    const live = (await ctx.tmux.inventory.listAllPanes()).filter((pane) => pane.session === ctx.session)
-    const agents = [...new Set(live.flatMap((pane) => (pane.agent === undefined || pane.agent === ctx.senderName ? [] : [pane.agent])))].sort()
+    const found = await directory(ctx)
+    const own = found.sessions.find((item) => item.name === ctx.session)?.id
+    const agents = found.teammates.filter((item) => item.sessionId === own && item.name !== ctx.senderName).map((item) => item.name).sort()
     const skipped = agents.filter(isScratchName)
     targets = agents.filter((agent) => !isScratchName(agent))
     if (skipped.length > 0) process.stderr.write(`ttt: skipping ${skipped.join(", ")}: scratch name\n`)
