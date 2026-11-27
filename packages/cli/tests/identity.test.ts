@@ -492,6 +492,8 @@ test("ACC-48/51 a chat ID decides the caller; join refuses a held name without -
     }
     assert.equal(await joinIn(join(home, "wt"), "s9"), "joined as my-repo-x:Zoe\n")
     assert.match(await joinIn(join(home, "..."), "s10"), /^joined as dir-[0-9a-f]{8}:Zoe\n$/)
+    await exec("git", ["-C", main, "-c", "protocol.file.allow=always", "submodule", "add", "-q", join(home, "wt"), "sub"])
+    assert.equal(await joinIn(join(main, "sub"), "s11"), "joined as sub:Zoe\n")
     assert.match(await run(chat("s2"), "join", "--name", "Ann", "--replace"), /^already joined as Demo:Ann\n$/)
     // Inside the pane: no chat ID is pane A; chat s3 joins the pane's session under its own default name, and
     // joining the pane teammate itself keeps the pane binding (one pane plus one chat).

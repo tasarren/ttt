@@ -21,9 +21,9 @@ export const send: Handler = async(argv, ctx) => {
   let targets = positionals
   if (values.all) {
     if (positionals.length > 0) throw usageError("--all cannot be combined with target names")
-    const found = await directory(ctx)
-    const own = found.sessions.find((item) => item.name === ctx.session)?.id
-    const agents = found.teammates.filter((item) => item.sessionId === own && item.name !== ctx.senderName).map((item) => item.name).sort()
+    // The directory holds this session only (matched by key); self is the actor ID, else the name key.
+    const self = (item: { id: string; key: string }): boolean => ctx.actor === null ? item.key === ctx.senderName.toLowerCase() : item.id === ctx.actor.teammateId
+    const agents = (await directory(ctx)).teammates.filter((item) => !self(item)).map((item) => item.name).sort()
     const skipped = agents.filter(isScratchName)
     targets = agents.filter((agent) => !isScratchName(agent))
     if (skipped.length > 0) process.stderr.write(`ttt: skipping ${skipped.join(", ")}: scratch name\n`)

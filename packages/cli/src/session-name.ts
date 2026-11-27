@@ -15,8 +15,11 @@ const execFileAsync = promisify(execFile)
  * ponytail: a subfolder outside git names its own session; walk up to a marker file if that splits teams.
  */
 export async function projectSession(cwd = process.cwd()): Promise<string> {
-  const root = await execFileAsync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd })
-    .then(({ stdout }) => dirname(stdout.trim()), () => resolve(cwd))
+  const git = async(arg: string): Promise<string> => (await execFileAsync("git", ["rev-parse", "--path-format=absolute", arg], { cwd })).stdout.trim()
+  // A worktree's common dir is the main checkout's `.git`; a submodule's is `.git/modules/NAME`, so it uses its own top level.
+  const root = await git("--git-common-dir")
+    .then(async(common) => basename(common) === ".git" ? dirname(common) : git("--show-toplevel"))
+    .catch(() => resolve(cwd))
   const name = basename(root).replace(/[^A-Za-z0-9_-]/g, "-")
   if (root === "/" || root === resolve(homedir()) || !/[A-Za-z0-9]/.test(name)) {
     return `dir-${createHash("sha256").update(root).digest("hex").slice(0, 8)}`
