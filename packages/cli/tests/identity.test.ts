@@ -498,7 +498,10 @@ test("ACC-48/51 a chat ID decides the caller; join refuses a held name without -
     const sent = await tttEnv(home, chat("s2"), "send", "A:Cee", "--", "for-s3")
     assert.deepEqual([sent.code, sent.stderr], [0, ""])
     // T8: a sender from another session reads as SESSION:NAME.
-    assert.match(await run(inPane("s2"), "read"), /\[1\/1\] A:Ay ttt-\S+ [^]*for-ann/)
+    const forAnn = /\[1\/1\] A:Ay (ttt-\S+) [^]*for-ann/.exec(await run(inPane("s2"), "read"))?.[1] ?? assert.fail("A:Ay label")
+    assert.match(await run(inPane("s2"), "thread", forAnn), /members: A:Ay, Ann[^]*A:Ay -> Ann [^]*\n {2}Ann: read /)
+    await run(inPane("s2"), "send", "A:Ay", "--no-reply", "--", "back")
+    assert.match(await run(inPane(""), "read"), /\[1\/1\] Demo:Ann ttt-\S+ [^]*back/)
     const shell = await run({ ...chat(""), TTT_CHAT: "" }, "join", "Demo", "--name", "Sh")
     const id = /^export TTT_CHAT=(\S+)\n# joined as Demo:Sh\n$/.exec(shell)?.[1]
     assert.ok(id !== undefined, shell)
@@ -507,7 +510,7 @@ test("ACC-48/51 a chat ID decides the caller; join refuses a held name without -
     const db = openReader(join(home, "ttt.sqlite"))
     try {
       assert.deepEqual(db.read((tx) => tx.all(sql`select m.body, t.name as recipient, r.state from receipts r join messages m on m.id = r.message_id
-        join teammates t on t.id = r.recipient_id order by m.body`)), [{ body: "for-ann", recipient: "Ann", state: "read" }, { body: "for-s3", recipient: "Cee", state: "unread" }])
+        join teammates t on t.id = r.recipient_id order by m.body`)), [{ body: "back", recipient: "Ay", state: "read" }, { body: "for-ann", recipient: "Ann", state: "read" }, { body: "for-s3", recipient: "Cee", state: "unread" }])
     } finally { db.close() }
     // --replace inside the pane moves the pane itself to the joined teammate and restamps it.
     assert.match(await run(inPane("s5"), "join", "--name", "Zed", "--replace"), /^joined as A:Zed\n$/)
