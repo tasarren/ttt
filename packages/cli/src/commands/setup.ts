@@ -9,13 +9,14 @@ import type { Node, ParseError } from "jsonc-parser"
 
 import { parseCommandArgs } from "../args.ts"
 import { CliError, usageError } from "../cli-error.ts"
+import { projectRoot } from "../session-name.ts"
 import { daemonHome, setupPaths } from "../settings.ts"
 import type { SetupPaths } from "../settings.ts"
 
 const HARNESSES = ["claude", "codex", "opencode", "antigravity"] as const
 type Harness = (typeof HARNESSES)[number]
 
-const USAGE = "usage: ttt setup claude|codex|opencode|antigravity [--project] [--remove]"
+const USAGE = "usage: ttt setup [claude|codex|opencode|antigravity] [--project] [--remove]"
 const HOOK_TIMEOUT = 20
 const END_TIMEOUT = 3
 
@@ -43,7 +44,8 @@ function hookEntries(harness: "claude" | "codex"): HookEntry[] {
 }
 
 /**
- * `ttt setup HARNESS [--project] [--remove]`: add or remove only the TTT entries in a harness file.
+ * `ttt setup [HARNESS] [--project] [--remove]`: add or remove only the TTT entries in a harness file.
+ * No harness means every installed one, or all four with `--project`.
  * `claude --remove` also deletes the wake trigger folder `<TTT_HOME>/wake/`.
  */
 export async function setup(argv: string[], paths: SetupPaths = setupPaths(), home: string = daemonHome()): Promise<void> {
@@ -56,20 +58,44 @@ export async function setup(argv: string[], paths: SetupPaths = setupPaths(), ho
     remove: { type: "boolean", default: false },
   })
   const [name, ...extra] = positionals
-  if (name === undefined || extra.length > 0 || !isHarness(name)) throw usageError(USAGE)
-
-  const target = targetFor(name, values.project, paths)
-  const changed = name === "opencode" ? await editOpenCode(target, values.remove, home)
-    : name === "antigravity" ? await editAntigravity(target, values.remove)
-      : await editHooks(target, name, values.remove)
-  if (name === "claude" && values.remove) await rm(join(home, "wake"), { recursive: true, force: true })
-
-  if (!changed) {
-    process.stdout.write("unchanged\n")
+  if (extra.length > 0 || name !== undefined && !isHarness(name)) throw usageError(USAGE)
+  // --project writes at the project root wherever in the project it runs.
+  const scope = values.project ? { ...paths, cwd: await projectRoot(paths.cwd) } : paths
+  if (name !== undefined) {
+    const { path, changed } = await apply(name, values.project, values.remove, scope, home)
+    process.stdout.write(changed ? `updated ${path}\n` : "unchanged\n")
+    if (changed && name === "codex" && !values.remove) process.stdout.write("run /hooks in Codex once to trust the TTT hook\n")
     return
   }
-  process.stdout.write(`updated ${target.path}\n`)
-  if (name === "codex" && !values.remove) process.stdout.write("run /hooks in Codex once to trust the TTT hook\n")
+  // No harness: every harness in the project, or each one whose user config folder exists.
+  for (const harness of HARNESSES) {
+    if (!values.project && !existsSync(userFolder(harness, paths))) {
+      process.stdout.write(`skipped ${harness}: not installed\n`)
+      continue
+    }
+    const { path, changed } = await apply(harness, values.project, values.remove, scope, home)
+    process.stdout.write(`${changed ? "updated" : "unchanged"} ${path}\n`)
+    if (changed && harness === "codex" && !values.remove) process.stdout.write("run /hooks in Codex once to trust the TTT hook\n")
+  }
+}
+
+async function apply(name: Harness, project: boolean, remove: boolean, paths: SetupPaths, home: string): Promise<{ path: string; changed: boolean }> {
+  const target = targetFor(name, project, paths)
+  const changed = name === "opencode" ? await editOpenCode(target, remove, home)
+    : name === "antigravity" ? await editAntigravity(target, remove)
+      : await editHooks(target, name, remove)
+  if (name === "claude" && remove) await rm(join(home, "wake"), { recursive: true, force: true })
+  return { path: target.path, changed }
+}
+
+/** The folder whose presence means the harness is installed for this user. */
+function userFolder(harness: Harness, paths: SetupPaths): string {
+  switch (harness) {
+    case "claude": return join(paths.home, ".claude")
+    case "codex": return paths.codexHome
+    case "opencode": return paths.opencodeConfig === undefined ? join(paths.xdgConfigHome, "opencode") : dirname(paths.opencodeConfig)
+    case "antigravity": return join(paths.home, ".gemini")
+  }
 }
 
 function isHarness(value: string): value is Harness {

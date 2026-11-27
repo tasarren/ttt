@@ -15,16 +15,21 @@ const execFileAsync = promisify(execFile)
  * ponytail: a subfolder outside git names its own session; walk up to a marker file if that splits teams.
  */
 export async function projectSession(cwd = process.cwd()): Promise<string> {
-  const git = async(arg: string): Promise<string> => (await execFileAsync("git", ["rev-parse", "--path-format=absolute", arg], { cwd })).stdout.trim()
-  // A worktree's common dir is the main checkout's `.git`; a submodule's is `.git/modules/NAME`, so it uses its own top level.
-  const root = await git("--git-common-dir")
-    .then(async(common) => basename(common) === ".git" ? dirname(common) : git("--show-toplevel"))
-    .catch(() => resolve(cwd))
+  const root = await projectRoot(cwd)
   const name = basename(root).replace(/[^A-Za-z0-9_-]/g, "-")
   if (root === "/" || root === resolve(homedir()) || !/[A-Za-z0-9]/.test(name)) {
     return `dir-${createHash("sha256").update(root).digest("hex").slice(0, 8)}`
   }
   return name
+}
+
+/** The project folder: the main checkout's top folder (worktrees share it), a submodule's own top level, else `cwd`. */
+export async function projectRoot(cwd = process.cwd()): Promise<string> {
+  const git = async(arg: string): Promise<string> => (await execFileAsync("git", ["rev-parse", "--path-format=absolute", arg], { cwd })).stdout.trim()
+  // A worktree's common dir is the main checkout's `.git`; a submodule's is `.git/modules/NAME`, so it uses its own top level.
+  return git("--git-common-dir")
+    .then(async(common) => basename(common) === ".git" ? dirname(common) : git("--show-toplevel"))
+    .catch(() => resolve(cwd))
 }
 
 /**

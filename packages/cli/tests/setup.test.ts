@@ -1,7 +1,9 @@
 import assert from "node:assert/strict"
+import { execFile } from "node:child_process"
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
+import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
 
 import { CliError } from "../src/cli-error.ts"
@@ -37,6 +39,7 @@ const OPENCODE = `{
   ]
 }
 `
+const execFileAsync = promisify(execFile)
 const CONFIG_TOML = "model = \"kept\"\n\n[[unrelated]]\nname = \"nearby\"\n"
 
 interface Scratch {
@@ -157,6 +160,26 @@ test("ACC-52 project scope changes only the project file and removes byte-exactl
     await installedEquals(paths, harness, project[harness], true)
     assert.equal(await readFile(user[harness], "utf8"), before)
   }
+})
+
+test("S1-S3 setup with no harness: installed ones for the user, all four at the project root from a subfolder", async() => {
+  const { paths, user, project } = await scratch()
+  const root = paths.cwd
+  await execFileAsync("git", ["init", "-q", root])
+  const sub = join(root, "src", "deep")
+  await mkdir(sub, { recursive: true })
+  const all = [user.claude, user.codex, user.opencode]
+  const before = await Promise.all(all.map((file) => readFile(file, "utf8")))
+  assert.deepEqual(await run(paths), { code: 0, out: `updated ${user.claude}\nupdated ${user.codex}\nrun /hooks in Codex once to trust the TTT hook\nupdated ${user.opencode}\nskipped antigravity: not installed\n` })
+  assert.deepEqual(await run(paths), { code: 0, out: `unchanged ${user.claude}\nunchanged ${user.codex}\nunchanged ${user.opencode}\nskipped antigravity: not installed\n` })
+  assert.equal((await run(paths, "--remove")).code, 0)
+  assert.deepEqual(await Promise.all(all.map((file) => readFile(file, "utf8"))), before)
+  const agy = join(root, ".agents", "hooks.json")
+  const inSub = { ...paths, cwd: sub }
+  assert.deepEqual(await run(inSub, "--project"), { code: 0, out: `updated ${project.claude}\nupdated ${project.codex}\nrun /hooks in Codex once to trust the TTT hook\nupdated ${project.opencode}\nupdated ${agy}\n` })
+  assert.equal((await run(inSub, "opencode", "--project")).out, "unchanged\n", "a named harness also targets the root")
+  assert.equal((await run(inSub, "--project", "--remove")).code, 0)
+  assert.equal(await readFile(project.claude, "utf8"), CLAUDE)
 })
 
 test("ACC-52 unparsable files are refused unchanged with exit 2", async() => {

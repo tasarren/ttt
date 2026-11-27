@@ -66,7 +66,7 @@ Admin commands: ttt help admin. Settings: ~/.ttt/config.jsonc`
 
 export const ADMIN_USAGE = `ttt admin commands
 
-  ttt setup claude|codex|opencode|antigravity [--project] [--remove]   install or remove the TTT hooks
+  ttt setup [claude|codex|opencode|antigravity] [--project] [--remove]   install or remove the TTT hooks (none: all installed)
   ttt daemon start|status|stop|restart          shared SQLite owner lifecycle
   ttt --daemon                                  run the owner in the foreground
   ttt config show|validate                      read-only local configuration diagnostics

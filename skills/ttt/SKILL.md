@@ -22,7 +22,7 @@ after Claude `/clear` or a fork, run `ttt join SESSION --name NAME --replace`.
 The next chat that joins your teammate sees `handoff: PATH` and should read that file first.
 A plain shell in a pane needs no join; its pane is its identity. Cross-session sends use
 `SESSION:NAME` targets; mail from another session shows its sender as `SESSION:NAME`. `ttt whoami` is a diagnostic, never a required setup step.
-`ttt setup HARNESS` installs the TTT prompt hook or OpenCode plugin. A prompt can show unread mail
+`ttt setup` installs the TTT prompt hook or OpenCode plugin for every installed harness (`ttt setup HARNESS` for one). A prompt can show unread mail
 or remind an unjoined chat to run `ttt join`.
 
 For `ttt tmux` verbs, `--session S` after the verb selects the target session, not your identity.
