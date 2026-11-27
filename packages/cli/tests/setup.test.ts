@@ -180,6 +180,14 @@ test("S1-S3 setup with no harness: installed ones for the user, all four at the 
   assert.equal((await run(inSub, "opencode", "--project")).out, "unchanged\n", "a named harness also targets the root")
   assert.equal((await run(inSub, "--project", "--remove")).code, 0)
   assert.equal(await readFile(project.claude, "utf8"), CLAUDE)
+  // A worktree's harnesses read the worktree's own files, so --project writes there, not in the main checkout.
+  const git = (...args: string[]) => execFileAsync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@t", ...args])
+  await git("commit", "-q", "--allow-empty", "-m", "base")
+  const tree = join(dirname(root), "wt")
+  await git("worktree", "add", "-q", tree)
+  await mkdir(join(tree, "lib"))
+  assert.equal((await run({ ...paths, cwd: join(tree, "lib") }, "claude", "--project")).out, `updated ${join(tree, ".claude", "settings.json")}\n`)
+  assert.equal(await readFile(project.claude, "utf8"), CLAUDE)
 })
 
 test("ACC-52 unparsable files are refused unchanged with exit 2", async() => {

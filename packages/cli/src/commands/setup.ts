@@ -1,7 +1,9 @@
+import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { promisify } from "node:util"
 
 import { isErrno } from "@ttt/board"
 import { findNodeAtLocation, parseTree, printParseErrorCode } from "jsonc-parser"
@@ -9,7 +11,6 @@ import type { Node, ParseError } from "jsonc-parser"
 
 import { parseCommandArgs } from "../args.ts"
 import { CliError, usageError } from "../cli-error.ts"
-import { projectRoot } from "../session-name.ts"
 import { daemonHome, setupPaths } from "../settings.ts"
 import type { SetupPaths } from "../settings.ts"
 
@@ -17,6 +18,7 @@ const HARNESSES = ["claude", "codex", "opencode", "antigravity"] as const
 type Harness = (typeof HARNESSES)[number]
 
 const USAGE = "usage: ttt setup [claude|codex|opencode|antigravity] [--project] [--remove]"
+const execFileAsync = promisify(execFile)
 const HOOK_TIMEOUT = 20
 const END_TIMEOUT = 3
 
@@ -59,8 +61,8 @@ export async function setup(argv: string[], paths: SetupPaths = setupPaths(), ho
   })
   const [name, ...extra] = positionals
   if (extra.length > 0 || name !== undefined && !isHarness(name)) throw usageError(USAGE)
-  // --project writes at the project root wherever in the project it runs.
-  const scope = values.project ? { ...paths, cwd: await projectRoot(paths.cwd) } : paths
+  // --project writes at this checkout's top folder wherever in it it runs: a worktree's harnesses read the worktree's files.
+  const scope = values.project ? { ...paths, cwd: await checkoutRoot(paths.cwd) } : paths
   if (name !== undefined) {
     const { path, changed } = await apply(name, values.project, values.remove, scope, home)
     process.stdout.write(changed ? `updated ${path}\n` : "unchanged\n")
@@ -96,6 +98,10 @@ function userFolder(harness: Harness, paths: SetupPaths): string {
     case "opencode": return paths.opencodeConfig === undefined ? join(paths.xdgConfigHome, "opencode") : dirname(paths.opencodeConfig)
     case "antigravity": return join(paths.home, ".gemini")
   }
+}
+
+async function checkoutRoot(cwd: string): Promise<string> {
+  return (await execFileAsync("git", ["rev-parse", "--show-toplevel"], { cwd }).then(({ stdout }) => stdout.trim(), () => "")) || cwd
 }
 
 function isHarness(value: string): value is Harness {

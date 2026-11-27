@@ -32,7 +32,8 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 
 - `ttt setup` with no harness sets up every installed harness (its user config folder exists) and
   prints `skipped NAME: not installed` for the rest. `ttt setup --project` with no harness sets up all
-  four. `--project` now writes at the project root (the main checkout's top folder), from any folder in it.
+  four. `--project` now writes at the top folder of the current git checkout (a worktree's
+  own), from any folder in it.
 - `ttt join` and `ttt tmux` verbs without a session use the project: the main checkout's folder name
   (worktrees share it), else the current folder's, with other characters as `-`. `/`, `$HOME` and
   names with no letter or digit get `dir-` and a path hash. The argument, `TMUX_PANE` and a joined chat
