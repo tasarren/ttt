@@ -12,6 +12,13 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
   on the first model call of each turn. There is no wake for idle Antigravity chats. Store schema 7 allows
   the `antigravity` binding kind; the daemon upgrades older stores on start.
 
+### Changed
+
+- `ttt join` prints only `joined as SESSION:NAME` or `already joined as SESSION:NAME`: no teammate ID,
+  chat ID or `pane not moved` line. A new shell chat still gets `export TTT_CHAT=...` first.
+- Commands run outside tmux no longer print `ttt: badge sync skipped: ...` when the session has no tmux
+  session. Other badge failures still print it.
+
 ### Fixed
 
 - `ttt setup opencode` no longer points OpenCode at the installed package, whose path changes on every

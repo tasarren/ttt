@@ -465,7 +465,7 @@ test("ACC-48/51 a chat ID decides the caller; join refuses a held name without -
   }
   try {
     await refused(2, /this claude chat has not joined a teammate; run ttt join/, inPane("s1"), "whoami")
-    assert.match(await run(chat("s1"), "join", "Demo", "--name", "Ann"), /^joined as Demo:Ann .* from claude chat s1/)
+    assert.match(await run(chat("s1"), "join", "Demo", "--name", "Ann"), /^joined as Demo:Ann\n$/)
     const first = rows()
     assert.deepEqual(first, [[{ session: "Demo", name: "Ann", origin: "native" }], [{ name: "Ann", kind: "claude", descriptor: "s1", active: 1 }]])
     for (const args of [["Demo", "--name", "Ann"], []]) assert.match(await run(chat("s1"), "join", ...args), /^already joined as Demo:Ann/)
@@ -479,11 +479,11 @@ test("ACC-48/51 a chat ID decides the caller; join refuses a held name without -
     // a new chat without TMUX_PANE must name its session, and a joined one stays in its own.
     await refused(2, /joined in Demo but TMUX_PANE %\d+ is in A/, inPane("s2"), "join", "--name", "Ann", "--replace")
     await refused(2, /needs a SESSION without TMUX_PANE: ttt join SESSION --name Zoe/, chat("s9"), "join", "--name", "Zoe")
-    assert.match(await run(chat("s2"), "join", "--name", "Ann", "--replace"), /already joined as Demo:Ann[^]*pane not moved: no TMUX_PANE in Demo/)
+    assert.match(await run(chat("s2"), "join", "--name", "Ann", "--replace"), /^already joined as Demo:Ann\n$/)
     // Inside the pane: no chat ID is pane A; chat s3 joins the pane's session under its own default name, and
     // joining the pane teammate itself keeps the pane binding (one pane plus one chat).
     assert.match(await run(inPane(""), "whoami"), /name: A/)
-    assert.match(await run(inPane("s3"), "join"), /^joined as A:claude-s3 /)
+    assert.match(await run(inPane("s3"), "join"), /^joined as A:claude-s3\n$/)
     await run(inPane("s4"), "join", "--name", "A")
     assert.match(await run(inPane(""), "whoami"), /name: A/)
     assert.match(await run(chat("s4"), "whoami"), /session: A\nname: A/)
@@ -494,10 +494,12 @@ test("ACC-48/51 a chat ID decides the caller; join refuses a held name without -
     assert.equal((await raw(socket, "display-message", "-p", "-t", pane, "#{window_name} #{@ttt_agent}")).trim(), "Ay Ay")
     // ACC-51: the chat ID decides inside the pane too; a plain shell gets TTT_CHAT.
     await run(inPane(""), "send", "Demo:Ann", "--", "for-ann")
-    await run(chat("s2"), "send", "A:Cee", "--", "for-s3")
+    // R6: Demo has no tmux session, so the badge sync stays silent.
+    const sent = await tttEnv(home, chat("s2"), "send", "A:Cee", "--", "for-s3")
+    assert.deepEqual([sent.code, sent.stderr], [0, ""])
     assert.match(await run(inPane("s2"), "read"), /for-ann/)
     const shell = await run({ ...chat(""), TTT_CHAT: "" }, "join", "Demo", "--name", "Sh")
-    const id = /^export TTT_CHAT=(\S+)\n# joined as Demo:Sh /.exec(shell)?.[1]
+    const id = /^export TTT_CHAT=(\S+)\n# joined as Demo:Sh\n$/.exec(shell)?.[1]
     assert.ok(id !== undefined, shell)
     assert.match(await run({ ...chat(""), TTT_CHAT: id }, "whoami"), /name: Sh/)
     await refused(2, /ttt needs a registered tmux pane or a joined chat/, { ...chat(""), PATH: "" }, "read")
@@ -508,7 +510,7 @@ test("ACC-48/51 a chat ID decides the caller; join refuses a held name without -
         join teammates t on t.id = r.recipient_id order by m.body`)), [{ body: "for-ann", recipient: "Ann", state: "read" }, { body: "for-s3", recipient: "Cee", state: "unread" }])
     } finally { db.close() }
     // --replace inside the pane moves the pane itself to the joined teammate and restamps it.
-    assert.match(await run(inPane("s5"), "join", "--name", "Zed", "--replace"), /^joined as A:Zed /)
+    assert.match(await run(inPane("s5"), "join", "--name", "Zed", "--replace"), /^joined as A:Zed\n$/)
     assert.match(await run(inPane(""), "whoami"), /name: Zed/)
     assert.equal((await raw(socket, "show-options", "-pqv", "-t", pane, "@ttt_agent")).trim(), "Zed")
   } finally { await dispose(home) }

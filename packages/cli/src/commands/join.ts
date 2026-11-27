@@ -43,7 +43,7 @@ export async function join(argv: string[], binPath: string): Promise<void> {
     const joined = found?.sessions.find((item) => item.id === current?.sessionId)
     // Without a name, a chat that already joined reports its binding instead of creating a second teammate.
     if (values.name === undefined && given === undefined && current !== undefined && joined !== undefined) {
-      process.stdout.write(`already joined as ${joined.name}:${current.name} (${current.id}) from ${chat.harness} chat ${chat.chat}\n`)
+      process.stdout.write(`already joined as ${joined.name}:${current.name}\n`)
       return
     }
     // TMUX_PANE only, never process ancestry: a harness service parents every agent command from its own pane.
@@ -77,10 +77,9 @@ export async function join(argv: string[], binPath: string): Promise<void> {
     for (const id of data.changed ? replaced : []) {
       for (const file of [id, `${id}.fired`]) await rm(joinPath(settings.home, "wake", file), { force: true })
     }
-    const line = `${data.changed ? "joined" : "already joined"} as ${data.actor.session}:${data.actor.teammate} (${data.actor.teammateId}) from ${chat.harness} chat ${chat.chat}`
+    const line = `${data.changed ? "joined" : "already joined"} as ${data.actor.session}:${data.actor.teammate}`
     // A new shell chat prints `eval`-able output: the export, then the result as a shell comment.
     process.stdout.write(picked === undefined ? `export TTT_CHAT=${chat.chat}\n# ${line}\n` : `${line}\n`)
-    if (values.replace && pane === null) process.stdout.write(`pane not moved: no TMUX_PANE in ${data.actor.session}\n`)
     if (chat.harness === "opencode" && route === null) process.stdout.write("no OpenCode service registration serves this chat; it gets no native wake\n")
   } finally {
     closeContext(ctx)

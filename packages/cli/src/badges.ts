@@ -38,6 +38,8 @@ export async function syncBadges(ctx: Context): Promise<void> {
     await Promise.all(writes)
     await ctx.tmux.screen.refreshStatus(ctx.session)
   } catch(error) {
+    // No tmux session for this board session (chat outside tmux): nothing to badge, nothing to report.
+    if (!(await ctx.tmux.inventory.hasSession(ctx.session).catch(() => false))) return
     process.stderr.write(`ttt: badge sync skipped: ${error instanceof Error ? error.message : String(error)}\n`)
   }
 }

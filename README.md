@@ -244,8 +244,8 @@ A Claude Code, Codex, OpenCode v2 or Antigravity CLI (`agy`) chat, or a plain sh
    [refresh its wake route](#native-wake). If another chat holds the teammate, join fails with
    `IDENTITY_CONFLICT`. Use `--replace` to bind the teammate to this chat and keep its mail. With
    `TMUX_PANE` in that session, `--replace` also moves the pane to the teammate and restamps `@ttt_agent`;
-   the pane's previous teammate keeps its mail but loses the pane. Without `TMUX_PANE` it prints
-   `pane not moved`. Without `--replace`, join does not change the pane binding.
+   the pane's previous teammate keeps its mail but loses the pane. Without `TMUX_PANE` no pane moves.
+   Without `--replace`, join does not change the pane binding.
 3. A teammate holds one joined chat. The replaced chat gets no notices until it joins again. Claude
    `/clear` and forks start a new session ID, so run `ttt join --name NAME --replace` there;
    `--resume` keeps the ID and the binding.
@@ -409,7 +409,7 @@ Ways to check what happened to something you sent, or to look at another agent's
 | `ttt tmux panes [--window NAME] [--json]` | One line per pane of one window (default: the caller's): index, pane id, the agent stamped there or `-`, and what runs (harness, else helper title, else the foreground command), with `(dead)`. `--json` prints `{ window, id, panes: [{ index, pane, agent, runs, dead }] }`. |
 | `ttt whoami` | Print `session:`, `name:`, `window:` and `pane:`. Registers an unbound pane; on that run the pane line reads `pane: %id (registered now as NAME: messages to that name land here)`. |
 | `ttt rename NEWNAME` (alias `ttt whoami --rename NEWNAME`) | Rename yourself only. Your ID, mail, threads and bindings stay. If your teammate has a live pane on this tmux server (also when you rename from a joined chat), its stamp takes the new name, and its window too when the window carries the old name. Otherwise ttt makes no tmux call, prints `# no live tmux pane to update` and exits 0; a chat-only teammate never touches any pane. You cannot rename another teammate. Your previous name stays reserved: sending to it fails `RENAMED: OLD is now NEW (ID)` and sends nothing. A current or previous name of another teammate in the session fails `IDENTITY_CONFLICT`. You may take back your own previous name; after a second rename the oldest name is free. Renaming to your current name changes nothing. If the window rename fails after the commit, the rename stays and the error is reported. |
-| `ttt join [SESSION] [--name NAME] [--replace] [--harness claude\|codex\|opencode]` | Bind this chat to a teammate; see [Join a chat](#join-a-chat). Prints `joined as S:T (ID) from HARNESS chat CHAT` (`already joined` on a repeat). A plain shell with no chat ID also gets `export TTT_CHAT=<id>`. Several chat IDs without `--harness`: exit 2. |
+| `ttt join [SESSION] [--name NAME] [--replace] [--harness claude\|codex\|opencode]` | Bind this chat to a teammate; see [Join a chat](#join-a-chat). Prints `joined as S:T` (`already joined as S:T` on a repeat). A plain shell with no chat ID also gets `export TTT_CHAT=<id>`. Several chat IDs without `--harness`: exit 2. |
 | `ttt setup claude\|codex\|opencode\|antigravity [--project] [--remove]` | Add or remove TTT entries: three hooks for Claude Code, one hook for Codex, a plugin entry for OpenCode, or a `ttt` hook group for Antigravity CLI. The OpenCode entry names a copy at `<TTT_HOME>/opencode-plugin`, so upgrades keep it valid; entries from earlier setups are replaced. Prints `updated PATH` or `unchanged`. Refuses a file it cannot parse. Claude `--remove` also deletes `<TTT_HOME>/wake/`, even if no settings changed or `--project` is set. |
 | `ttt hook claude\|codex` (hook JSON on stdin) / `ttt hook opencode SESSION_ID` | Prompt hook commands, not for manual use. Print unread notices and sender warnings for the joined chat or pane, or a join reminder for an unjoined chat. Exit 0. |
 | `ttt hook claude --watch` / `ttt hook claude --wake` | Claude Code hook commands, not for manual use. See [Join a chat](#join-a-chat) for their events, output, and exit codes. |
@@ -480,7 +480,8 @@ Thread and name errors (exit 1, nothing is sent or changed):
   duplicate names; a count of zero unsets the option).
   Attached clients' status bars redraw immediately. Other commands (inbox, status, thread,
   capture, tmux, whoami, migrate) leave badges alone. The mirror is best-effort: a failure
-  prints one line (`ttt: badge sync skipped: ...`) and the command still succeeds, and a stale badge
+  prints one line (`ttt: badge sync skipped: ...`) and the command still succeeds; with no tmux session
+  for the board session (a chat outside tmux) it prints nothing. A stale badge
   self-heals on anyone's next command. The default status line starts rendering the badge with
   `ttt tmux setup`; until then, `tmux display -p -t <window> '#{@ttt_unread}'` shows the value.
 - **Reads are cheap.** `ttt read` prints a compact batch: one header line per message, then the body.
