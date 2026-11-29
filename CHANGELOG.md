@@ -13,6 +13,7 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 - Antigravity CLI (`agy`) chats can join: `ttt join` reads `ANTIGRAVITY_CONVERSATION_ID`, and
   `ttt setup antigravity` installs `PreInvocation` and `Stop` hooks. A new unread notice arrives once as a
   system message at the next model call, also mid-turn, and `Stop` continues an ending turn once with it.
+  To upgrade an earlier `PreInvocation`-only setup, rerun `ttt setup antigravity`.
   When agy runs inside another harness's shell, `ttt` picks the Antigravity chat. The daemon wakes an idle
   Antigravity chat, and steers a busy one with urgent mail, through `agentapi send-message`; the agy server
   address and token stay in a 0600 file under `<TTT_HOME>/wake`. The daemon ends a closed agy chat's binding

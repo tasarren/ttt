@@ -13,7 +13,7 @@ name is not a teammate name. `ttt whoami` prints your name. Other teammates are 
 
 ## Start here
 
-**Join a chat.** In a Claude Code, Codex or OpenCode chat, inside tmux or not, run
+**Join a chat.** In a Claude Code, Codex, OpenCode or Antigravity CLI (`agy`) chat, inside tmux or not, run
 `ttt join [SESSION] --name NAME` before other messaging commands. The chat ID decides who you are,
 never the pane. Without `SESSION`, the pane's session is used, else the project folder's name. Without `--name` you get a generated name such
 as `codex-01a2`. A name held by another open chat fails with `S:N is held by ...`. To reclaim your own teammate
@@ -53,6 +53,9 @@ The wake carries an unread notice, not the subject or body. A notice does not ma
   If you ran setup before, rerun it in the same scope. Include `--project` if you used it before.
   Use a trusted workspace with hooks enabled. The chat's `SessionStart` hook registers its trigger file.
   Native wake does not support `claude --bg`.
+- **Antigravity CLI (`agy`), host lab only:** Install the hooks with `ttt setup antigravity`. A new
+  notice arrives as a system message at your next model call, also mid-turn. The daemon wakes you
+  only when your last turn ended idle. Urgent mail always goes and steers the running turn.
 
 OpenCode and Codex queue normal notices when busy. `--urgent` skips batching and asks those routes to
 steer the running turn. If Codex steering fails before the attempt ends, TTT tries to queue the notice.

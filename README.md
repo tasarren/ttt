@@ -229,10 +229,12 @@ A Claude Code, Codex, OpenCode v2 or Antigravity CLI (`agy`) chat, or a plain sh
      duplicate notices.
    - **Antigravity CLI:** Setup adds a `ttt` hook group with `PreInvocation` and `Stop` handlers to
      `~/.gemini/config/hooks.json` (`--project`: `.agents/hooks.json`; the folder must be trusted).
-     A setup of an earlier version is upgraded in place. A new notice arrives once as a system message
+     To upgrade a setup from an earlier version (`PreInvocation` only), rerun `ttt setup antigravity`
+     in the same scope. A new notice arrives once as a system message
      at the next model call, also mid-turn. At the end of a turn, `Stop` continues the turn once with a
      notice the chat has not seen. Subagents get no join reminder. An idle chat gets a
-     [native wake](#native-wake).
+     [native wake](#native-wake). [Antigravity CLI](docs/antigravity.md) lists the hook events,
+     the delivery flow and the limits.
 2. In the chat, run `ttt join [SESSION] [--name NAME] [--replace] [--harness claude|codex|opencode|antigravity]`.
    - Chat: `--harness`, else the one chat ID in the environment (`CLAUDE_CODE_SESSION_ID`,
      `CODEX_THREAD_ID`, `OPENCODE_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID` or `TTT_CHAT`). With
@@ -453,10 +455,10 @@ Ways to check what happened to something you sent, or to look at another agent's
 | `ttt whoami` | Print `session:`, `name:`, `window:` and `pane:`. Registers an unbound pane; on that run the pane line reads `pane: %id (registered now as NAME: messages to that name land here)`. |
 | `ttt teammate list [--session S \| --all] [--json]` | Teammates of your session (`--session S`: another one; `--all`: every session, with a `SESSION` column): `NAME  HARNESS  WINDOW`. HARNESS is the joined chat's kind, WINDOW the window of the teammate's live pane on this tmux server; else `-`. Without tmux, or with it disabled, WINDOW is `-`, never an error. `--json` prints `[{session,name,harness,window}]` with `null` for `-`. Read-only. |
 | `ttt teammate rename NEWNAME` | Rename yourself only. Your ID, mail, threads and bindings stay. If your teammate has a live pane on this tmux server (also when you rename from a joined chat), its stamp takes the new name, and its window too when the window carries the old name. Otherwise ttt makes no tmux call, prints `# no live tmux pane to update` and exits 0; a chat-only teammate never touches any pane. You cannot rename another teammate. Your previous name stays reserved: sending to it fails `RENAMED: OLD is now NEW (ID)` and sends nothing. A current or previous name of another teammate in the session fails `IDENTITY_CONFLICT`. You may take back your own previous name; after a second rename the oldest name is free. Renaming to your current name changes nothing. If the window rename fails after the commit, the rename stays and the error is reported. |
-| `ttt join [SESSION] [--name NAME] [--replace] [--harness claude\|codex\|opencode]` | Bind this chat to a teammate; see [Join a chat](#join-a-chat). Prints `joined as S:T` (`already joined as S:T` on a repeat). A plain shell with no chat ID also gets `export TTT_CHAT=<id>`. Several chat IDs without `--harness`: exit 2. |
+| `ttt join [SESSION] [--name NAME] [--replace] [--harness claude\|codex\|opencode\|antigravity]` | Bind this chat to a teammate; see [Join a chat](#join-a-chat). Prints `joined as S:T` (`already joined as S:T` on a repeat). A plain shell with no chat ID also gets `export TTT_CHAT=<id>`. Several chat IDs without `--harness`: exit 2. |
 | `ttt leave [--handoff PATH]` | End this teammate's chat and pane bindings; see [Join a chat](#join-a-chat). Prints `left S:N`; the next join prints `handoff: PATH`. A missing `PATH`: exit 2. |
 | `ttt setup [claude\|codex\|opencode\|antigravity] [--project] [--remove]` (admin) | Add or remove TTT entries. No harness: every installed harness (`skipped NAME: not installed` for others), or all four with `--project`. `--project` writes at the top folder of the current git checkout. Entries: three hooks for Claude Code, one hook for Codex, a plugin entry for OpenCode, or a `ttt` hook group for Antigravity CLI. The OpenCode entry names a copy at `<TTT_HOME>/opencode-plugin`, so upgrades keep it valid; entries from earlier setups are replaced. Prints `updated PATH` or `unchanged` (`unchanged PATH` per harness with no harness given). Refuses a file it cannot parse. Claude `--remove` also deletes `<TTT_HOME>/wake/`, even if no settings changed or `--project` is set. |
-| `ttt hook claude\|codex` (hook JSON on stdin) / `ttt hook opencode SESSION_ID` | Prompt hook commands, not for manual use. Print unread notices and sender warnings for the joined chat or pane, or a join reminder for an unjoined chat. Exit 0. |
+| `ttt hook claude\|codex\|antigravity` (hook JSON on stdin) / `ttt hook opencode SESSION_ID` | Prompt hook commands, not for manual use. Print unread notices and sender warnings for the joined chat or pane, or a join reminder for an unjoined chat. Exit 0. |
 | `ttt hook claude --watch` / `ttt hook claude --wake` | Claude Code hook commands, not for manual use. See [Join a chat](#join-a-chat) for their events, output, and exit codes. |
 
 Ways to clean up and to move the board forward across versions:
