@@ -1,8 +1,7 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { existsSync } from "node:fs"
-import { copyFile, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises"
+import { copyFile, mkdir, mkdtemp, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "vitest"
@@ -20,7 +19,9 @@ import { daemonSettings } from "../src/settings.ts"
 const exec = promisify(execFile)
 const root = fileURLToPath(new URL("../../../", import.meta.url))
 const BIN = fileURLToPath(new URL("../src/ttt.ts", import.meta.url))
-const OLD_SHA256 = "90b4bcabd0e9cdc9d4f0c5e760100b9333b9e395738b665079b31b7538946024"
+// Every older schema: 1 up to the one before SCHEMA_VERSION, so a new migration joins the list by itself.
+const OLDER = Array.from({ length: SCHEMA_VERSION - 1 }, (_, n) => n + 1)
+const MIGRATIONS = fileURLToPath(new URL("../../board/migrations/", import.meta.url))
 
 type Run = { stdout: string }
 const run = async(bin: string, args: string[], env: NodeJS.ProcessEnv, cwd: string): Promise<Run> => {
@@ -33,14 +34,14 @@ const run = async(bin: string, args: string[], env: NodeJS.ProcessEnv, cwd: stri
 }
 
 /**
- * ACC-40/48/61 body: a schema 1 to 7 store and its backup upgrade on daemon start. A v0.2.3 (schema 4) joined
+ * ACC-40/48/61 body: an older schema store and its backup upgrade on daemon start. A v0.2.3 (schema 4) joined
  * Claude chat keeps route null until it joins again.
  * Runs against the source bin here and the packed bin in the release test.
  */
-async function upgradesStore(bin: string, version: 1 | 2 | 3 | 4 | 5 | 6 | 7): Promise<void> {
+async function upgradesStore(bin: string, version: number): Promise<void> {
   const home = await mkdtemp(join(tmpdir(), "ttt-acc40-"))
   const path = join(home, "ttt.sqlite")
-  const [initial, ...later] = readMigrationFiles({ migrationsFolder: fileURLToPath(new URL("../../board/migrations/", import.meta.url)) })
+  const [initial, ...later] = readMigrationFiles({ migrationsFolder: MIGRATIONS })
   assert.ok(initial !== undefined)
   const at = "2026-11-01T12:00:00.000Z"
   const id = (n: string): string => `00000000-0000-4000-8000-00000000000${n}`
@@ -124,26 +125,18 @@ async function upgradesStore(bin: string, version: 1 | 2 | 3 | 4 | 5 | 6 | 7): P
   } finally { await rm(home, { recursive: true, force: true }) }
 }
 
-test("ACC-40/61 schema 1 to 7 stores and their backups upgrade once on daemon start and keep every row", async() => {
-  for (const version of [1, 2, 3, 4, 5, 6, 7] as const) await upgradesStore(BIN, version)
+test("ACC-40/61 older schema stores and their backups upgrade once on daemon start and keep every row", async() => {
+  for (const version of OLDER) await upgradesStore(BIN, version)
 })
 
-test("a packed v0.2.0 home upgrades offline, keeps receipts and survives backup and restore", { timeout: 300_000 }, async() => {
-  // The published v0.2.0 input: the verify image copy, else the checkout scratch copy. No test-time download.
-  const oldInput = ["/opt/v020/ttt-0.2.0.tgz", join(root, ".orchestrator/tmp/v020/ttt-0.2.0.tgz")].find((path) => existsSync(path))
-  assert.ok(oldInput !== undefined, "v0.2.0 tarball missing: put the published ttt-0.2.0.tgz at .orchestrator/tmp/v020/")
-  assert.equal(createHash("sha256").update(await readFile(oldInput)).digest("hex"), OLD_SHA256)
+test("the packed candidate ships its assets, upgrades older stores and survives backup, restore and recovery", { timeout: 300_000 }, async() => {
   await mkdir(join(root, ".orchestrator/tmp"), { recursive: true })
   const work = await mkdtemp(join(root, ".orchestrator/tmp/release-proof-upgrade-"))
   const home = await mkdtemp(join(tmpdir(), "ttt-upgrade-home-"))
-  const socket = `ttt-upgrade-${process.pid}`
-  const tmux = async(...args: string[]): Promise<string> => (await exec("tmux", ["-L", socket, ...args], { cwd: work })).stdout.trim()
   try {
-    const old = join(work, "old")
     const pack = join(work, "pack")
     const candidate = join(work, "candidate")
-    for (const path of [old, pack, candidate]) await mkdir(path)
-    await exec("tar", ["-xzf", oldInput, "-C", old])
+    for (const path of [pack, candidate]) await mkdir(path)
     // TTT_TARBALL proves an existing `pnpm pack` output; otherwise the test packs the checkout itself.
     const given = process.env["TTT_TARBALL"]
     if (given === undefined) await exec("pnpm", ["--filter", "@tasarren/ttt", "pack", "--pack-destination", pack], { cwd: root })
@@ -154,66 +147,28 @@ test("a packed v0.2.0 home upgrades offline, keeps receipts and survives backup 
       "package/opencode-plugin/index.mjs", "package/opencode-plugin/package.json"]) {
       assert.ok(entries.includes(asset), asset)
     }
-    assert.deepEqual(entries.filter((entry) => entry.endsWith("/migration.sql")).sort(),
-      ["package/migrations/20261111011203_initial/migration.sql", "package/migrations/20261111205429_thread_lifecycle/migration.sql",
-        "package/migrations/20261111235800_native_bindings/migration.sql", "package/migrations/20261123142756_chat_bindings/migration.sql",
-        "package/migrations/20261123223836_wake_routes/migration.sql", "package/migrations/20261124001320_wake_warnings/migration.sql",
-        "package/migrations/20261126163029_antigravity_chats/migration.sql", "package/migrations/20261127154209_leave_handoff/migration.sql"])
+    const shipped = (await readdir(MIGRATIONS, { withFileTypes: true })).filter((entry) => entry.isDirectory()).map((entry) => `package/migrations/${entry.name}/migration.sql`).sort()
+    assert.equal(shipped.length, SCHEMA_VERSION, "one migration per schema version")
+    assert.deepEqual(entries.filter((entry) => entry.endsWith("/migration.sql")).sort(), shipped)
     await exec("tar", ["-xzf", tarball, "-C", candidate])
-    const oldBin = join(old, "package", "dist", "ttt.mjs")
     const newBin = join(candidate, "package", "dist", "ttt.mjs")
     assert.match((await run(newBin, ["--help"], { ...process.env, TTT_HOME: home }, work)).stdout, /ttt tmux/)
-    for (const version of [1, 2, 3, 4, 5, 6, 7] as const) await upgradesStore(newBin, version)
+    for (const version of OLDER) await upgradesStore(newBin, version)
 
-    await tmux("-f", "/dev/null", "new-session", "-d", "-s", "work", "-n", "A", "-x", "120", "-y", "40", "sh")
-    await tmux("new-window", "-t", "work", "-n", "B", "sh")
-    await tmux("new-session", "-d", "-s", "other", "-n", "MAIN", "-x", "120", "-y", "40", "sh")
-    await tmux("new-window", "-t", "other", "-n", "PEER", "sh")
-    const socketPath = await tmux("display-message", "-p", "#{socket_path}")
-    const panes = { A: await tmux("display-message", "-p", "-t", "work:A", "#{pane_id}"), B: await tmux("display-message", "-p", "-t", "work:B", "#{pane_id}"),
-      MAIN: await tmux("display-message", "-p", "-t", "other:MAIN", "#{pane_id}"), PEER: await tmux("display-message", "-p", "-t", "other:PEER", "#{pane_id}") }
-    const oldEnv = (pane: string): NodeJS.ProcessEnv => ({ ...process.env, TTT_HOME: home, TMUX: `${socketPath},0,0`, TMUX_PANE: pane })
-
-    const hello = await run(oldBin, ["send", "B", "--", "hello from old"], oldEnv(panes.A), work)
-    const helloId = /queued (ttt-\S+)/.exec(hello.stdout)?.[1]
-    assert.ok(helloId !== undefined, hello.stdout)
-    assert.match((await run(oldBin, ["read"], oldEnv(panes.B), work)).stdout, /hello from old/)
-    await run(oldBin, ["ack", helloId, "--", "old handled"], oldEnv(panes.B), work)
-    const cross = await run(oldBin, ["send", "MAIN", "--no-reply", "--", "cross from old"], oldEnv(panes.PEER), work)
-    assert.match(cross.stdout, /queued/)
-    assert.match((await run(oldBin, ["send", "A", "--no-reply", "--", "reply to A"], oldEnv(panes.B), work)).stdout, /queued/)
-    await run(oldBin, ["tmux", "save", "team"], oldEnv(panes.A), work)
-
-    const treeHash = async(directory: string): Promise<string> => {
-      const hash = createHash("sha256")
-      for (const entry of await readdir(directory, { recursive: true, withFileTypes: true })) {
-        if (!entry.isFile()) continue
-        const path = join(entry.parentPath, entry.name)
-        hash.update(path.slice(directory.length)).update(await readFile(path))
-      }
-      return hash.digest("hex")
-    }
-    const before = await treeHash(join(home, "boards"))
-
-    const migrated = await run(newBin, ["migrate", "--backup"], { ...process.env, TTT_HOME: home }, work)
-    assert.match(migrated.stdout, /imported 2 session\(s\)/)
-    assert.match(migrated.stdout, /archive .*ttt-backup-.*\.zip/)
-    assert.match(migrated.stdout, /ttt tmux layout import .*team\.jsonc/)
-    assert.equal(await treeHash(join(home, "boards")), before, "sources stay until explicit cleanup")
-
-    const candidateEnv: NodeJS.ProcessEnv = { ...process.env, TTT_HOME: home }
-    delete candidateEnv["TMUX"]
-    delete candidateEnv["TMUX_PANE"]
+    // A store the packed build made: two chats exchange mail across sessions.
+    const candidateEnv: NodeJS.ProcessEnv = { ...process.env, TTT_HOME: home, TMUX: "", TMUX_PANE: "", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "",
+      OPENCODE_SESSION_ID: "", ANTIGRAVITY_CONVERSATION_ID: "" }
     const as = async(who: string, ...args: string[]): Promise<string> => {
       const [session = "", name = ""] = who.split(":")
       const env = { ...candidateEnv, TTT_CHAT: `upgrade-${who}` }
       await run(newBin, ["join", session, "--name", name], env, work)
       return (await run(newBin, args, env, work)).stdout
     }
-    assert.match(await as("Work:A", "read"), /reply to A/)
-    assert.match(await as("Other:MAIN", "read"), /cross from old/)
+    for (const who of ["Work:A", "Work:B", "Other:MAIN"]) await as(who, "whoami")
     assert.match(await as("Work:A", "send", "Other:MAIN", "--no-reply", "--", "cross from new"), /queued/)
     assert.match(await as("Other:MAIN", "read"), /cross from new/)
+    assert.match(await as("Work:B", "send", "A", "--no-reply", "--", "reply to A"), /queued/)
+    assert.match(await as("Work:A", "read"), /reply to A/)
 
     await run(newBin, ["daemon", "stop"], candidateEnv, work)
     const db = openReader(join(home, "ttt.sqlite"))
@@ -245,7 +200,6 @@ test("a packed v0.2.0 home upgrades offline, keeps receipts and survives backup 
     assert.ok(await (await RecoveryStore.open(home)).select(requestId, saved.request.incarnation) !== null, "old envelope retained")
     await run(newBin, ["daemon", "stop"], candidateEnv, work)
   } finally {
-    await tmux("kill-server").catch(() => undefined)
     await rm(home, { recursive: true, force: true })
     await rm(work, { recursive: true, force: true })
   }

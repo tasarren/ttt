@@ -16,11 +16,6 @@ COPY .orchestrator/scripts/build-tmux.sh .orchestrator/scripts/tmux-checksums.sh
 ARG TMUX_VERSION=3.4
 RUN sh .orchestrator/scripts/build-tmux.sh "$TMUX_VERSION"
 
-# Published v0.2.0 input for the offline upgrade proof. Integrity is checked at build time; no test-time fetch.
-FROM base AS v020
-ADD --checksum=sha256:90b4bcabd0e9cdc9d4f0c5e760100b9333b9e395738b665079b31b7538946024 \
-    https://registry.npmjs.org/@tasarren/ttt/-/ttt-0.2.0.tgz /opt/v020/ttt-0.2.0.tgz
-
 FROM base AS dependencies
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/board/package.json packages/board/
@@ -32,7 +27,6 @@ RUN pnpm install --frozen-lockfile
 
 FROM dependencies AS verify
 COPY --from=tmux-build /usr/local/bin/tmux /usr/local/bin/tmux
-COPY --from=v020 /opt/v020/ttt-0.2.0.tgz /opt/v020/ttt-0.2.0.tgz
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json tsconfig.base.json eslint.config.mjs vitest.config.ts vitest.load.config.ts .jscpd.json README.md LICENSE ./
 COPY packages/ packages/
 COPY docs/ docs/

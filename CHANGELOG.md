@@ -41,6 +41,8 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 - `ttt teammate list` and `ttt send --all` cover only teammates with an active pane or chat binding,
   so names imported with no seat no longer clutter the roster. `ttt teammate list --offline` lists them;
   `ttt send NAME` still queues mail for them. History is kept.
+- The release checks no longer download or run the published v0.2.0 package; `ttt migrate` still imports
+  a v0.2.0 `boards/` tree.
 
 - `ttt setup` with no harness sets up every installed harness (its user config folder exists) and
   prints `skipped NAME: not installed` for the rest. `ttt setup --project` with no harness sets up all
