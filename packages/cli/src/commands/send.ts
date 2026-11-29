@@ -28,7 +28,10 @@ export const send: Handler = async(argv, ctx) => {
     if (positionals.length > 0) throw usageError("--all cannot be combined with target names")
     // The directory holds this session only (matched by key); self is the actor ID, else the name key.
     const self = (item: { id: string; key: string }): boolean => ctx.actor === null ? item.key === ctx.senderName.toLowerCase() : item.id === ctx.actor.teammateId
-    const agents = (await directory(ctx)).teammates.filter((item) => !self(item)).map((item) => item.name).sort()
+    // Only teammates with an active binding (tmux or chat); an offline name still takes mail when named.
+    const found = await directory(ctx)
+    const seated = new Set(found.bindings.map((binding) => binding.teammateId))
+    const agents = found.teammates.filter((item) => seated.has(item.id) && !self(item)).map((item) => item.name).sort()
     const skipped = agents.filter(isScratchName)
     targets = agents.filter((agent) => !isScratchName(agent))
     if (skipped.length > 0) process.stderr.write(`ttt: skipping ${skipped.join(", ")}: scratch name\n`)

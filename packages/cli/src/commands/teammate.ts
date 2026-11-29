@@ -11,8 +11,9 @@ import { pickSession } from "../session-name.ts"
 import { resolveSettings } from "../settings.ts"
 import { chatSession } from "../tmux-context.ts"
 
-const USAGE = "usage: ttt teammate list [--session S | --all] [--json]\n       ttt teammate rename NEWNAME"
-const LIST_OPTIONS = { session: { type: "string" }, all: { type: "boolean", default: false }, json: { type: "boolean", default: false } } as const
+const USAGE = "usage: ttt teammate list [--session S | --all] [--offline] [--json]\n       ttt teammate rename NEWNAME"
+const LIST_OPTIONS = { session: { type: "string" }, all: { type: "boolean", default: false }, offline: { type: "boolean", default: false },
+  json: { type: "boolean", default: false } } as const
 
 /** `ttt teammate list|rename`. Rename renames the caller only (DEC-132); ID, mailbox, history and bindings stay. */
 export const teammate: Handler = async(argv, ctx) => {
@@ -37,18 +38,19 @@ export async function listTeammates(argv: string[], binPath: string): Promise<vo
     const session = values.all ? null : values.session ?? await pickSession(undefined,
       settings.tmux.enabled ? await ctx.tmux.identity.detect(settings.currentPane).catch(() => undefined) : undefined,
       await chatSession(settings, ctx.tmux, binPath))
-    await list(ctx, session, values.all, values.json)
+    await list(ctx, session, values)
   } finally {
     closeContext(ctx)
   }
 }
 
-async function list(ctx: Context, session: string | null, all: boolean, json: boolean): Promise<void> {
-  const values = { all, json }
+async function list(ctx: Context, session: string | null, values: { all: boolean; offline: boolean; json: boolean }): Promise<void> {
   const found = await query<DirectoryDataV1>(ctx, { op: "directory", input: { session } })
   const windows = await liveWindows(ctx)
   const sessionName = new Map(found.sessions.map((item) => [item.id, item.name]))
-  const rows = found.teammates.map((item) => {
+  // Default: teammates with an active binding; names kept only for history (no seat) need --offline.
+  const seated = new Set(found.bindings.map((binding) => binding.teammateId))
+  const rows = found.teammates.filter((item) => values.offline || seated.has(item.id)).map((item) => {
     const bindings = found.bindings.filter((binding) => binding.teammateId === item.id)
     const pane = bindings.find((binding) => binding.kind === "tmux")
     return { session: sessionName.get(item.sessionId) ?? "", name: item.name,
@@ -56,6 +58,7 @@ async function list(ctx: Context, session: string | null, all: boolean, json: bo
       window: pane === undefined ? null : windows.get(pane.descriptor) ?? null }
   }).sort((a, b) => a.session.localeCompare(b.session) || a.name.localeCompare(b.name))
   if (values.json) { process.stdout.write(`${JSON.stringify(rows)}\n`); return }
+  if (rows.length === 0) { process.stdout.write("no joined teammates; ttt teammate list --offline shows names with no seat\n"); return }
   const table = [[...values.all ? ["SESSION"] : [], "NAME", "HARNESS", "WINDOW"],
     ...rows.map((row) => [...values.all ? [row.session] : [], row.name, row.harness ?? "-", row.window ?? "-"])]
   const widths = table[0]!.map((_, column) => Math.max(...table.map((row) => row[column]!.length)))

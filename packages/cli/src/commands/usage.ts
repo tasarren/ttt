@@ -9,6 +9,6 @@ export const COMMAND_USAGE: Readonly<Record<string, string>> = {
   threads: "usage: ttt threads [--session S] [--state open|closed|stale] [--with NAME] [--op NAME] [--max N] [--json]",
   whoami: "usage: ttt whoami",
   leave: "usage: ttt leave [--handoff PATH]",
-  teammate: "usage: ttt teammate list [--session S | --all] [--json]\n       ttt teammate rename NEWNAME",
+  teammate: "usage: ttt teammate list [--session S | --all] [--offline] [--json]\n       ttt teammate rename NEWNAME",
   migrate: "usage: ttt migrate [--dry-run] [--force] [--cleanup] [--backup]",
 }

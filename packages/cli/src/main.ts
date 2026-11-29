@@ -26,7 +26,7 @@ agents:
   ttt join [SESSION] [--name NAME] [--replace]  bind this chat (claude|codex|opencode|antigravity|shell) to a teammate
   ttt leave [--handoff PATH]                    end this chat's and pane's binding; the next join prints PATH
   ttt whoami                                    ttt teammate rename NEWNAME
-  ttt teammate list [--session S | --all] [--json]   NAME HARNESS WINDOW of your session
+  ttt teammate list [--session S | --all] [--offline] [--json]   seated teammates (--offline: all names)
   ttt send TARGET... [options] -- 'MESSAGE'     ttt send --all [options] -- 'MESSAGE'
   ttt send TARGET [options] --file PATH         (or pipe the body on stdin)
   ttt send owner [--subject S] [--level INFO|WARN|URGENT] [--file PATH] [-- TEXT]   desktop notice for the owner
@@ -62,7 +62,7 @@ Shell-quote bodies, ACK notes, and subjects. -- ends options, not shell parsing.
 Normal messages are queued; a target gets one notification per burst and reads the batch with "ttt read".
 ACK is for messages that need no reply. Cancel retracts your message from recipients who had not read it.
 Identity comes from "ttt join" (chat ID) or the registered tmux pane. Targets are NAME, or SESSION:NAME
-in another session. send --all reaches every teammate of your session except you and W-N names.
+in another session. send --all reaches every seated teammate of your session except you and W-N names.
 Admin commands: ttt help admin. Settings: ~/.ttt/config.jsonc`
 
 export const ADMIN_USAGE = `ttt admin commands
