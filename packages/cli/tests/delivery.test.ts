@@ -95,24 +95,33 @@ test("delivery primitives: exact pane, GUI drop, aborted prepare, moved seat, de
   await assert.rejects(delivery.prepare(a), /not in the verified inventory/)
 })
 
-test("T5 sweep: a pane closed with no mail due loses its tmux binding; the chat binding and a live pane stay", async() => {
+test("T5 sweep: a closed pane or agy chat with no mail due loses its binding; the chat binding and live seats stay", async() => {
   const { home } = await seededHome()
   const { tmux, a, b } = await twinServer("sweep")
   const writer = openWriter(join(home, "ttt.sqlite"))
   const mail = new MailboxOperations(writer, { configRevision: "a".repeat(64) })
-  const sweep = new ClosedPaneSweep(async(job) => mail.delivery(job, { clock: { bootId: "b", uptimeMs: 0, wallMs: Date.now() }, socket: "sweep", live: [] }), options, 50)
+  const sweep = new ClosedPaneSweep(async(job) => mail.delivery(job, { clock: { bootId: "b", uptimeMs: 0, wallMs: Date.now() }, socket: "sweep", live: [] }), options, join(home, "presence"), 50)
   try {
     const seat = async(pane: string) => { const { server, session, pane: p } = await tmux.identity.evidence(pane)
       return canonicalJson({ version: 1, kind: "tmux", server, session: { id: session.id, created: session.created }, pane: p }) }
     const db = new DatabaseSync(join(home, "ttt.sqlite"))
     db.exec(`insert into runtime_bindings (id,teammate_id,kind,descriptor,active,created_at) values ('${randomUUID()}','${ALICE.teammateId}','tmux','${await seat(a)}',1,'2026-11-11T00:00:00.000Z'),
       ('${randomUUID()}','${ALICE.teammateId}','claude','chat-a',1,'2026-11-11T00:00:00.000Z'),
-      ('${randomUUID()}','${BOB.teammateId}','tmux','${await seat(b)}',1,'2026-11-11T00:00:00.000Z')`)
+      ('${randomUUID()}','${BOB.teammateId}','tmux','${await seat(b)}',1,'2026-11-11T00:00:00.000Z'),
+      ('${randomUUID()}','${BOB.teammateId}','antigravity','g-live',1,'2026-11-11T00:00:00.000Z')`)
+    // agy holds its chat's presence lock with flock while it lives; `held` plays that process.
+    await mkdir(join(home, "presence"))
+    await writeFile(join(home, "presence", "g-live.lock"), "")
+    const held = execFile("flock", ["--no-fork", "-x", join(home, "presence", "g-live.lock"), "sleep", "30"])
+    await sleep(200)
     const active = () => db.prepare("select t.name || ':' || b.kind as k, b.active from runtime_bindings b join teammates t on t.id=b.teammate_id order by k").all().map((row) => `${String(row["k"])}=${String(row["active"])}`)
     sweep.start()
     await raw(`ttt-delivery-${process.pid}-sweep`, "kill-pane", "-t", a)
     for (const deadline = Date.now() + 5000; active().includes("Alice:tmux=1") && Date.now() < deadline;) await sleep(50)
-    assert.deepEqual(active(), ["Alice:claude=1", "Alice:tmux=0", "Bob:tmux=1"])
+    assert.deepEqual(active(), ["Alice:claude=1", "Alice:tmux=0", "Bob:antigravity=1", "Bob:tmux=1"])
+    held.kill()
+    for (const deadline = Date.now() + 5000; active().includes("Bob:antigravity=1") && Date.now() < deadline;) await sleep(50)
+    assert.deepEqual(active(), ["Alice:claude=1", "Alice:tmux=0", "Bob:antigravity=0", "Bob:tmux=1"])
     db.close()
   } finally { await sweep.stop(); writer.close(); await dispose(home) }
 })
@@ -412,6 +421,23 @@ test("ACC-62/63/66 a routed chat is woken instead of pasted; a refusal logs once
     assert.match(logged, /ttt: codex turn\/start failed \(turn\/start: thread not found: t1\); queueing the urgent wake/)
     assert.ok(!/pw-secret|BODY-SECRET/.test(logged), "no secret or body in the log")
 
+    // agy: agentapi with the route file's server; normal mail only when the Stop hook marked the chat idle.
+    const route = join(fake, "antigravity-g1.route")
+    await writeFile(route, JSON.stringify({ address: "127.0.0.1:9", token: "csrf-secret" }), { mode: 0o600 })
+    await writeFile(join(fake, "agentapi"), `#!/bin/sh\necho "$ANTIGRAVITY_LS_ADDRESS $ANTIGRAVITY_CSRF_TOKEN $1 $2" >> ${fake}/agy\n[ -f ${fake}/fail ] && { echo '{"error":"Unauthenticated: missing CSRF token"}'; exit 1; }\necho '{"response":{}}'\n`, { mode: 0o755 })
+    chat("antigravity", "g1", { file: route, agentapi: join(fake, "agentapi") })
+    const agyCalls = async() => (await readFile(join(fake, "agy"), "utf8").catch(() => "")).split("\n").filter(Boolean).map((line) => line.replace(/ ttt: .*/, ""))
+    await notified(await post(ALICE))
+    assert.deepEqual(await agyCalls(), [], "a busy chat gets the notice from its hooks")
+    await writeFile(join(fake, "antigravity-g1.idle"), "")
+    await notified(await post(ALICE))
+    await notified(await post(ALICE, "urgent"))
+    assert.deepEqual(await agyCalls(), Array(2).fill("127.0.0.1:9 csrf-secret send-message g1"), "idle normal wakes and clears the mark; urgent always")
+    await writeFile(join(fake, "fail"), "")
+    await notified(await post(ALICE, "urgent"))
+    assert.deepEqual((await log()).at(-1), "ttt: wake for Alice refused: agentapi failed (1): Unauthenticated: missing CSRF token")
+    assert.ok(!(await readFile(join(home, "logs", "daemon.log"), "utf8")).includes("csrf-secret"), "no token in the log")
+
     // ACC-66: wake off; the routed chat is never called and the pane gets the v0.2.3 paste.
     await rm(join(fake, "fail"))
     await ttt(home, "daemon", "stop")
@@ -420,7 +446,7 @@ test("ACC-62/63/66 a routed chat is woken instead of pasted; a refusal logs once
     const calls = await readFile(join(fake, "calls"), "utf8")
     await notified(await post(ALICE))
     assert.equal(await readFile(join(fake, "calls"), "utf8"), calls)
-    assert.equal((await screenOf(socket, a)).match(/ttt: 1 new from Bob/g)?.length, 5, "four refusals and the wake-off send pasted")
+    assert.equal((await screenOf(socket, a)).match(/ttt: 1 new from Bob/g)?.length, 6, "five refusals and the wake-off send pasted")
     db.close()
   } finally {
     process.env["PATH"] = path

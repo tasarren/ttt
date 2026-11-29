@@ -107,12 +107,15 @@ export type DeliveryJob =
   /** `panes`: tmux delivery is on; `wake`: chats with a stored route are woken (REQ-34, REQ-40). */
   | { op: "claim"; windows: DeliveryWindows; recipients: number; panes: boolean; wake: boolean }
   | { op: "finish"; token: string; bindingId: string; accepted: string[]; rest: "retry" | "drop" }
-  /** The scheduler verified this exact pane seat is gone (closed pane or ended server): its binding ends, mail stays. */
-  | { op: "release"; descriptor: string }
+  /**
+   * The daemon verified this seat is gone: a closed pane or ended server (`tmux`), or an agy chat whose process
+   * released its presence lock (`antigravity`). Its binding ends, mail stays.
+   */
+  | { op: "release"; kind: "tmux" | "antigravity"; descriptor: string }
   /** Of each accepted wake's refs, those still unread for the binding's teammate; a wake with none left is stale. */
   | { op: "unread"; wakes: { bindingId: string; refs: string[] }[] }
   | { op: "reset" }
-  /** Active tmux seats with their teammate names, for the daemon's closed-pane sweep. */
+  /** Active tmux seats and agy chats with their teammate names, for the daemon's closed-seat sweep. */
   | { op: "seats" }
 /** A routed chat binding: its kind, chat ID and stored route address (REQ-37). */
 export type DeliveryWake = { kind: string; chat: string; route: string }
@@ -130,7 +133,7 @@ export type DeliveryResult =
   | { op: "release"; released: number }
   | { op: "unread"; unread: string[][] }
   | { op: "reset"; cleared: number }
-  | { op: "seats"; seats: { name: string; descriptor: string }[] }
+  | { op: "seats"; seats: { name: string; kind: "tmux" | "antigravity"; descriptor: string }[] }
 
 /**
  * The batch a new normal receipt joins: the recipient's earliest pending normal batch, else `nowMs`.
@@ -158,15 +161,15 @@ export function delivery(tx: BoardTransaction, job: DeliveryJob, context: WaitCo
     }
     case "finish": return finish(tx, job, now, nowMs)
     case "release": {
-      const released = tx.all(sql`update runtime_bindings set active=0 where active=1 and kind='tmux' and descriptor=${job.descriptor} returning 1`).length
+      const released = tx.all(sql`update runtime_bindings set active=0 where active=1 and kind=${job.kind} and descriptor=${job.descriptor} returning 1`).length
       return { result: { op: "release", released }, changed: released > 0 }
     }
     case "unread": return { result: { op: "unread", unread: job.wakes.map(({ bindingId, refs }) => tx.all<{ id: string }>(sql`select r.message_id as id
       from receipts r join runtime_bindings b on b.teammate_id=r.recipient_id where b.id=${bindingId} and r.state='unread'
       and r.message_id in (select value from json_each(${JSON.stringify(refs)}))`).map((row) => row.id)) }, changed: false }
     case "claim": return claim(tx, job, context, now, nowMs)
-    case "seats": return { result: { op: "seats", seats: tx.all<{ name: string; descriptor: string }>(sql`select t.name, b.descriptor
-      from runtime_bindings b join teammates t on t.id=b.teammate_id where b.active=1 and b.kind='tmux'`) }, changed: false }
+    case "seats": return { result: { op: "seats", seats: tx.all<{ name: string; kind: "tmux" | "antigravity"; descriptor: string }>(sql`select t.name,
+      b.kind, b.descriptor from runtime_bindings b join teammates t on t.id=b.teammate_id where b.active=1 and b.kind in ('tmux','antigravity')`) }, changed: false }
   }
 }
 

@@ -1,3 +1,4 @@
+import { saveAntigravityRoute } from "./antigravity-route.ts"
 import { syncBadges } from "./badges.ts"
 import { usageError } from "./cli-error.ts"
 import { cancel } from "./commands/cancel.ts"
@@ -102,6 +103,7 @@ export async function main(argv: string[], binPath: string): Promise<void> {
   if (handler === undefined) throw usageError(`unknown command: ${first}`)
   const ctx = await createContext(binPath)
   try {
+    await saveAntigravityRoute(ctx.settings)
     await handler(rest, ctx)
     if (!READ_ONLY.has(first)) await syncBadges(ctx)
   } finally {

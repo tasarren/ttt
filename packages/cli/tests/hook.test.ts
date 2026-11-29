@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { existsSync } from "node:fs"
-import { mkdir, writeFile } from "node:fs/promises"
+import { existsSync, readFileSync } from "node:fs"
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -65,8 +65,14 @@ test("ACC-49/50 ttt hook prints one bounded notice for the resolved caller only,
     }
     assert.deepEqual(receipts(), before, "receipt-neutral")
     // Antigravity: conversationId names the chat. An agy started from an OpenCode shell keeps its variable; agy wins.
-    const agyEnv = { ...outside, ANTIGRAVITY_CONVERSATION_ID: "g", OPENCODE_SESSION_ID: "o" }
+    const agyEnv = { ...outside, ANTIGRAVITY_CONVERSATION_ID: "g", OPENCODE_SESSION_ID: "o", ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:1", ANTIGRAVITY_CSRF_TOKEN: "t1" }
     assert.equal((await tttEnv(home, agyEnv, "join", "Demo", "--name", "G")).code, 0)
+    // The agy server route lives in a 0600 file, never in SQLite; any later command of a new agy process rewrites it.
+    const route = join(home, "wake", "antigravity-g.route")
+    assert.deepEqual([JSON.parse(await readFile(route, "utf8")), (await stat(route)).mode & 0o777], [{ address: "127.0.0.1:1", token: "t1" }, 0o600])
+    assert.equal((await tttEnv(home, { ...agyEnv, ANTIGRAVITY_CSRF_TOKEN: "t2" }, "whoami")).code, 0)
+    assert.equal(JSON.parse(await readFile(route, "utf8")).token, "t2")
+    assert.ok(!readFileSync(join(home, "ttt.sqlite")).includes("t2\""), "no token in the store")
     const agy = async(hookEventName: string, conversationId = "g", lastUserInput = "hi") =>
       JSON.parse((await hook(home, outside, "antigravity", JSON.stringify({ conversationId, hookEventName, lastUserInput }))).stdout) as Record<string, unknown>
     const idle = join(home, "wake", "antigravity-g.idle")

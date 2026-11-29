@@ -231,8 +231,8 @@ A Claude Code, Codex, OpenCode v2 or Antigravity CLI (`agy`) chat, or a plain sh
      `~/.gemini/config/hooks.json` (`--project`: `.agents/hooks.json`; the folder must be trusted).
      A setup of an earlier version is upgraded in place. A new notice arrives once as a system message
      at the next model call, also mid-turn. At the end of a turn, `Stop` continues the turn once with a
-     notice the chat has not seen. Subagents get no join reminder. Antigravity has no wake: an idle chat
-     sees new mail on its next prompt.
+     notice the chat has not seen. Subagents get no join reminder. An idle chat gets a
+     [native wake](#native-wake).
 2. In the chat, run `ttt join [SESSION] [--name NAME] [--replace] [--harness claude|codex|opencode|antigravity]`.
    - Chat: `--harness`, else the one chat ID in the environment (`CLAUDE_CODE_SESSION_ID`,
      `CODEX_THREAD_ID`, `OPENCODE_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID` or `TTT_CHAT`). With
@@ -318,6 +318,7 @@ The [Docker harness lab](.orchestrator/findings/harness-lab.md) verified two idl
 |---|---|---|
 | OpenCode 2.2.7 | A registered shared background service that serves the chat. Native wake does not support `--standalone`, `--server`, or a disabled service. | Normal notices queue for the next turn; once that mail is read, the daemon withdraws a notice OpenCode has not delivered yet. Urgent notices steer the running turn. |
 | Codex 0.167.2 | A loaded thread on the shared app-server daemon, with a control socket at `<CODEX_HOME>/app-server-control/app-server-control.sock`. `--no-daemon` is not supported. | Normal notices queue for the next turn. Urgent notices steer the running turn. If `turn/start` fails while the wake attempt is still active, TTT tries to queue the urgent notice. |
+| Antigravity CLI (`agy`), host lab only, not the Docker lab | `ttt setup antigravity` (the `Stop` hook marks an idle chat) and a `ttt join` or any later `ttt` command run by the agent, which saves the agy server address. The daemon runs `~/.gemini/antigravity-cli/bin/agentapi send-message`. | Normal notices go only to an idle chat; a busy chat gets them from its hooks. Urgent notices always go and steer the running turn at its next model call. |
 | Claude Code 2.1.322 | Run `ttt setup claude` to install the wake hooks. If you ran setup before, rerun it in the same scope. Use a trusted workspace with hooks enabled. The chat's `SessionStart` hook must register its wake file. | TTT uses the same hook for normal and urgent notices. In one lab run, both reached a chat during a tool call. TTT does not request steering. |
 
 Codex can accept a queued notice for a thread that is not loaded. The notice waits until you open
@@ -335,6 +336,33 @@ Use one of the terminal modes above for native wake.
 - OpenCode: path to the shared service registration file that serves the chat.
 - Codex: `CODEX_HOME` (default `~/.codex`) and the chat's working directory.
 - Claude Code: the chat's trigger path at `<TTT_HOME>/wake/<session_id>`.
+- Antigravity CLI: the path of `<TTT_HOME>/wake/antigravity-<chat>.route` and of `agentapi`. The file (mode
+  0600) holds the agy server address and CSRF token from the agent shell's `ANTIGRAVITY_LS_ADDRESS` and
+  `ANTIGRAVITY_CSRF_TOKEN`. A resumed chat runs in a new agy process, so every `ttt` command run there
+  rewrites a changed file. agy fires no hook on exit. The daemon checks `presence/<chat>.lock` in the agy home
+  every 30 s and ends the chat binding when no process holds the lock (Linux `flock`).
+
+```mermaid
+sequenceDiagram
+  participant S as Sender
+  participant D as ttt daemon
+  participant H as ttt hook antigravity
+  participant A as agy chat
+  A->>H: PreInvocation (before each model call)
+  H-->>A: new notice once as a system message; clears the idle mark
+  A->>H: Stop (turn ends)
+  alt unseen notice
+    H-->>A: decision continue with the notice
+  else nothing new
+    H-->>H: write antigravity-CHAT.idle
+  end
+  S->>D: ttt send (normal or --urgent)
+  alt urgent, or the idle mark exists
+    D->>A: agentapi send-message CHAT NOTICE (server and token from the route file)
+  else busy chat, normal mail
+    D-->>D: accepted, the hooks show the notice
+  end
+```
 
 On start, the daemon upgrades v0.2.3 stores to schema 6. It keeps chat bindings but does not fill their
 wake routes. From each existing supported chat, run `ttt join SESSION --name NAME` with its current

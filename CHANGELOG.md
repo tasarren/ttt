@@ -13,8 +13,10 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 - Antigravity CLI (`agy`) chats can join: `ttt join` reads `ANTIGRAVITY_CONVERSATION_ID`, and
   `ttt setup antigravity` installs `PreInvocation` and `Stop` hooks. A new unread notice arrives once as a
   system message at the next model call, also mid-turn, and `Stop` continues an ending turn once with it.
-  When agy runs inside another harness's shell, `ttt` picks the Antigravity chat. There is no wake for idle
-  Antigravity chats. Store schema 7 allows
+  When agy runs inside another harness's shell, `ttt` picks the Antigravity chat. The daemon wakes an idle
+  Antigravity chat, and steers a busy one with urgent mail, through `agentapi send-message`; the agy server
+  address and token stay in a 0600 file under `<TTT_HOME>/wake`. The daemon ends a closed agy chat's binding
+  when its presence lock is free. Store schema 7 allows
   the `antigravity` binding kind; the daemon upgrades older stores on start.
 
 - `ttt session create [--name NAME] [--tmux [--layout L] [--profile P] [--cwd DIR]]`,

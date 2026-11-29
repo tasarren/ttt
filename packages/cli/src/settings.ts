@@ -46,8 +46,10 @@ export interface Settings {
   chats: { harness: ChatKind; chat: string }[]
   /** Native wake (REQ-40) and the sender warning delay in seconds (REQ-39). */
   wake: { enabled: boolean; warnSeconds: number }
-  /** Where `ttt join` finds a chat's wake route (REQ-37): OpenCode's state folder and `CODEX_HOME`. */
-  routeHomes: { opencodeState: string; codexHome: string }
+  /** Where `ttt join` finds a chat's wake route (REQ-37): OpenCode's state folder, `CODEX_HOME` and the agy home. */
+  routeHomes: { opencodeState: string; codexHome: string; antigravityHome: string }
+  /** The agy language server this agent shell talks to; only an agy tool shell has it, never a hook. */
+  antigravityServer: { address: string; token: string } | null
 }
 
 /** The tool environment each native harness gives the commands its agent runs. */
@@ -110,7 +112,9 @@ export function defaultSettings(home: string): Settings {
     path: undefined,
     chats: [],
     wake: { enabled: true, warnSeconds: 300 },
-    routeHomes: { opencodeState: join(homedir(), ".local", "state", "opencode"), codexHome: join(homedir(), ".codex") },
+    routeHomes: { opencodeState: join(homedir(), ".local", "state", "opencode"), codexHome: join(homedir(), ".codex"),
+      antigravityHome: join(homedir(), ".gemini", "antigravity-cli") },
+    antigravityServer: null,
   }
 }
 
@@ -131,8 +135,11 @@ export async function resolveSettings(env: NodeJS.ProcessEnv = process.env): Pro
   const chats = all.some((item) => item.harness === "antigravity") ? all.filter((item) => item.harness === "antigravity") : all
   const user = env["HOME"]?.trim() || homedir()
   const routeHomes = { opencodeState: join(env["XDG_STATE_HOME"]?.trim() || join(user, ".local", "state"), "opencode"),
-    codexHome: resolve(env["CODEX_HOME"]?.trim() || join(user, ".codex")) }
-  return { ...settings, currentPane: env["TMUX_PANE"]?.trim() || undefined, path: env["PATH"], chats, routeHomes }
+    codexHome: resolve(env["CODEX_HOME"]?.trim() || join(user, ".codex")), antigravityHome: join(user, ".gemini", "antigravity-cli") }
+  const address = env["ANTIGRAVITY_LS_ADDRESS"]?.trim()
+  const token = env["ANTIGRAVITY_CSRF_TOKEN"]?.trim()
+  const antigravityServer = address && token ? { address, token } : null
+  return { ...settings, currentPane: env["TMUX_PANE"]?.trim() || undefined, path: env["PATH"], chats, routeHomes, antigravityServer }
 }
 
 /** The first existing config file; a malformed one fails in `applySettings` rather than falling through. */
@@ -202,6 +209,7 @@ export function applySettings(defaults: Settings, file: string, text: string): S
     path: defaults.path,
     chats: defaults.chats,
     routeHomes: defaults.routeHomes,
+    antigravityServer: defaults.antigravityServer,
   }
 }
 

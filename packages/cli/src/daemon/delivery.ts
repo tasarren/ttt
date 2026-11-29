@@ -233,7 +233,7 @@ export class DeliveryScheduler {
       if (this.stopping.signal.aborted) { await finish([], "retry"); return }
       // A verified-gone seat ends its binding; the work retries and waits for the teammate's next pane or chat.
       if (await seatGone(tmux, seat).catch(() => false)) {
-        await this.options.post({ op: "release", descriptor: attempt.descriptor! })
+        await this.options.post({ op: "release", kind: "tmux", descriptor: attempt.descriptor! })
         process.stderr.write(`ttt: released ${attempt.recipient}'s closed pane ${seat.pane.id}; mail waits for its next pane or chat\n`)
       } else process.stderr.write(`ttt: delivery to ${attempt.recipient} failed: ${error instanceof Error ? error.message : String(error)}\n`)
       await finish([], "retry")

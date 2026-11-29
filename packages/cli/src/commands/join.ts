@@ -8,6 +8,7 @@ import type { ChatKind, DirectoryDataV1, RetainedResultV1 } from "@ttt/board"
 import { Tmux } from "@ttt/tmux"
 
 import { parseCommandArgs } from "../args.ts"
+import { saveAntigravityRoute } from "../antigravity-route.ts"
 import { CliError, usageError } from "../cli-error.ts"
 import { baseContext, closeContext, placeholder, query, seatClaim } from "../context.ts"
 import { pickSession } from "../session-name.ts"
@@ -113,6 +114,7 @@ async function routeOf(settings: Settings, harness: ChatKind, chat: string): Pro
   if (harness === "codex") return { codexHome: settings.routeHomes.codexHome, cwd: process.cwd() }
   // The chat ID names a file; refuse anything that could leave the wake folder.
   if (harness === "claude") return SAFE_FILE.test(chat) ? { trigger: joinPath(settings.home, "wake", chat) } : null
+  if (harness === "antigravity") return saveAntigravityRoute(settings)
   if (harness !== "opencode") return null
   const folder = settings.routeHomes.opencodeState
   const names = await readdir(folder).catch(() => [])

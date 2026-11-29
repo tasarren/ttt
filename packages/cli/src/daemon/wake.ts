@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { stat, readFile } from "node:fs/promises"
+import { existsSync } from "node:fs"
+import { readFile, rm, stat } from "node:fs/promises"
 import { request } from "node:http"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import type { Duplex } from "node:stream"
 import { promisify } from "node:util"
 
@@ -36,6 +37,7 @@ export async function wakeChat(wake: Wake, text: string, urgent: boolean, token:
     }
     case "codex": return codex(route["codexHome"]!, route["cwd"]!, wake.chat, text, urgent, signal).then(() => null)
     case "claude": return claudeWake(wake, text, signal).then(() => null)
+    case "antigravity": return antigravity(route["file"]!, route["agentapi"]!, wake.chat, text, urgent, signal).then(() => null)
     default: throw new Error(`no wake route for ${wake.kind}`)
   }
 }
@@ -84,6 +86,39 @@ async function codex(codexHome: string, cwd: string, chat: string, text: string,
     throw new Error(failed.name === "AbortError" ? "codex queue timed out" : `codex queue failed (${String(failed.code)})`, { cause: error })
   }
   if (!stdout.includes("Queued message")) throw new Error("codex queue did not report a queued message")
+}
+
+/**
+ * `agentapi send-message CHAT TEXT` with the language server address and CSRF token from the 0600 route file;
+ * it starts a turn in an idle chat and steers a busy one at its next model call. Urgent mail always goes. Normal
+ * mail goes only when the chat's Stop hook marked it idle: a busy chat sees the notice from its own hooks, so the
+ * wake is accepted without a call. An unknown chat ID also answers OK (agy does not check it).
+ */
+async function antigravity(file: string, agentapi: string, chat: string, text: string, urgent: boolean, signal: AbortSignal): Promise<void> {
+  const idle = join(dirname(file), `antigravity-${chat}.idle`)
+  if (!urgent && !existsSync(idle)) return
+  const { address, token } = JSON.parse(await readFile(file, "utf8").catch(() => { throw new Error(`no agy server route at ${file}; run ttt join in the chat`) })) as { address?: unknown; token?: unknown }
+  if (typeof address !== "string" || typeof token !== "string") throw new Error(`no agy server route at ${file}; run ttt join in the chat`)
+  let stdout: string
+  try {
+    ({ stdout } = await exec(agentapi, ["send-message", chat, text], { env: { ...process.env, ANTIGRAVITY_LS_ADDRESS: address, ANTIGRAVITY_CSRF_TOKEN: token }, signal }))
+  } catch(error) {
+    const failed = error as { code?: unknown; name?: string; stdout?: string }
+    throw new Error(failed.name === "AbortError" ? "agentapi timed out" : `agentapi failed (${String(failed.code)}): ${agentapiError(failed.stdout) || (failed.stdout ?? "").trim().slice(0, 200)}`, { cause: error })
+  }
+  const refused = agentapiError(stdout)
+  if (refused !== "") throw new Error(`agentapi failed: ${refused}`)
+  await rm(idle, { force: true })
+}
+
+/** The `error` text of an agentapi JSON answer, cut short, or ""; agentapi never echoes the token. */
+function agentapiError(stdout: string | undefined): string {
+  try {
+    const { error } = JSON.parse(stdout ?? "") as { error?: unknown }
+    return typeof error === "string" ? error.slice(0, 200) : ""
+  } catch {
+    return ""
+  }
 }
 
 interface Rpc { id?: unknown; result?: { turn?: { id?: unknown } }; error?: { message?: unknown } }

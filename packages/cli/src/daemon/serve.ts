@@ -191,7 +191,8 @@ export async function serve(options: ServeOptions): Promise<void> {
           scheduler = await deliveryScheduler(options.configRevision, post)
           await scheduler?.start()
           const settings = await resolveSettings()
-          if (settings.tmux.enabled) { sweep = new ClosedPaneSweep(post, settings.tmux); sweep.start() }
+          sweep = new ClosedPaneSweep(post, settings.tmux.enabled ? settings.tmux : null, join(settings.routeHomes.antigravityHome, "presence"))
+          sweep.start()
         }
       } else await Promise.race([writer.exit, stopped])
       if (!stopping()) {
