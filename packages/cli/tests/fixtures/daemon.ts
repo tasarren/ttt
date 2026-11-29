@@ -3,7 +3,8 @@ import { execFile } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { DatabaseSync } from "node:sqlite"
 import { mkdtemp, realpath, rm } from "node:fs/promises"
-import { createConnection } from "node:net"
+import { createConnection, createServer } from "node:net"
+import type { Server } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -13,6 +14,7 @@ import { openWriter } from "@ttt/board"
 import type { RequestV1 } from "@ttt/board"
 
 import { probeOwnership, socketPath } from "../../src/daemon/ownership.ts"
+import { wsFrame, wsFrames } from "../../src/daemon/wake.ts"
 
 const exec = promisify(execFile)
 const BIN = new URL("../../src/ttt.ts", import.meta.url).pathname
@@ -130,4 +132,27 @@ export function connect(home: string): { send: (frame: Frame | Buffer) => void; 
     closed: () => closed,
     end: () => { socket.destroy() },
   }
+}
+
+/** A fake Codex app-server control socket: WebSocket upgrade, then each JSON-RPC request answered by `answer`. */
+export function codexControlServer(answer: (rpc: { id?: number; method: string; params?: Record<string, unknown> }) => object | undefined): Server {
+  return createServer((conn) => {
+    let buffer: Buffer = Buffer.alloc(0), open = false
+    conn.on("data", (chunk: Buffer) => {
+      buffer = Buffer.concat([buffer, chunk])
+      if (!open) {
+        const end = buffer.indexOf("\r\n\r\n")
+        if (end < 0) return
+        conn.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+        buffer = buffer.subarray(end + 4); open = true
+      }
+      const { frames, rest } = wsFrames(buffer)
+      buffer = rest
+      for (const { payload } of frames) {
+        const rpc = JSON.parse(payload.toString()) as { id?: number; method: string; params?: Record<string, unknown> }
+        const reply = answer(rpc)
+        if (rpc.id !== undefined && reply !== undefined) conn.write(wsFrame(JSON.stringify({ id: rpc.id, ...reply }), false))
+      }
+    })
+  })
 }

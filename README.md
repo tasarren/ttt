@@ -268,9 +268,12 @@ A Claude Code, Codex, OpenCode v2 or Antigravity CLI (`agy`) chat, or a plain sh
    `PATH` must exist; TTT stores its absolute path and never reads the file. The next join that binds
    the teammate prints `handoff: PATH` once (`(missing)` when the file is gone). Claude Code's
    `SessionEnd` hook ends only the chat binding: the pane and the handoff stay.
-5. An OpenCode chat served by a service registration gets the teammate in its title:
-   `NAME-DDMMYY_HHMM` (local time), or `NAME-DDMMYY_HHMM-OLD` when it had a title `OLD`. A title that
-   already starts with `NAME-` stays. If the service fails, the title stays and join still succeeds.
+5. Join puts the teammate in the chat title: `NAME-DDMMYY_HHMM` (local time), or
+   `NAME-DDMMYY_HHMM-OLD` when the chat had a title `OLD`. A title that already starts with `NAME-`
+   stays. OpenCode renames through its service registration, Codex through the shared app-server
+   (`thread/name/set`), Antigravity through its language server from the agent shell. Claude Code takes
+   the title at the next prompt, from the `UserPromptSubmit` hook. If a harness refuses or is not
+   reachable, the title stays and join still succeeds.
 
 Callers resolve in this order:
 

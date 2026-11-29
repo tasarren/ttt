@@ -23,7 +23,7 @@ import { sql } from "drizzle-orm"
 import type { LivePane } from "@ttt/tmux"
 import { DaemonConnection } from "../src/client/connection.ts"
 import { executeWithAbsenceProof } from "../src/client/identity.ts"
-import { dispose, seededHome, status, tempHome, ttt, tttEnv, tttIn } from "./fixtures/daemon.ts"
+import { codexControlServer, dispose, seededHome, status, tempHome, ttt, tttEnv, tttIn } from "./fixtures/daemon.ts"
 
 const exec = promisify(execFile)
 const CONFIG = "a".repeat(64)
@@ -656,6 +656,11 @@ test("ACC-61/70 join stores each chat's wake route without secrets; --replace de
     let body = ""
     req.on("data", (chunk: Buffer) => { body += chunk.toString() })
     req.on("end", () => {
+      if (req.url === "/exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations") {
+        const { cascadeId, annotations, mergeAnnotations } = JSON.parse(body) as { cascadeId: string; annotations: { title: string }; mergeAnnotations: boolean }
+        renames.push(`agy ${String(req.headers["x-codeium-csrf-token"])} ${cascadeId} ${annotations.title} ${String(mergeAnnotations)}`)
+        return void res.writeHead(200).end("{}")
+      }
       const [, id = "", rename] = /^\/api\/session\/(\w+)(\/rename)?$/.exec(req.url ?? "") ?? []
       const auth = req.headers.authorization === `Basic ${Buffer.from(`opencode:${secret}`).toString("base64")}`
       if (!auth || !titles.has(id) || (rename !== undefined && id === "o3")) return void res.writeHead(404).end("{}")
@@ -670,7 +675,7 @@ test("ACC-61/70 join stores each chat's wake route without secrets; --replace de
   await new Promise<void>((done) => service.listen(0, "127.0.0.1", done))
   const { port } = service.address() as AddressInfo
   const chat = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({ TMUX: "", TMUX_PANE: "", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "",
-    OPENCODE_SESSION_ID: "", TTT_CHAT: "", XDG_STATE_HOME: state, CODEX_HOME: join(home, "codex"), ...env })
+    OPENCODE_SESSION_ID: "", ANTIGRAVITY_CONVERSATION_ID: "", TTT_CHAT: "", XDG_STATE_HOME: state, CODEX_HOME: join(home, "codex"), ...env })
   const joined = async(env: NodeJS.ProcessEnv, name: string, ...args: string[]): Promise<string> => {
     const done = await tttEnv(home, chat(env), "join", "Demo", "--name", name, ...args)
     assert.equal(done.code, 0, done.stderr)
@@ -702,10 +707,31 @@ test("ACC-61/70 join stores each chat's wake route without secrets; --replace de
     await ttt(home, "daemon", "stop")
     assert.ok(!(await readFile(join(home, "ttt.sqlite"))).includes(secret), "the store never holds the service password")
     // ACC-70 replace arm: c2 takes C; c1's trigger and .fired go; an unrelated trigger stays.
-    await mkdir(wake)
+    // c1's join left its Claude title marker; the replace removes it too, and c2's join leaves its own.
     for (const file of ["c1", "c1.fired", "c9"]) await writeFile(join(wake, file), "")
     await joined({ CLAUDE_CODE_SESSION_ID: "c2" }, "C", "--replace")
-    assert.deepEqual(await readdir(wake), ["c9"])
+    assert.deepEqual((await readdir(wake)).sort(), ["c9", "claude-c2.title"])
+    // Codex: thread/read gives the old name, thread/name/set the new one; a rejoin sees NAME- and sets nothing.
+    const names = new Map([["x2", "Plan"]])
+    const control = codexControlServer(({ method, params }) => {
+      const { threadId, name } = (params ?? {}) as { threadId: string; name: string }
+      if (method === "thread/name/set") { names.set(threadId, name); renames.push(`codex ${name}`) }
+      return { result: method === "thread/read" ? { thread: { name: names.get(threadId) ?? null } } : {} }
+    })
+    await mkdir(join(home, "codex", "app-server-control"), { recursive: true })
+    await new Promise<void>((done) => control.listen(join(home, "codex", "app-server-control", "app-server-control.sock"), done))
+    await joined({ CODEX_THREAD_ID: "x2" }, "Y")
+    await joined({ CODEX_THREAD_ID: "x2" }, "Y")
+    control.close()
+    // agy: the old title from the read-only summaries db, the new one by UpdateConversationAnnotations with the CSRF token.
+    const agyHome = join(home, ".gemini", "antigravity-cli")
+    await mkdir(agyHome, { recursive: true })
+    const summaries = new DatabaseSync(join(agyHome, "conversation_summaries.db"))
+    summaries.exec("create table conversation_summaries (conversation_id text, title text); insert into conversation_summaries values ('g1', 'Ask')")
+    summaries.close()
+    await joined({ HOME: home, ANTIGRAVITY_CONVERSATION_ID: "g1", ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${String(port)}`, ANTIGRAVITY_CSRF_TOKEN: "csrf" }, "G")
+    assert.deepEqual(renames.slice(2).map((line) => line.replace(/\d{6}_\d{4}/, "STAMP")),
+      ["codex Y-STAMP-Plan", "agy csrf g1 G-STAMP-Ask true"])
   } finally {
     service.close()
     await dispose(home)

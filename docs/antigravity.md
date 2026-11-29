@@ -52,6 +52,14 @@ notice only when the text changed. A successful wake removes the idle mark.
 - `ANTIGRAVITY_CONVERSATION_ID` takes priority over other chat variables. agy keeps the variables of the
   harness that started it.
 
+## Chat title
+
+`ttt join` in the agent shell titles the chat `NAME-DDMMYY_HHMM-OLD`. It reads `OLD` from
+`~/.gemini/antigravity-cli/conversation_summaries.db` (read-only) and sets the title with the language
+server RPC `UpdateConversationAnnotations` (`mergeAnnotations: true`, CSRF token from the shell). This RPC
+is undocumented (agy 1.5.20). If it changes, the title stays and join still succeeds. A join from outside
+the chat has no server address, so it sets no title.
+
 ## Known limits
 
 - Subagents: they run hooks with their own chat ID and an empty `lastUserInput`. They get no join

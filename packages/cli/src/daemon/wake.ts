@@ -125,13 +125,21 @@ function agentapiError(stdout: string | undefined): string {
   }
 }
 
-interface Rpc { id?: unknown; result?: { turn?: { id?: unknown } }; error?: { message?: unknown } }
+interface Rpc { id?: unknown; result?: unknown; error?: { message?: unknown } }
+
+/** `turn/start` starts a turn when the chat is idle and steers the running one when busy. */
+async function codexTurnStart(socket: string, chat: string, text: string, signal: AbortSignal): Promise<void> {
+  await codexControl(socket, signal, async(call) => {
+    const result = await call("turn/start", { threadId: chat, input: [{ type: "text", text }] }) as { turn?: { id?: unknown } } | undefined
+    if (typeof result?.turn?.id !== "string") throw new Error("turn/start returned no turn id")
+  })
+}
 
 /**
  * App-server JSON-RPC over the control socket, which speaks WebSocket (`ws://localhost/rpc`): initialize,
- * initialized, then `turn/start`. It starts a turn when the chat is idle and steers the running one when busy.
+ * initialized, then `work` with a `call(method, params)` that resolves the result or throws the error message.
  */
-async function codexTurnStart(socket: string, chat: string, text: string, signal: AbortSignal): Promise<void> {
+export async function codexControl<T>(socket: string, signal: AbortSignal, work: (call: (method: string, params: object) => Promise<unknown>) => Promise<T>): Promise<T> {
   const ws = await new Promise<Duplex>((resolve, reject) => {
     const req = request({ socketPath: socket, path: "/rpc", signal, headers: {
       connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": randomBytes(16).toString("base64"),
@@ -162,7 +170,9 @@ async function codexTurnStart(socket: string, chat: string, text: string, signal
   ws.on("error", () => { ended = true; wake() })
   const onAbort = (): void => { ws.destroy() }
   signal.addEventListener("abort", onAbort)
-  const call = async(id: number, method: string, params: object): Promise<Rpc["result"]> => {
+  let next = 0
+  const call = async(method: string, params: object): Promise<unknown> => {
+    const id = ++next
     ws.write(wsFrame(JSON.stringify({ id, method, params }), true))
     for (;;) {
       const reply = messages.find((message) => message.id === id)
@@ -173,10 +183,9 @@ async function codexTurnStart(socket: string, chat: string, text: string, signal
     }
   }
   try {
-    await call(1, "initialize", { clientInfo: { name: "ttt", title: null, version: TTT_VERSION } })
+    await call("initialize", { clientInfo: { name: "ttt", title: null, version: TTT_VERSION } })
     ws.write(wsFrame(JSON.stringify({ method: "initialized" }), true))
-    const result = await call(2, "turn/start", { threadId: chat, input: [{ type: "text", text }] })
-    if (typeof result?.turn?.id !== "string") throw new Error("turn/start returned no turn id")
+    return await work(call)
   } finally {
     signal.removeEventListener("abort", onAbort)
     ws.destroy()

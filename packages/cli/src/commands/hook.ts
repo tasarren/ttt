@@ -7,6 +7,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { text } from "node:stream/consumers"
 
+import { chatTitle, claudeTitleMarker } from "../chat-title.ts"
 import { baseContext, boundTeammate, closeContext, query, seatContext } from "../context.ts"
 import { daemonHome, resolveSettings } from "../settings.ts"
 import { wakeWarnings } from "./inbox.ts"
@@ -73,7 +74,10 @@ export async function hook(argv: string[], binPath: string): Promise<void> {
       return
     }
     const found = await notice(String(harness), chat, binPath, true)
-    if (found !== "") process.stdout.write(found)
+    const title = harness === "claude" && SAFE_FILE.test(chat) ? await claudeTitle(chat, input.sessionTitle) : undefined
+    // A title needs hook JSON; the notice then rides along as `additionalContext`, the same text plain stdout adds.
+    if (title !== undefined) process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", sessionTitle: title, ...found === "" ? {} : { additionalContext: found } } })}\n`)
+    else if (found !== "") process.stdout.write(found)
   } catch(error) {
     process.stderr.write(`ttt hook: ${error instanceof Error ? error.message : String(error)}\n`)
   }
@@ -160,15 +164,29 @@ async function endChat(chat: string, binPath: string): Promise<void> {
  * the chat `conversationId`, the event `hookEventName`, and leaves `lastUserInput` empty for a subagent);
  * malformed input names no chat.
  */
-function hookInput(input: string): { chat: string; file?: unknown; event?: unknown; hookEventName?: unknown; lastUserInput?: unknown } {
+function hookInput(input: string): { chat: string; file?: unknown; event?: unknown; hookEventName?: unknown; lastUserInput?: unknown; sessionTitle?: unknown } {
   try {
     const value = JSON.parse(input) as Record<string, unknown> | null
     const id = value?.["session_id"] ?? value?.["sessionID"] ?? value?.["conversationId"]
     return { chat: typeof id === "string" ? id.trim() : "", file: value?.["file_path"], event: value?.["event"],
-      hookEventName: value?.["hookEventName"], lastUserInput: value?.["lastUserInput"] ?? "" }
+      hookEventName: value?.["hookEventName"], lastUserInput: value?.["lastUserInput"] ?? "", sessionTitle: value?.["session_title"] }
   } catch {
     return { chat: "" }
   }
+}
+
+/**
+ * The title a join left for this Claude chat (`claude-CHAT.title`), built once with the hook's `session_title` as
+ * the old title; the marker goes either way. Undefined without a marker or when the title already names the teammate.
+ */
+async function claudeTitle(chat: string, old: unknown): Promise<string | undefined> {
+  const marker = claudeTitleMarker(daemonHome(), chat)
+  const raw = await readFile(marker, "utf8").catch(() => undefined)
+  if (raw === undefined) return undefined
+  await rm(marker, { force: true })
+  const { name, at } = JSON.parse(raw) as { name?: unknown; at?: unknown }
+  if (typeof name !== "string" || typeof at !== "string") return undefined
+  return chatTitle(name, typeof old === "string" ? old : "", new Date(at))
 }
 
 /** Plain text, at most NOTICE_BYTES (the header is bounded, thread lines stop 100 bytes short for the footer): who, how many, which threads, and the read command. */

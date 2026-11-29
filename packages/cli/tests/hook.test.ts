@@ -50,7 +50,12 @@ test("ACC-49/50 ttt hook prints one bounded notice for the resolved caller only,
     assert.deepEqual(await hook(home, outside, "claude", json("b")).then((r) => [r.code, r.stdout, r.stderr]), [0, remind, ""])
     assert.equal((await tttEnv(home, inPane, "whoami")).code, 0)
     assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "b" }, "join", "Demo", "--name", "B")).code, 0)
-    assert.equal((await tttEnv(home, { ...outside, CODEX_THREAD_ID: "x" }, "join", "Demo", "--name", "X")).code, 0)
+    // The join left a title for the next prompt: once, with the old title kept; a rejoin title stays.
+    const titled = await hook(home, outside, "claude", JSON.stringify({ session_id: "b", prompt: "hi", session_title: "Old talk" }))
+    assert.match(titled.stdout, /^\{"hookSpecificOutput":\{"hookEventName":"UserPromptSubmit","sessionTitle":"B-\d{6}_\d{4}-Old talk"\}\}\n$/)
+    assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "b" }, "join", "Demo", "--name", "B")).code, 0)
+    assert.equal((await hook(home, outside, "claude", JSON.stringify({ session_id: "b", session_title: "b-1" }))).stdout, "")
+    assert.equal((await tttEnv(home, { ...outside, CODEX_THREAD_ID: "x", CODEX_HOME: join(home, "none") }, "join", "Demo", "--name", "X")).code, 0)
     const sent = await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "b" }, "send", "A:A", "--", "to-a")
     assert.equal(sent.code, 0, sent.stderr)
     const before = receipts()

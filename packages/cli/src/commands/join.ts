@@ -12,7 +12,7 @@ import { saveAntigravityRoute } from "../antigravity-route.ts"
 import { CliError, usageError } from "../cli-error.ts"
 import { baseContext, closeContext, placeholder, query, seatClaim } from "../context.ts"
 import { opencodeFetch } from "../daemon/wake.ts"
-import { titleOpencodeChat } from "../opencode-title.ts"
+import { titleChat } from "../chat-title.ts"
 import { pickSession } from "../session-name.ts"
 import { resolveSettings } from "../settings.ts"
 import type { Settings } from "../settings.ts"
@@ -79,14 +79,14 @@ export async function join(argv: string[], binPath: string): Promise<void> {
       throw error
     }
     for (const id of data.changed ? replaced : []) {
-      for (const file of [id, `${id}.fired`]) await rm(joinPath(settings.home, "wake", file), { force: true })
+      for (const file of [id, `${id}.fired`, `claude-${id}.title`]) await rm(joinPath(settings.home, "wake", file), { force: true })
     }
     const line = `${data.changed ? "joined" : "already joined"} as ${data.actor.session}:${data.actor.teammate}`
     // A new shell chat prints `eval`-able output: the export, then the result as a shell comment.
     process.stdout.write(picked === undefined ? `export TTT_CHAT=${chat.chat}\n# ${line}\n` : `${line}\n`)
     if (data.handoff !== null) process.stdout.write(`${picked === undefined ? "# " : ""}handoff: ${data.handoff}${existsSync(data.handoff) ? "" : " (missing)"}\n`)
     if (chat.harness === "opencode" && route === null) process.stdout.write("no OpenCode service registration serves this chat; it gets no native wake\n")
-    if (chat.harness === "opencode" && route?.["registration"] !== undefined) await titleOpencodeChat(route["registration"], chat.chat, data.actor.teammate)
+    if (picked !== undefined) await titleChat(settings, chat.harness, chat.chat, route, data.actor.teammate)
   } finally {
     closeContext(ctx)
   }

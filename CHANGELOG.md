@@ -7,8 +7,9 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 
 ### Added
 
-- `ttt join` titles an OpenCode chat served by a service registration `NAME-DDMMYY_HHMM`, keeping an
-  existing title after the stamp. A rejoin leaves a `NAME-` title alone. Failures are silent.
+- `ttt join` titles the chat `NAME-DDMMYY_HHMM`, keeping an existing title after the stamp, in
+  OpenCode, Codex (shared app-server), Antigravity and Claude Code (at the next prompt, through the
+  `UserPromptSubmit` hook). A rejoin leaves a `NAME-` title alone. Failures are silent.
 - `ttt send owner [--subject S] [--level INFO|WARN|URGENT] [--file PATH] [-- TEXT]` shows a desktop
   notification for the human owner through `notify-send` (Linux). It stores no message. New teammate
   and session names cannot be `owner`.
