@@ -51,13 +51,17 @@ export function opencodeId(token: string): string {
   return `msg_${time.toString(16).padStart(12, "0")}${token.replaceAll("-", "").slice(0, 14)}`
 }
 
-/** The password is read from the 0600 registration at each attempt and never stored (REQ-37). */
-async function opencode(registration: string, path: string, method: string, body: object | null, signal: AbortSignal): Promise<void> {
+/** One call to the OpenCode service of `registration`; the password is read from the 0600 file at each call and never stored (REQ-37). */
+export async function opencodeFetch(registration: string, path: string, method: string, body: object | null, signal: AbortSignal): Promise<Response> {
   const { url, password } = JSON.parse(await readFile(registration, "utf8")) as { url?: unknown; password?: unknown }
   if (typeof url !== "string") throw new Error(`no service url in ${registration}`)
   const headers: Record<string, string> = { "content-type": "application/json" }
   if (typeof password === "string") headers["authorization"] = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`
-  const response = await fetch(`${url.replace(/\/$/, "")}${path}`, { method, headers, ...(body === null ? {} : { body: JSON.stringify(body) }), signal })
+  return fetch(`${url.replace(/\/$/, "")}${path}`, { method, headers, ...(body === null ? {} : { body: JSON.stringify(body) }), signal })
+}
+
+async function opencode(registration: string, path: string, method: string, body: object | null, signal: AbortSignal): Promise<void> {
+  const response = await opencodeFetch(registration, path, method, body, signal)
   await response.body?.cancel()
   if (!response.ok) throw new Error(`OpenCode service answered HTTP ${response.status}`)
 }

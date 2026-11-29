@@ -639,10 +639,23 @@ test("ACC-61/70 join stores each chat's wake route without secrets; --replace de
   const home = await tempHome()
   const state = join(home, "state")
   const secret = `pw-${randomUUID()}`
-  // Fake OpenCode service: it serves session o1 only, behind Basic auth.
+  // Fake OpenCode service: it serves sessions o1 and o3 behind Basic auth; o3 knows only the PATCH rename.
+  const titles = new Map([["o1", ""], ["o3", "Fix bug"]])
+  const renames: string[] = []
   const service = createServer((req, res) => {
-    const ok = req.headers.authorization === `Basic ${Buffer.from(`opencode:${secret}`).toString("base64")}` && req.url === "/api/session/o1"
-    res.writeHead(ok ? 200 : 404).end("{}")
+    let body = ""
+    req.on("data", (chunk: Buffer) => { body += chunk.toString() })
+    req.on("end", () => {
+      const [, id = "", rename] = /^\/api\/session\/(\w+)(\/rename)?$/.exec(req.url ?? "") ?? []
+      const auth = req.headers.authorization === `Basic ${Buffer.from(`opencode:${secret}`).toString("base64")}`
+      if (!auth || !titles.has(id) || (rename !== undefined && id === "o3")) return void res.writeHead(404).end("{}")
+      if (req.method !== "GET") {
+        const { title } = JSON.parse(body) as { title: string }
+        titles.set(id, title)
+        renames.push(`${req.method ?? ""} ${id} ${title}`)
+      }
+      res.writeHead(200).end(JSON.stringify({ data: { title: titles.get(id) } }))
+    })
   })
   await new Promise<void>((done) => service.listen(0, "127.0.0.1", done))
   const { port } = service.address() as AddressInfo
@@ -660,6 +673,10 @@ test("ACC-61/70 join stores each chat's wake route without secrets; --replace de
     await mkdir(join(state, "opencode"), { recursive: true })
     await writeFile(join(state, "opencode", "service.json"), JSON.stringify({ url: `http://127.0.0.1:${String(port)}`, pid: 1, password: secret }), { mode: 0o600 })
     await joined({ OPENCODE_SESSION_ID: "o1" }, "O")
+    await joined({ OPENCODE_SESSION_ID: "o3" }, "Q")
+    await joined({ OPENCODE_SESSION_ID: "o1" }, "O")
+    // The chat title names the teammate: a new one, the old title kept after the stamp, a rejoin untouched.
+    assert.deepEqual(renames.map((line) => line.replace(/\d{6}_\d{4}/, "STAMP")), ["POST o1 O-STAMP", "PATCH o3 Q-STAMP-Fix bug"])
     // Standalone or --server chat: no registration serves it, so it joins with no route (REQ-38 fallback).
     assert.match(await joined({ OPENCODE_SESSION_ID: "o2" }, "P"), /no OpenCode service registration serves this chat/)
     await joined({ CODEX_THREAD_ID: "x1" }, "X")
@@ -669,6 +686,7 @@ test("ACC-61/70 join stores each chat's wake route without secrets; --replace de
       { descriptor: "c1", route: canonicalJson({ trigger: join(wake, "c1") }) },
       { descriptor: "o1", route: canonicalJson({ registration: join(state, "opencode", "service.json") }) },
       { descriptor: "o2", route: null },
+      { descriptor: "o3", route: canonicalJson({ registration: join(state, "opencode", "service.json") }) },
       { descriptor: "x1", route: canonicalJson({ codexHome: join(home, "codex"), cwd: process.cwd() }) },
     ])
     await ttt(home, "daemon", "stop")

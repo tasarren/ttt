@@ -11,6 +11,8 @@ import { parseCommandArgs } from "../args.ts"
 import { saveAntigravityRoute } from "../antigravity-route.ts"
 import { CliError, usageError } from "../cli-error.ts"
 import { baseContext, closeContext, placeholder, query, seatClaim } from "../context.ts"
+import { opencodeFetch } from "../daemon/wake.ts"
+import { titleOpencodeChat } from "../opencode-title.ts"
 import { pickSession } from "../session-name.ts"
 import { resolveSettings } from "../settings.ts"
 import type { Settings } from "../settings.ts"
@@ -84,6 +86,7 @@ export async function join(argv: string[], binPath: string): Promise<void> {
     process.stdout.write(picked === undefined ? `export TTT_CHAT=${chat.chat}\n# ${line}\n` : `${line}\n`)
     if (data.handoff !== null) process.stdout.write(`${picked === undefined ? "# " : ""}handoff: ${data.handoff}${existsSync(data.handoff) ? "" : " (missing)"}\n`)
     if (chat.harness === "opencode" && route === null) process.stdout.write("no OpenCode service registration serves this chat; it gets no native wake\n")
+    if (chat.harness === "opencode" && route?.["registration"] !== undefined) await titleOpencodeChat(route["registration"], chat.chat, data.actor.teammate)
   } finally {
     closeContext(ctx)
   }
@@ -121,10 +124,8 @@ async function routeOf(settings: Settings, harness: ChatKind, chat: string): Pro
   for (const name of names.filter((item) => /^service(-[^/]+)?\.json$/.test(item)).sort()) {
     const registration = joinPath(folder, name)
     try {
-      const { url, password } = JSON.parse(await readFile(registration, "utf8")) as { url?: unknown; password?: unknown }
-      if (typeof url !== "string") continue
-      const headers = typeof password === "string" ? { authorization: `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}` } : {}
-      const found = await fetch(`${url.replace(/\/$/, "")}/api/session/${encodeURIComponent(chat)}`, { headers, signal: AbortSignal.timeout(2000) })
+      const found = await opencodeFetch(registration, `/api/session/${encodeURIComponent(chat)}`, "GET", null, AbortSignal.timeout(2000))
+      await found.body?.cancel()
       if (found.ok) return { registration }
     } catch {
       // ponytail: an unreadable registration or a dead service is skipped; join never fails on discovery.
