@@ -123,10 +123,12 @@ export async function resolveSettings(env: NodeJS.ProcessEnv = process.env): Pro
   const defaults = defaultSettings(home)
   const found = await readConfigFile(home)
   const settings = found ? applySettings(defaults, found.file, found.text) : defaults
-  const chats = Object.entries(CHAT_ENV).flatMap(([harness, name]) => {
+  const all = Object.entries(CHAT_ENV).flatMap(([harness, name]) => {
     const chat = env[name]?.trim()
     return chat === undefined || chat === "" ? [] : [{ harness: harness as ChatKind, chat }]
   })
+  // agy keeps the chat variables of the harness that started it, so its own chat is the innermost one.
+  const chats = all.some((item) => item.harness === "antigravity") ? all.filter((item) => item.harness === "antigravity") : all
   const user = env["HOME"]?.trim() || homedir()
   const routeHomes = { opencodeState: join(env["XDG_STATE_HOME"]?.trim() || join(user, ".local", "state"), "opencode"),
     codexHome: resolve(env["CODEX_HOME"]?.trim() || join(user, ".codex")) }

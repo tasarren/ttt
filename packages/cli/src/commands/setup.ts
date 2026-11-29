@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 
 import { isErrno } from "@ttt/board"
-import { findNodeAtLocation, parseTree, printParseErrorCode } from "jsonc-parser"
+import { findNodeAtLocation, getNodeValue, parseTree, printParseErrorCode } from "jsonc-parser"
 import type { Node, ParseError } from "jsonc-parser"
 
 import { parseCommandArgs } from "../args.ts"
@@ -141,24 +141,33 @@ async function editHooks(target: Target, harness: "claude" | "codex", remove: bo
 }
 
 /**
- * The entry names a copy in `<TTT_HOME>/opencode-plugin`: the package path changes with every global install,
- * and OpenCode fails to start on a missing plugin. Entries of earlier setups (package paths) are replaced.
- * ponytail: the copy is refreshed only by `ttt setup opencode`; the plugin only runs `ttt hook`, so it rarely changes.
- * Both scopes share the copy, so `--remove` leaves it in place.
+ * Antigravity hooks are named groups; ttt owns the `ttt` group: PreInvocation and Stop, one `ttt hook antigravity`
+ * each (the command reads `hookEventName`). A group of an earlier setup is replaced in place.
  */
-/** Antigravity hooks are named groups; ttt owns the `ttt` group and its one PreInvocation handler. */
-const ANTIGRAVITY_HOOK = JSON.stringify({ PreInvocation: [{ type: "command", command: "ttt hook antigravity", timeout: HOOK_TIMEOUT }] })
+const ANTIGRAVITY_HOOK = JSON.stringify(Object.fromEntries(["PreInvocation", "Stop"].map((event) => [event, [{ type: "command", command: "ttt hook antigravity", timeout: HOOK_TIMEOUT }]])))
 
 async function editAntigravity(target: Target, remove: boolean): Promise<boolean> {
   const { text } = await read(target.path)
   const tree = parseDocument(text, target)
   if (tree.type !== "object") throw shape(target, "expected a JSON object")
-  const present = findNodeAtLocation(tree, ["ttt"]) !== undefined
-  if (remove ? !present : present) return false
-  await write(target.path, remove ? removeProperty(text, tree, "ttt") : insertProperty(text, tree, "ttt", ANTIGRAVITY_HOOK))
+  const group = findNodeAtLocation(tree, ["ttt"])
+  if (remove) {
+    if (group === undefined) return false
+    await write(target.path, removeProperty(text, tree, "ttt"))
+    return true
+  }
+  if (group !== undefined && JSON.stringify(getNodeValue(group)) === ANTIGRAVITY_HOOK) return false
+  await write(target.path, group === undefined ? insertProperty(text, tree, "ttt", ANTIGRAVITY_HOOK)
+    : text.slice(0, group.offset) + ANTIGRAVITY_HOOK + text.slice(group.offset + group.length))
   return true
 }
 
+/**
+ * The entry names a copy in `<TTT_HOME>/opencode-plugin`: the package path changes with every global install,
+ * and OpenCode fails to start on a missing plugin. Entries of earlier setups (package paths) are replaced.
+ * ponytail: the copy is refreshed only by `ttt setup opencode`; the plugin only runs `ttt hook`, so it rarely changes.
+ * Both scopes share the copy, so `--remove` leaves it in place.
+ */
 async function editOpenCode(target: Target, remove: boolean, home: string): Promise<boolean> {
   const plugin = join(home, "opencode-plugin")
   const { text } = await read(target.path)

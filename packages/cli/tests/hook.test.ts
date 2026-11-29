@@ -64,14 +64,32 @@ test("ACC-49/50 ttt hook prints one bounded notice for the resolved caller only,
       assert.deepEqual(await hook(home, env, "claude", json(id)).then((r) => [r.code, r.stdout, r.stderr]), [0, out, ""])
     }
     assert.deepEqual(receipts(), before, "receipt-neutral")
-    // Antigravity: conversationId names the chat; the notice is an injected system message on the turn's first call only.
-    assert.equal((await tttEnv(home, { ...outside, ANTIGRAVITY_CONVERSATION_ID: "g" }, "join", "Demo", "--name", "G")).code, 0)
+    // Antigravity: conversationId names the chat. An agy started from an OpenCode shell keeps its variable; agy wins.
+    const agyEnv = { ...outside, ANTIGRAVITY_CONVERSATION_ID: "g", OPENCODE_SESSION_ID: "o" }
+    assert.equal((await tttEnv(home, agyEnv, "join", "Demo", "--name", "G")).code, 0)
+    const agy = async(hookEventName: string, conversationId = "g", lastUserInput = "hi") =>
+      JSON.parse((await hook(home, outside, "antigravity", JSON.stringify({ conversationId, hookEventName, lastUserInput }))).stdout) as Record<string, unknown>
+    const idle = join(home, "wake", "antigravity-g.idle")
+    // Nothing new: Stop marks the chat idle for the daemon wake; the next model call clears the mark.
+    assert.deepEqual(await agy("Stop"), {})
+    assert.ok(existsSync(idle))
+    assert.deepEqual(await agy("PreInvocation"), {})
+    assert.ok(!existsSync(idle))
+    // A new notice is injected once at any model call; injected steps stay in the chat, so no repeat.
     assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "b" }, "send", "Demo:G", "--", "to-g")).code, 0)
     const afterG = receipts()
-    const agy = async(invocationNum: number) => JSON.parse((await hook(home, outside, "antigravity", JSON.stringify({ conversationId: "g", invocationNum }))).stdout) as unknown
-    assert.match(JSON.stringify(await agy(0)), /^\{"injectSteps":\[\{"systemMessage":\{"systemMessage":"ttt: 1 unread for Demo:G\. Run: ttt read\\n- thread /)
-    assert.deepEqual(await agy(1), {})
+    assert.match(JSON.stringify(await agy("PreInvocation")), /^\{"injectSteps":\[\{"systemMessage":\{"systemMessage":"ttt: 1 unread for Demo:G\. Run: ttt read\\n- thread /)
+    assert.deepEqual(await agy("PreInvocation"), {})
+    assert.deepEqual(await agy("Stop"), {})
+    // Stop continues the turn once with a notice the chat has not seen.
+    assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "b" }, "send", "Demo:G", "--subject", "two", "--", "to-g")).code, 0)
+    assert.match(JSON.stringify(await agy("Stop")), /^\{"decision":"continue","reason":"ttt: 2 unread for Demo:G\./)
+    assert.deepEqual(await agy("Stop"), {})
     assert.deepEqual(receipts(), afterG, "receipt-neutral")
+    // An unjoined chat gets the join reminder once; a subagent (empty lastUserInput) never.
+    assert.deepEqual(await agy("PreInvocation", "sub", ""), {})
+    assert.match(JSON.stringify(await agy("PreInvocation", "new")), /has not joined a teammate/)
+    assert.deepEqual(await agy("PreInvocation", "new"), {})
 
     // ACC-50: malformed and empty input print nothing; a stopped daemon autostarts within the deadline.
     for (const input of ["{not json", ""]) assert.deepEqual(await hook(home, outside, "codex", input).then((r) => [r.code, r.stdout]), [0, ""])

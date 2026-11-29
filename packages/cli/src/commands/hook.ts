@@ -1,8 +1,9 @@
 import { NATIVE_HARNESSES } from "@ttt/board"
 import type { DirectoryDataV1, NoticesData } from "@ttt/board"
 import { Tmux } from "@ttt/tmux"
+import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
-import { mkdir, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { text } from "node:stream/consumers"
 
@@ -67,10 +68,8 @@ export async function hook(argv: string[], binPath: string): Promise<void> {
       return
     }
     if (harness === "antigravity") {
-      // PreInvocation fires before every model call of a turn and injected steps stay in the chat, so only the
-      // turn's first call (invocationNum 0) gets the notice. Antigravity reads JSON, so silence is `{}`.
-      const found = input.invocation === 0 ? await notice(harness, chat, binPath, true) : ""
-      process.stdout.write(`${JSON.stringify(found === "" ? {} : { injectSteps: [{ systemMessage: { systemMessage: found.trimEnd() } }] })}\n`)
+      // Antigravity reads JSON, so silence is `{}`.
+      process.stdout.write(`${JSON.stringify(SAFE_FILE.test(chat) ? await antigravity(input, chat, binPath) : {})}\n`)
       return
     }
     const found = await notice(String(harness), chat, binPath, true)
@@ -111,6 +110,34 @@ async function notice(harness: string, chat: string, binPath: string, remind: bo
   }
 }
 
+/**
+ * Antigravity PreInvocation (before every model call) and Stop (turn end). Injected steps stay in the chat, so a
+ * notice goes out only when its text differs from the last one sent to this chat (`antigravity-CHAT.last`, a
+ * hash). PreInvocation injects a system message and clears the idle marker; Stop continues the turn once with the
+ * notice, else marks the chat idle (`antigravity-CHAT.idle`) for the daemon's wake. A subagent call (empty
+ * `lastUserInput`) gets no join reminder.
+ * ponytail: the text names counts and first IDs per thread, not every unread ID, so a read and an arrival in
+ * one thread that keep both can stay silent until the next change.
+ */
+async function antigravity(input: ReturnType<typeof hookInput>, chat: string, binPath: string): Promise<object> {
+  const folder = join(daemonHome(), "wake")
+  const stop = input.hookEventName === "Stop"
+  const idle = join(folder, `antigravity-${chat}.idle`)
+  if (!stop) await rm(idle, { force: true })
+  const found = await notice("antigravity", chat, binPath, !stop && input.lastUserInput !== "")
+  const last = join(folder, `antigravity-${chat}.last`)
+  const hash = createHash("sha256").update(found).digest("hex")
+  const fresh = found !== "" && await readFile(last, "utf8").catch(() => "") !== hash
+  if (fresh || stop) await mkdir(folder, { recursive: true })
+  if (fresh) await writeFile(last, hash)
+  if (stop) {
+    if (fresh) return { decision: "continue", reason: found.trimEnd() }
+    await writeFile(idle, `${new Date().toISOString()}\n`)
+    return {}
+  }
+  return fresh ? { injectSteps: [{ systemMessage: { systemMessage: found.trimEnd() } }] } : {}
+}
+
 /** `claude --end` (SessionEnd): only this chat's binding ends. The pane binding and any handoff stay. */
 async function endChat(chat: string, binPath: string): Promise<void> {
   const settings = await resolveSettings()
@@ -130,13 +157,15 @@ async function endChat(chat: string, binPath: string): Promise<void> {
 
 /**
  * The chat ID and, for FileChanged, the changed file from Claude, Codex or Antigravity hook JSON (Antigravity names
- * the chat `conversationId` and numbers each model call of a turn `invocationNum`); malformed input names no chat.
+ * the chat `conversationId`, the event `hookEventName`, and leaves `lastUserInput` empty for a subagent);
+ * malformed input names no chat.
  */
-function hookInput(input: string): { chat: string; file?: unknown; event?: unknown; invocation?: unknown } {
+function hookInput(input: string): { chat: string; file?: unknown; event?: unknown; hookEventName?: unknown; lastUserInput?: unknown } {
   try {
     const value = JSON.parse(input) as Record<string, unknown> | null
     const id = value?.["session_id"] ?? value?.["sessionID"] ?? value?.["conversationId"]
-    return { chat: typeof id === "string" ? id.trim() : "", file: value?.["file_path"], event: value?.["event"], invocation: value?.["invocationNum"] }
+    return { chat: typeof id === "string" ? id.trim() : "", file: value?.["file_path"], event: value?.["event"],
+      hookEventName: value?.["hookEventName"], lastUserInput: value?.["lastUserInput"] ?? "" }
   } catch {
     return { chat: "" }
   }

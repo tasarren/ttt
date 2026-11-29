@@ -142,13 +142,19 @@ test("ACC-52 setup installs once, removes byte-exactly and leaves unrelated file
   assert.deepEqual(JSON.parse(await readFile(user.opencode, "utf8")), { plugins: [{ package: "/other/plugin" }, { package: copy }] })
   assert.match(await readFile(join(copy, "index.mjs"), "utf8"), /ttt", \["hook", "opencode"/)
   assert.deepEqual(await run(paths, "opencode"), { code: 0, out: "unchanged\n" })
-  // Antigravity: one named `ttt` group with a PreInvocation hook, added once and removed byte-exactly.
+  // Antigravity: one named `ttt` group with PreInvocation and Stop, added once and removed byte-exactly;
+  // the one-hook group of an earlier setup is upgraded in place.
   const agy = join(paths.home, ".gemini", "config", "hooks.json")
+  const handler = [{ type: "command", command: "ttt hook antigravity", timeout: 20 }]
   await mkdir(dirname(agy), { recursive: true })
   await writeFile(agy, CODEX)
   assert.equal((await run(paths, "antigravity")).out, `updated ${agy}\n`)
-  assert.deepEqual((JSON.parse(await readFile(agy, "utf8")) as { ttt: unknown }).ttt, { PreInvocation: [{ type: "command", command: "ttt hook antigravity", timeout: 20 }] })
+  assert.deepEqual((JSON.parse(await readFile(agy, "utf8")) as { ttt: unknown }).ttt, { PreInvocation: handler, Stop: handler })
   assert.deepEqual(await run(paths, "antigravity"), { code: 0, out: "unchanged\n" })
+  const installed = await readFile(agy, "utf8")
+  await writeFile(agy, installed.replace(/"Stop":\[[^\]]*\]/, "").replace(/\],\}/, "]}"))
+  assert.equal((await run(paths, "antigravity")).out, `updated ${agy}\n`)
+  assert.equal(await readFile(agy, "utf8"), installed)
   assert.equal((await run(paths, "antigravity", "--remove")).code, 0)
   assert.equal(await readFile(agy, "utf8"), CODEX)
 })
