@@ -9,6 +9,7 @@
 - Ephemeral subagents do not join.
 - Before you close this chat, write your handoff notes to a file and run `ttt leave --handoff PATH`.
   When you join and it prints `handoff: PATH`, read that file first.
+- `ttt join` sets an OpenCode chat title `<NAME>-DDMMYY_HHMM`. Do not rename the chat yourself.
 - Load the `ttt` skill for send, read, reply and ack rules.
 
 <!-- project-specific: edit or delete the next two items -->
@@ -17,9 +18,3 @@
 - Put every debug pane (gdb, winedbg, Ghidra shells, log tails) in tmux window `DEBUG`, never `MAIN`.
   Create it with `ttt tmux create --window DEBUG --shell`, add panes with
   `ttt tmux create --pane NAME --in DEBUG`, and close your panes when the session ends.
-
-<!-- TITLE: pending, Planner decides whether ttt join does this -->
-- In a fresh session, set the chat title to `<NAME>-DDMMYY_HHMM` inside `execute`:
-  `await tools.opencode.session.rename({ title: "<NAME>-DDMMYY_HHMM" })`. Verify the returned
-  title. Do not rename your TTT identity, tmux window or pane.
-<!-- /TITLE -->
