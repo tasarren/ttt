@@ -158,7 +158,7 @@ lockfile; the Node base image is digest-pinned. Add new tmux versions to that ch
 CI matrix together. Checks run with `LC_ALL=C` to catch locale-dependent machine-output bugs. The script builds
 images tagged `ttt-verify:tmux-VERSION` through `compose.yaml`, with `init: true` and no host mounts.
 `TMUX_VERSION` is the only Compose build argument (default `3.4`); `run --rm` removes test containers.
-Builds download dependencies; test containers run without external networking (`network_mode: none`).
+Builds download dependencies; test containers have normal network access, so live-harness checks can run in them.
 User config, `.git`, host dependencies, and build/scratch output are excluded by `.dockerignore`.
 All generated files and private tmux servers stay in disposable containers; Docker retains images
 and build cache for subsequent runs. CI runs the same script; release verification reuses that workflow.
@@ -194,7 +194,7 @@ and rerun `up -d dev-test` after a manifest or lock change. The `verify` service
 no-host-mount check.
 
 The product stage installs the checksum-pinned pnpm release archive because Node 26 does not bundle Corepack.
-Offline test execution sets `PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=false` after the online frozen build; build-time
+Test execution sets `PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=false` after the frozen build so runs stay fast and repeatable; build-time
 checks remain enabled. The exact tsdown 0.23.2 release-age exception is recorded in `pnpm-workspace.yaml`.
 
 The package `bin` points at `src/ttt.ts`, so `pnpm add -g .` in `packages/cli` puts a `ttt` on your PATH

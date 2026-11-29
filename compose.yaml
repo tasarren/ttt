@@ -7,7 +7,6 @@ services:
       args:
         TMUX_VERSION: ${TMUX_VERSION:-3.4}
     init: true
-    network_mode: none
 
   # Developer focused-test loop over the live worktree. Only source, tests, scripts and root config are
   # bind-mounted, so dependencies, build output and scratch space stay inside the container.
@@ -16,7 +15,6 @@ services:
   dev-test:
     image: ${DEV_TEST_IMAGE:-ttt-verify:tmux-${TMUX_VERSION:-3.4}}
     init: true
-    network_mode: none
     working_dir: /workspace
     environment:
       # The image already holds the frozen dependency tree; never reinstall during a run.
