@@ -11,8 +11,10 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
   notification for the human owner through `notify-send` (Linux). It stores no message. New teammate
   and session names cannot be `owner`.
 - Antigravity CLI (`agy`) chats can join: `ttt join` reads `ANTIGRAVITY_CONVERSATION_ID`, and
-  `ttt setup antigravity` installs a `PreInvocation` hook that shows the unread notice as a system message
-  on the first model call of each turn. There is no wake for idle Antigravity chats. Store schema 7 allows
+  `ttt setup antigravity` installs `PreInvocation` and `Stop` hooks. A new unread notice arrives once as a
+  system message at the next model call, also mid-turn, and `Stop` continues an ending turn once with it.
+  When agy runs inside another harness's shell, `ttt` picks the Antigravity chat. There is no wake for idle
+  Antigravity chats. Store schema 7 allows
   the `antigravity` binding kind; the daemon upgrades older stores on start.
 
 - `ttt session create [--name NAME] [--tmux [--layout L] [--profile P] [--cwd DIR]]`,

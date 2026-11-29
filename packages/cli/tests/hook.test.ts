@@ -77,12 +77,12 @@ test("ACC-49/50 ttt hook prints one bounded notice for the resolved caller only,
     assert.ok(!existsSync(idle))
     // A new notice is injected once at any model call; injected steps stay in the chat, so no repeat.
     assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "b" }, "send", "Demo:G", "--", "to-g")).code, 0)
-    const afterG = receipts()
     assert.match(JSON.stringify(await agy("PreInvocation")), /^\{"injectSteps":\[\{"systemMessage":\{"systemMessage":"ttt: 1 unread for Demo:G\. Run: ttt read\\n- thread /)
     assert.deepEqual(await agy("PreInvocation"), {})
     assert.deepEqual(await agy("Stop"), {})
     // Stop continues the turn once with a notice the chat has not seen.
     assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "b" }, "send", "Demo:G", "--subject", "two", "--", "to-g")).code, 0)
+    const afterG = receipts()
     assert.match(JSON.stringify(await agy("Stop")), /^\{"decision":"continue","reason":"ttt: 2 unread for Demo:G\./)
     assert.deepEqual(await agy("Stop"), {})
     assert.deepEqual(receipts(), afterG, "receipt-neutral")

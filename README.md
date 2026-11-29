@@ -227,13 +227,17 @@ A Claude Code, Codex, OpenCode v2 or Antigravity CLI (`agy`) chat, or a plain sh
    - **Codex:** Run `/hooks` once to trust the hook. Use one TTT hook location. Codex loads both
      `hooks.json` (what setup writes) and inline `config.toml` hooks, so a second TTT entry gives
      duplicate notices.
-   - **Antigravity CLI:** Setup adds a `ttt` hook group with one `PreInvocation` handler to
+   - **Antigravity CLI:** Setup adds a `ttt` hook group with `PreInvocation` and `Stop` handlers to
      `~/.gemini/config/hooks.json` (`--project`: `.agents/hooks.json`; the folder must be trusted).
-     The notice arrives as a system message on the first model call of each turn. Antigravity has
-     no wake: an idle chat sees new mail on its next prompt.
+     A setup of an earlier version is upgraded in place. A new notice arrives once as a system message
+     at the next model call, also mid-turn. At the end of a turn, `Stop` continues the turn once with a
+     notice the chat has not seen. Subagents get no join reminder. Antigravity has no wake: an idle chat
+     sees new mail on its next prompt.
 2. In the chat, run `ttt join [SESSION] [--name NAME] [--replace] [--harness claude|codex|opencode|antigravity]`.
    - Chat: `--harness`, else the one chat ID in the environment (`CLAUDE_CODE_SESSION_ID`,
-     `CODEX_THREAD_ID`, `OPENCODE_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID` or `TTT_CHAT`). A plain shell with none gets a new
+     `CODEX_THREAD_ID`, `OPENCODE_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID` or `TTT_CHAT`). With
+     `ANTIGRAVITY_CONVERSATION_ID` set, the Antigravity chat wins: agy keeps the variables of the harness
+     that started it. A plain shell with none gets a new
      `TTT_CHAT` ID and join prints `export TTT_CHAT=<id>`; run it with `eval "$(ttt join ...)"`.
    - Session: the argument, else the session of `TMUX_PANE`, else the session the chat already
        joined, else the project: the main checkout's folder name (a git worktree joins its main
