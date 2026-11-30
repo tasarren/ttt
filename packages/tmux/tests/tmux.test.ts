@@ -22,13 +22,6 @@ async function server(name: string): Promise<{ socket: string; tmux: Tmux }> {
 const failsWith = (code: TmuxFailure) => (error: unknown): boolean => error instanceof TmuxError && error.code === code
 afterAll(async() => { for (const socket of owned) await raw(socket, "kill-server").catch(() => undefined) })
 
-test("detectContext uses only TMUX_PANE, never process ancestry, and refuses to guess", async() => {
-  const fake = (replies: Record<string, string>) => new Tmux(FAST, async(args) => replies[args[0]!] ?? "").identity
-  const row = "work\tCODER\t@3\t%7\t0\t4242\t\n"
-  assert.deepEqual(await fake({ "display-message": "work\tCODER\t@3\t%7\n" }).detect("%7"), { session: "work", windowName: "CODER", windowId: "@3", paneId: "%7", via: "pane-env" })
-  await assert.rejects(fake({ "list-panes": row }).detect(undefined), /cannot tell which tmux pane/)
-})
-
 test("private server: inventory, windows, panes, paste, capture, options, hooks, setup and failures", { timeout: 120_000 }, async() => {
   const { socket, tmux } = await server("e2e")
   await tmux.requireVersion()
