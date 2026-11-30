@@ -5,6 +5,5 @@
     "skipLibCheck": true,
     "resolveJsonModule": true
   },
-  "include": ["packages/*/src/**/*.ts", "packages/*/tests/**/*.ts", "packages/*/tsdown.config.ts", "vitest.config.ts", "vitest.load.config.ts"],
-  "exclude": ["packages/ui-lib/**", "packages/webapp/**"]
+  "include": ["packages/*/src/**/*.ts", "packages/*/tests/**/*.ts", "packages/*/tsdown.config.ts", "vitest.config.ts", "vitest.load.config.ts"]
 }

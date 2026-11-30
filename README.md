@@ -147,19 +147,6 @@ On older tmux, detached `doctor` checks omit the unavailable client message log 
 session/profile/skill findings.
 Pastes reject already-dead panes before reaching tmux, avoiding the tmux 3.2 dead-pane paste crash.
 
-## UI library
-
-`packages/ui-lib` is one private `@ttt/ui` workspace package. It exports Vue components, styles,
-and contract types/helpers through `@ttt/ui`. Histoire includes component variants and
-ten page previews with sample data; it does not connect to a live ttt session.
-
-```sh
-pnpm --filter @ttt/ui stories
-pnpm run check
-```
-
-See [UI library usage](packages/ui-lib/README.md) and [component API](packages/ui-lib/docs/COMPONENT_API.md).
-
 ## Quick start
 
 Two registered tmux teammates, `A` and `B`, in one session with pane delivery enabled. `A` sends

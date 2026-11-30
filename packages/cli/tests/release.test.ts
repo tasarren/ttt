@@ -36,8 +36,8 @@ test("release preflight rejects wrong tags, stale versions, and a tag on another
   }
 })
 
-test("the shipped inventory has no retired web, notifier or prune runtime", async() => {
-  for (const path of ["packages/cli/src/web.ts", "packages/cli/src/commands/notify.ts", "packages/cli/src/commands/prune.ts", "packages/webapp"]) {
+test("the shipped inventory has no retired web, UI, notifier or prune runtime", async() => {
+  for (const path of ["packages/cli/src/web.ts", "packages/cli/src/commands/notify.ts", "packages/cli/src/commands/prune.ts", "packages/webapp", "packages/ui-lib"]) {
     await assert.rejects(access(join(root, path)), (error: { code?: string }) => error.code === "ENOENT", path)
   }
   const pkg = JSON.parse(await readFile(join(root, "packages/cli/package.json"), "utf8")) as { bin: Record<string, string> }

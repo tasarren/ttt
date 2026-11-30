@@ -99,6 +99,11 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 - `pnpm pack` at the checkout root packs the CLI as `tasarren-ttt-VERSION.tgz` instead of the private
   workspace `ttt-workspace-0.1.0.tgz`.
 
+### Removed
+
+- The private `@ttt/ui` package (`packages/ui-lib`), its Histoire stories, the UI contract schema and
+  the old webapp hand-off doc. `pnpm run check` no longer builds stories.
+
 ## [0.2.4] - 2026-11-24
 
 ### Added

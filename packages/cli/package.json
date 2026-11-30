@@ -43,12 +43,7 @@
     "@ttt/migrations": "workspace:*",
     "@ttt/tmux": "workspace:*",
     "drizzle-orm": "catalog:runtime",
-    "jsonc-parser": "catalog:runtime",
-    "hono": "catalog:web",
-    "@hono/node-server": "catalog:web",
-    "@ttt/ui": "workspace:*",
-    "vite": "catalog:web",
-    "ajv": "catalog:ui"
+    "jsonc-parser": "catalog:runtime"
   },
   "keywords": [
     "tmux",

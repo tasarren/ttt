@@ -35,5 +35,4 @@ services:
       - ./packages/migrations/tests:/workspace/packages/migrations/tests
       - ./packages/tmux/src:/workspace/packages/tmux/src
       - ./packages/tmux/tests:/workspace/packages/tmux/tests
-      - ./packages/ui-lib/src:/workspace/packages/ui-lib/src
     command: ["sleep", "infinity"]

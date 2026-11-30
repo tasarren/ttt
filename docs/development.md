@@ -10,7 +10,6 @@ packages/
   board/       @ttt/board       SQLite schema, durable operations and saved records; no tmux imports
   migrations/  @ttt/migrations  offline JSON import, backup/restore and legacy source scanning
   cli/         @tasarren/ttt    the `ttt` bin: settings, argument parsing, commands, daemon and client
-  ui-lib/      @ttt/ui          Vue components, UI contracts, and Histoire stories
 ```
 
 Ownership rules:
@@ -124,16 +123,13 @@ stripping. No enums, namespaces, or parameter properties.
 
 ```sh
 pnpm install
-pnpm run typecheck   # server and UI TypeScript projects
+pnpm run typecheck   # tsc over all packages
 pnpm run lint        # eslint (stylistic + typescript-eslint strict, copied from the harness workspace)
 pnpm run check:code  # test share <= 20% and zero-threshold duplicate detection
 pnpm run test        # vitest run (packages/*/tests/*.test.{ts,mjs})
-pnpm run build       # CLI, tmux library, Vue UI library, and Webapp client/SSR
+pnpm run build       # tmux library and CLI
 pnpm run check       # all of the above, in order
 pnpm ttt --help      # run the CLI from source
-pnpm --filter @ttt/ui stories # Histoire components and page previews
-pnpm web             # localhost Hono/Vite development host
-pnpm web:start       # localhost host with built client/SSR output
 ```
 
 ## Dev loop

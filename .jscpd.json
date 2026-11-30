@@ -11,8 +11,7 @@
   "format": [
     "typescript",
     "javascript",
-    "bash",
-    "vue"
+    "bash"
   ],
   "ignore": ["**/node_modules/**", "**/dist/**", "**/*.min.js"],
   "ignorePattern": ["//\\s*ISC-License", "//\\s*MIT-License"]
