@@ -30,7 +30,8 @@ before changing a package.
   `@uft-ai` harness workspace; do not loosen them.
 - Repeated domain values are `as const` vocabularies beside their types (`MessageKind`, `ReceiptState`).
 - Tests use vitest, strict assertions, real files and a real private tmux server. No skipped tests.
-  Test code stays at or below 20% of all code (`pnpm run check:code:density`); write scenario tests, not 1:1 ports.
+  Test code stays at or below 20% of each package group's code (`pnpm run check:code:density`; core = board, cli,
+  migrations, tmux; a new package needs its own group); write scenario tests, not 1:1 ports.
 - Deliberate shortcuts carry a `// ponytail:` comment naming the ceiling.
 
 ## Before closing a change
