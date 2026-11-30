@@ -5,14 +5,35 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-11-24
+
 ### Added
 
-- `ttt join` titles the chat `NAME-DDMMYY_HHMM`, keeping an existing title after the stamp, in
-  OpenCode, Codex (shared app-server), Antigravity and Claude Code (at the next prompt, through the
-  `UserPromptSubmit` hook). A rejoin leaves a `NAME-` title alone. Failures are silent.
-- `ttt send owner [--subject S] [--level INFO|WARN|URGENT] [--file PATH] [-- TEXT]` shows a desktop
-  notification for the human owner through `notify-send` (Linux). It stores no message. New teammate
-  and session names cannot be `owner`.
+- Native wake can start a turn in a joined, idle chat without a pane paste or a pending `ttt read --wait`.
+  Verified with OpenCode 2.2.7 (shared service), Codex 0.167.2 (shared app-server daemon), and Claude Code
+  2.1.322 (wake hooks in a trusted workspace). See [Native wake](README.md#native-wake) for setup and limits.
+- For normal mail, the daemon asks joined OpenCode and Codex chats with a stored wake route to queue
+  a notice. For `--urgent` mail, it asks OpenCode to steer and calls Codex `turn/start` to start or
+  steer a turn. Wake notices have no message subject or body.
+- Codex requires its shared app-server control socket for both modes. `--no-daemon` is not supported.
+  If `turn/start` fails while the wake attempt is still active, the daemon logs
+  `ttt: codex turn/start failed (REASON); queueing the urgent wake` and tries `codex queue`. A queued
+  notice for an unloaded thread waits for the thread to open again. TTT does not resume it.
+- `ttt setup claude` adds `ttt hook claude --watch` on `SessionStart` and `ttt hook claude --wake`
+  on `FileChanged` with `asyncRewake: true`, and a `SessionEnd` hook that ends only the chat binding.
+  If you already installed the prompt hook, rerun setup in the same scope to add the new hooks.
+- Claude Code uses the same trigger for normal and urgent mail, with no request to steer. The daemon
+  accepts the attempt only if the hook writes a new `<trigger>.fired` file within 10 seconds.
+  If confirmation times out, the refusal reason is `the Claude wake hook did not confirm`.
+- If a message sent to another teammate stays unread and unexpired for at least `wake.warnSeconds`
+  without an accepted wake or pane paste, the sender can see
+  `ttt: could not wake NAME for MESSAGE_ID; it waits for NAME's next prompt`.
+  TTT shows at most one warning per message and recipient, in the sender's prompt notice or `ttt read`
+  (including `--headers-only`). Cross-session names use `SESSION:NAME`. `ttt read --count` and
+  `ttt hook claude --wake` omit warnings. A warning creates no message and does not mark mail read.
+- `wake.warnSeconds` accepts integers from 10 to 86,400 and defaults to 300 seconds. Set `wake.enabled`
+  to `false` to disable native wake and sender warnings without disabling pane delivery or prompt hooks.
+  `wake.enabled` defaults to `true`.
 - Antigravity CLI (`agy`) chats can join: `ttt join` reads `ANTIGRAVITY_CONVERSATION_ID`, and
   `ttt setup antigravity` installs `PreInvocation` and `Stop` hooks. A new unread notice arrives once as a
   system message at the next model call, also mid-turn, and `Stop` continues an ending turn once with it.
@@ -20,30 +41,45 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
   When agy runs inside another harness's shell, `ttt` picks the Antigravity chat. The daemon wakes an idle
   Antigravity chat, and steers a busy one with urgent mail, through `agentapi send-message`; the agy server
   address and token stay in a 0600 file under `<TTT_HOME>/wake`. The daemon ends a closed agy chat's binding
-  when its presence lock is free. Store schema 7 allows
-  the `antigravity` binding kind; the daemon upgrades older stores on start.
-
+  when its presence lock is free.
+- `ttt join` titles the chat `NAME-DDMMYY_HHMM`, keeping an existing title after the stamp, in
+  OpenCode, Codex (shared app-server), Antigravity and Claude Code (at the next prompt, through the
+  `UserPromptSubmit` hook). A rejoin leaves a `NAME-` title alone. Failures are silent.
+- `ttt send owner [--subject S] [--level INFO|WARN|URGENT] [--file PATH] [-- TEXT]` shows a desktop
+  notification for the human owner through `notify-send` (Linux). It stores no message. New teammate
+  and session names cannot be `owner`.
 - `ttt session create [--name NAME] [--tmux [--layout L] [--profile P] [--cwd DIR]]`,
   `ttt session rename [OLD] NEW` and `ttt session list`. `--tmux` also creates and binds the tmux
   session, also for a session that exists only on the board. Rename also renames the session record,
   the layouts' source session and the bound tmux session.
 - `ttt join` from a pane of the joined session binds that tmux session to it.
-- `ttt teammate list [--session S | --all] [--json]`: `NAME  HARNESS  WINDOW` per teammate; `-` for no
-  joined chat or no live pane. It needs no join, so an owner shell can list too.
+- `ttt teammate list [--session S | --all] [--offline] [--json]`: `NAME  HARNESS  WINDOW` per teammate; `-`
+  for no joined chat or no live pane. It needs no join, so an owner shell can list too.
 - `ttt leave [--handoff PATH]` ends the teammate's chat and pane bindings and clears the pane stamp.
-  The next join that binds the teammate prints `handoff: PATH` once. `ttt setup claude` adds a
-  `SessionEnd` hook that ends only the chat binding. Store schema 8 adds the handoff path and a boot ID
-  per chat binding; the daemon upgrades older stores on start.
+  The next join that binds the teammate prints `handoff: PATH` once. Store schema 8 adds the handoff
+  path and a boot ID per chat binding.
 - A plain `ttt join` takes a teammate whose chat joined before the last reboot.
 
 ### Changed
 
+- On start, the daemon upgrades older stores to schema 8 (which also allows the `antigravity` binding
+  kind) and preserves mail and chat bindings. `ttt join` saves wake route addresses, not credentials.
+  From an existing chat, run `ttt join SESSION --name NAME` with its current session and teammate name
+  to save its wake route.
+- OpenCode `--standalone`, `--server`, and a disabled service are outside native wake support.
+  If no OpenCode service registration serves the chat, `ttt join` can still join it and prints
+  `no OpenCode service registration serves this chat; it gets no native wake`.
+- When `ttt join --replace` replaces a Claude Code chat, it removes that chat's trigger and `.fired` files.
+- `ttt setup claude --remove` removes the TTT hooks from the selected settings file. It also
+  deletes `<TTT_HOME>/wake/`, even during project-scoped removal or when no settings change.
+- If a wake route accepts the notice, the daemon skips the pane paste. If the route is missing or refuses,
+  the daemon tries an eligible bound pane when tmux delivery is enabled. It logs a refusal as
+  `ttt: wake for NAME refused: REASON`. Neither a wake nor a paste marks mail read. Without either,
+  an active prompt hook or plugin can still show unread mail on the next prompt.
 - `ttt teammate list` and `ttt send --all` cover only teammates with an active pane or chat binding,
   so names imported with no seat no longer clutter the roster. `ttt teammate list --offline` lists them;
   `ttt send NAME` still queues mail for them. History is kept.
-- The release checks no longer download or run the published v0.2.0 package; `ttt migrate` still imports
-  a v0.2.0 `boards/` tree.
-
+- `ttt send --all` reaches every teammate of the session, chat-only teammates included.
 - `ttt setup` with no harness sets up every installed harness (its user config folder exists) and
   prints `skipped NAME: not installed` for the rest. `ttt setup --project` with no harness sets up all
   four. `--project` now writes at the top folder of the current git checkout (a worktree's
@@ -52,27 +88,39 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
   (worktrees share it), else the current folder's, with other characters as `-`. `/`, `$HOME` and
   names with no letter or digit get `dir-` and a path hash. The argument, `TMUX_PANE` and a joined chat
   still come first. Outside tmux, join no longer needs `SESSION`.
-- `ttt send --all` reaches every teammate of the session, chat-only teammates included.
 - `ttt join` prints only `joined as SESSION:NAME` or `already joined as SESSION:NAME`: no teammate ID,
   chat ID or `pane not moved` line. A new shell chat still gets `export TTT_CHAT=...` first.
+- `ttt leave --handoff PATH` prints `left SESSION:NAME (handoff PATH)`.
 - Commands run outside tmux no longer print `ttt: badge sync skipped: ...` when the session has no tmux
   session. Other badge failures still print it.
-- Smaller CLI. Removed commands now fail with `unknown command` or `unknown tmux verb` (exit 2), with
-  no "moved" hints:
-  - `ttt broadcast A B` and `ttt broadcast --all`: use `ttt send A B` and `ttt send --all`.
-  - `ttt inbox`: use `ttt read --count` (unread number; sender warnings on stderr) and
-    `ttt read --headers-only`.
-  - `ttt status ID`: `ttt thread ID` now lists each recipient's receipt under every message.
-  - `ttt rename NEW` and `ttt whoami --rename NEW`: use `ttt teammate rename NEW`.
-  - The `ttt TARGET -- MESSAGE` shorthand: use `ttt send TARGET -- MESSAGE`.
-  - Global `--session`, `--from` and `--as`: tmux verbs take `--session S` after the verb.
-  - `ttt tmux setup`: use `ttt tmux restore LAYOUT`. `ttt tmux windows` and `ttt tmux panes`: use
-    `ttt tmux tree`. `ttt tmux layouts`: use `ttt tmux layout list`. `ttt tmux interrupt NAME`: use
-    `ttt tmux press NAME C-c`. `ttt tmux popup` and `ttt tmux flash` have no replacement.
+- Removed commands now fail with `unknown command` or `unknown tmux verb` (exit 2), with no "moved"
+  hints. See Removed for the replacements.
 - `ttt help` lists agent and tmux commands; `ttt help admin` lists setup, daemon, config, recover, db
   and migrate.
 - Mail from another session names its sender and recipients `SESSION:NAME` in `ttt read`, `ttt thread`
   and wait output. Before, they showed the bare name.
+- The release checks no longer download or run the published v0.2.0 package; `ttt migrate` still imports
+  a v0.2.0 `boards/` tree. `TTT_TARBALL=path.tgz` proves an existing `pnpm pack` output instead of
+  packing again.
+
+### Removed
+
+- `ttt broadcast A B` and `ttt broadcast --all`: use `ttt send A B` and `ttt send --all`.
+- `ttt inbox`, `ttt inbox --count` and `ttt inbox --detail`: use `ttt read --count` (unread number;
+  sender warnings on stderr) and `ttt read --headers-only`.
+- `ttt status ID`: `ttt thread ID` now lists each recipient's receipt under every message.
+- `ttt rename NEW` and `ttt whoami --rename NEW`: use `ttt teammate rename NEW`.
+- The `ttt TARGET -- MESSAGE` shorthand: use `ttt send TARGET -- MESSAGE`.
+- Global `--session`, `--from` and `--as`: tmux verbs take `--session S` after the verb.
+- `ttt tmux setup`: use `ttt tmux restore LAYOUT`. `ttt tmux windows` and `ttt tmux panes`: use
+  `ttt tmux tree`. `ttt tmux layouts`: use `ttt tmux layout list`. `ttt tmux interrupt NAME`: use
+  `ttt tmux press NAME C-c`. `ttt tmux popup` and `ttt tmux flash` have no replacement.
+- The private `@ttt/ui` package (`packages/ui-lib`), its Histoire stories, the UI contract schema and
+  the old webapp hand-off doc. `pnpm run check` no longer builds stories.
+- The JSON `Board` class as runtime code. Only tests build legacy `boards/` trees now.
+- The tmux control-mode client (`ControlClient`), the identity and durable-wait clients and the CLI
+  layout file store. They had no callers.
+- The published v0.2.0 tarball as an input of the release checks.
 
 ### Fixed
 
@@ -94,61 +142,8 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
   `ttt join --name NAME --replace` joined (and read) a same-named teammate in another session, and
   `ttt tmux create` opened windows there. Pane identity now comes from `TMUX_PANE` only; a joined chat's
   session wins for `ttt tmux`, and join refuses a `TMUX_PANE` in another session without `SESSION`.
-- The upgrade test finds the published v0.2.0 tarball itself (`/opt/v020/` or `.orchestrator/tmp/v020/`);
-  `TTT_TARBALL=path.tgz` proves an existing `pnpm pack` output instead of packing again.
 - `pnpm pack` at the checkout root packs the CLI as `tasarren-ttt-VERSION.tgz` instead of the private
   workspace `ttt-workspace-0.1.0.tgz`.
-
-### Removed
-
-- The private `@ttt/ui` package (`packages/ui-lib`), its Histoire stories, the UI contract schema and
-  the old webapp hand-off doc. `pnpm run check` no longer builds stories.
-
-## [0.2.4] - 2026-11-24
-
-### Added
-
-- Native wake can start a turn in a joined, idle chat without a pane paste or a pending `ttt read --wait`.
-  Verified with OpenCode 2.2.7 (shared service), Codex 0.167.2 (shared app-server daemon), and Claude Code
-  2.1.322 (wake hooks in a trusted workspace). See [Native wake](README.md#native-wake) for setup and limits.
-- For normal mail, the daemon asks joined OpenCode and Codex chats with a stored wake route to queue
-  a notice. For `--urgent` mail, it asks OpenCode to steer and calls Codex `turn/start` to start or
-  steer a turn. Wake notices have no message subject or body.
-- Codex requires its shared app-server control socket for both modes. `--no-daemon` is not supported.
-  If `turn/start` fails while the wake attempt is still active, the daemon logs
-  `ttt: codex turn/start failed (REASON); queueing the urgent wake` and tries `codex queue`. A queued
-  notice for an unloaded thread waits for the thread to open again. TTT does not resume it.
-- `ttt setup claude` adds `ttt hook claude --watch` on `SessionStart` and `ttt hook claude --wake`
-  on `FileChanged` with `asyncRewake: true`. If you already installed the prompt hook, rerun setup
-  in the same scope to add the new hooks.
-- Claude Code uses the same trigger for normal and urgent mail, with no request to steer. The daemon
-  accepts the attempt only if the hook writes a new `<trigger>.fired` file within 10 seconds.
-  If confirmation times out, the refusal reason is `the Claude wake hook did not confirm`.
-- If a message sent to another teammate stays unread and unexpired for at least `wake.warnSeconds`
-  without an accepted wake or pane paste, the sender can see
-  `ttt: could not wake NAME for MESSAGE_ID; it waits for NAME's next prompt`.
-  TTT shows at most one warning per message and recipient, in the sender's prompt notice or `ttt inbox`
-  (including `--detail`). Cross-session names use `SESSION:NAME`. `ttt inbox --count` and
-  `ttt hook claude --wake` omit warnings. A warning creates no message and does not mark mail read.
-- `wake.warnSeconds` accepts integers from 10 to 86,400 and defaults to 300 seconds. Set `wake.enabled`
-  to `false` to disable native wake and sender warnings without disabling pane delivery or prompt hooks.
-  `wake.enabled` defaults to `true`.
-
-### Changed
-
-- On start, the daemon upgrades v0.2.3 stores to schema 6 and preserves mail and chat bindings.
-  `ttt join` saves wake route addresses, not credentials. From an existing chat, run
-  `ttt join SESSION --name NAME` with its current session and teammate name to save its wake route.
-- OpenCode `--standalone`, `--server`, and a disabled service are outside native wake support.
-  If no OpenCode service registration serves the chat, `ttt join` can still join it and prints
-  `no OpenCode service registration serves this chat; it gets no native wake`.
-- When `ttt join --replace` replaces a Claude Code chat, it removes that chat's trigger and `.fired` files.
-- `ttt setup claude --remove` removes the three TTT hooks from the selected settings file. It also
-  deletes `<TTT_HOME>/wake/`, even during project-scoped removal or when no settings change.
-- If a wake route accepts the notice, the daemon skips the pane paste. If the route is missing or refuses,
-  the daemon tries an eligible bound pane when tmux delivery is enabled. It logs a refusal as
-  `ttt: wake for NAME refused: REASON`. Neither a wake nor a paste marks mail read. Without either,
-  an active prompt hook or plugin can still show unread mail on the next prompt.
 
 ## [0.2.3] - 2026-11-23
 
