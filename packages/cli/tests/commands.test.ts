@@ -112,6 +112,11 @@ function queryDb<T>(home: string, sqlText: string, ...params: string[]): T[] {
   const db = new DatabaseSync(join(home, "ttt.sqlite"), { readOnly: true })
   try { return db.prepare(sqlText).all(...params) as T[] } finally { db.close() }
 }
+type Threads = { session: string; threads: { threadId: string; fallback: string | null; stale: boolean }[]; remaining: number; total: number }
+/** `ttt threads ... --json` as Alice, or the given caller. */
+async function threads(home: string, ...args: string[]): Promise<Threads> { return JSON.parse((await tttAs(home, "Alpha:Alice", "threads", ...args, "--json")).stdout) as Threads }
+const ids = (listed: Threads): string[] => listed.threads.map((thread) => thread.threadId)
+const caller = (home: string, who: string) => (...args: string[]) => tttAs(home, who, ...args)
 function threadState(home: string, id: string): { state: string; subject: string | null } | undefined {
   return queryDb<{ state: string; subject: string | null }>(home, "select state, subject from threads where id = ?", id)[0]
 }
@@ -120,36 +125,33 @@ test("ACC-42 thread list: filters, paging, JSON, untitled fallback and receipt n
   const { home } = await seededHome()
   try {
     seedThreads(home)
-    const alice = (...args: string[]) => tttAs(home, "Alpha:Alice", ...args)
-    const dana = (...args: string[]) => tttAs(home, "Beta:Dana", ...args)
+    const [alice, dana] = [caller(home, "Alpha:Alice"), caller(home, "Beta:Dana")]
     const plan = messageIdOf(await alice("send", "Bob", "--subject", "Plan", "--", "root"))
     const loose = messageIdOf(await alice("send", "Bob", "--", "untitled first line"))
     const beta = messageIdOf(await dana("send", "Alpha:Alice", "--subject", "Beta plan", "--", "other"))
-    const receipts = queryDb<{ message_id: string; recipient_id: string; state: string }>(home, "select message_id, recipient_id, state from receipts order by message_id, recipient_id")
-    const listed = JSON.parse((await alice("threads", "--json")).stdout) as { session: string; threads: { threadId: string; subject: string | null; fallback: string | null; state: string; stale: boolean; unread: number }[]; remaining: number; total: number }
-    assert.deepEqual([listed.session, listed.total, listed.remaining], ["Alpha", 2, 0])
-    assert.deepEqual(listed.threads.map((thread) => thread.threadId), [loose, plan], "newest activity first")
+    const receipts = () => queryDb(home, "select message_id, recipient_id, state from receipts order by message_id, recipient_id")
+    const before = receipts()
+    const listed = await threads(home)
+    assert.deepEqual([listed.session, listed.total, listed.remaining, ids(listed)], ["Alpha", 2, 0, [loose, plan]], "newest activity first")
     assert.deepEqual(listed.threads.find((thread) => thread.threadId === loose)?.fallback, "untitled first line")
     assert.match((await alice("threads")).stdout, /untitled: untitled first line/)
-    assert.deepEqual((JSON.parse((await alice("threads", "--session", "Beta", "--json")).stdout) as { threads: { threadId: string }[] }).threads.map((thread) => thread.threadId), [beta])
+    assert.deepEqual(ids(await threads(home, "--session", "Beta")), [beta])
     for (const [flag, value, expected] of [["--with", "Bob", [loose, plan]], ["--with", "Alice", [loose, plan]], ["--with", "Carol", []],
       ["--op", "Alice", [loose, plan]], ["--op", "Bob", []], ["--state", "open", [loose, plan]]] as const) {
-      const out = JSON.parse((await alice("threads", flag, value, "--json")).stdout) as { threads: { threadId: string }[] }
-      assert.deepEqual(out.threads.map((thread) => thread.threadId), [...expected], `${flag} ${value}`)
+      assert.deepEqual(ids(await threads(home, flag, value)), [...expected], `${flag} ${value}`)
     }
-    const page = JSON.parse((await alice("threads", "--max", "1", "--json")).stdout) as { threads: unknown[]; remaining: number }
+    const page = await threads(home, "--max", "1")
     assert.deepEqual([page.threads.length, page.remaining], [1, 1])
     assert.equal((await dana("thread", beta, "--close")).code, 0)
-    assert.deepEqual((JSON.parse((await alice("threads", "--session", "Beta", "--state", "closed", "--json")).stdout) as { threads: { threadId: string }[] }).threads.map((thread) => thread.threadId), [beta])
+    assert.deepEqual(ids(await threads(home, "--session", "Beta", "--state", "closed")), [beta])
     await daemonTtt(home, "daemon", "stop")
     const db = new DatabaseSync(join(home, "ttt.sqlite"))
     try {
       db.prepare("update messages set created_at = ? where thread_id = ?").run("2020-01-01T00:00:00.000Z", loose)
       db.prepare("update threads set created_at = ? where id = ?").run("2020-01-01T00:00:00.000Z", loose)
     } finally { db.close() }
-    const stale = JSON.parse((await alice("threads", "--state", "stale", "--json")).stdout) as { threads: { threadId: string; stale: boolean }[] }
-    assert.deepEqual(stale.threads.map((thread) => [thread.threadId, thread.stale]), [[loose, true]])
-    assert.deepEqual(queryDb<{ message_id: string; recipient_id: string; state: string }>(home, "select message_id, recipient_id, state from receipts order by message_id, recipient_id"), receipts, "thread lists change no receipt")
+    assert.deepEqual((await threads(home, "--state", "stale")).threads.map((thread) => [thread.threadId, thread.stale]), [[loose, true]])
+    assert.deepEqual(receipts(), before, "thread lists change no receipt")
   } finally { await dispose(home) }
 })
 
@@ -157,9 +159,7 @@ test("ACC-43 closed threads: participant authority, THREAD_CLOSED and reply --re
   const { home } = await seededHome()
   try {
     seedThreads(home)
-    const alice = (...args: string[]) => tttAs(home, "Alpha:Alice", ...args)
-    const bob = (...args: string[]) => tttAs(home, "Alpha:Bob", ...args)
-    const carol = (...args: string[]) => tttAs(home, "Alpha:Carol", ...args)
+    const [alice, bob, carol] = ["Alice", "Bob", "Carol"].map((name) => caller(home, `Alpha:${name}`)) as [ReturnType<typeof caller>, ReturnType<typeof caller>, ReturnType<typeof caller>]
     const id = messageIdOf(await alice("send", "Bob", "--subject", "Lifecycle", "--", "root"))
     const count = (): number => queryDb<{ n: number }>(home, "select count(*) as n from messages where thread_id = ?", id)[0]!.n
     const before = count()
@@ -182,8 +182,7 @@ test("ACC-44 close and reply race 8 times with one valid order", { timeout: 120_
   const { home } = await seededHome()
   try {
     seedThreads(home)
-    const alice = (...args: string[]) => tttAs(home, "Alpha:Alice", ...args)
-    const bob = (...args: string[]) => tttAs(home, "Alpha:Bob", ...args)
+    const [alice, bob] = [caller(home, "Alpha:Alice"), caller(home, "Alpha:Bob")]
     assert.equal((await daemonTtt(home, "daemon", "start")).code, 0)
     for (let run = 0; run < 8; run++) {
       const id = messageIdOf(await alice("send", "Bob", "--subject", `race ${String(run)}`, "--", "root"))

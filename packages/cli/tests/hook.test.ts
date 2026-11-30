@@ -15,35 +15,35 @@ import type { Run } from "./fixtures/daemon.ts"
 const exec = promisify(execFile)
 const SOCKET = `ttt-hook-${process.pid}`
 const BIN = new URL("../src/ttt.ts", import.meta.url).pathname
+const outside: NodeJS.ProcessEnv = { TMUX: "", TMUX_PANE: "", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "", OPENCODE_SESSION_ID: "", ANTIGRAVITY_CONVERSATION_ID: "" }
+/** A pane in a new session on the test server, and the env a command run in it sees. */
+async function shellPane(session: string): Promise<{ pane: string; inPane: NodeJS.ProcessEnv }> {
+  await exec("tmux", ["-L", SOCKET, "-f", "/dev/null", "new-session", "-d", "-s", session, "-n", session, "sh"])
+  const pane = (await exec("tmux", ["-L", SOCKET, "display-message", "-p", "-t", `${session}:${session}`, "#{pane_id}"])).stdout.trim()
+  const path = (await exec("tmux", ["-L", SOCKET, "display-message", "-p", "#{socket_path}"])).stdout.trim()
+  return { pane, inPane: { ...outside, TMUX: `${path},0,0`, TMUX_PANE: pane } }
+}
+/** Rows of a read-only query, each joined by spaces. */
+function sql(home: string, query: string): string[] {
+  const db = new DatabaseSync(join(home, "ttt.sqlite"), { readOnly: true })
+  try { return db.prepare(query).all().map((row) => Object.values(row).join(" ")) } finally { db.close() }
+}
 afterAll(async() => { await exec("tmux", ["-L", SOCKET, "kill-server"]).catch(() => undefined) })
 
 /** `ttt hook HARNESS [--watch|--wake]` with hook JSON on stdin, as Claude and Codex run it. */
 async function hook(home: string, env: NodeJS.ProcessEnv, harness: string, stdin: string): Promise<Run & { ms: number }> {
   const started = performance.now()
-  const child = execFile(process.execPath, [BIN, "hook", ...harness.split(" ")], { env: { ...process.env, TTT_HOME: home, ...env }, timeout: 30_000 })
-  child.stdin!.end(stdin)
-  const run = await new Promise<Run>((done) => {
-    let stdout = ""
-    let stderr = ""
-    child.stdout!.on("data", (chunk: Buffer) => { stdout += chunk.toString() })
-    child.stderr!.on("data", (chunk: Buffer) => { stderr += chunk.toString() })
-    child.on("close", (code) => { done({ code: code ?? -1, stdout, stderr }) })
-  })
-  return { ...run, ms: performance.now() - started }
+  const running = exec(process.execPath, [BIN, "hook", ...harness.split(" ")], { env: { ...process.env, TTT_HOME: home, ...env }, timeout: 30_000 })
+  running.child.stdin!.end(stdin)
+  const run = await running.then((done) => ({ code: 0, ...done }), (error: unknown) => error as Run)
+  return { code: run.code, stdout: run.stdout, stderr: run.stderr, ms: performance.now() - started }
 }
 
 test("ACC-49/50 ttt hook prints one bounded notice for the resolved caller only, and never fails the prompt", async() => {
   const home = await tempHome()
-  await exec("tmux", ["-L", SOCKET, "-f", "/dev/null", "new-session", "-d", "-s", "A", "-n", "A", "sh"])
-  const pane = (await exec("tmux", ["-L", SOCKET, "display-message", "-p", "-t", "A:A", "#{pane_id}"])).stdout.trim()
-  const path = (await exec("tmux", ["-L", SOCKET, "display-message", "-p", "#{socket_path}"])).stdout.trim()
-  const outside: NodeJS.ProcessEnv = { TMUX: "", TMUX_PANE: "", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "", OPENCODE_SESSION_ID: "", ANTIGRAVITY_CONVERSATION_ID: "" }
-  const inPane = { ...outside, TMUX: `${path},0,0`, TMUX_PANE: pane }
+  const { inPane } = await shellPane("A")
   const json = (id: string): string => JSON.stringify({ session_id: id, prompt: "hi" })
-  const receipts = (): unknown => {
-    const db = new DatabaseSync(join(home, "ttt.sqlite"), { readOnly: true })
-    try { return db.prepare("select message_id, recipient_id, state, read_at from receipts order by message_id").all() } finally { db.close() }
-  }
+  const receipts = (): unknown => sql(home, "select message_id, recipient_id, state, read_at from receipts order by message_id")
   try {
     // An empty home holds no caller: a chat gets the join reminder, no store is created and no daemon starts.
     const remind = "ttt: this claude chat has not joined a teammate. Run: ttt join --name NAME\n"
@@ -136,20 +136,14 @@ test("ACC-49/50 ttt hook prints one bounded notice for the resolved caller only,
 test("ACC-64/70 Claude wake: the daemon writes the trigger, only the own hook's .fired accepts, replace and remove clean up", async() => {
   const home = await tempHome()
   await writeFile(join(home, "config.json"), JSON.stringify({ notifySeconds: 1, tmux: { inputSettleMs: 0, postPasteMs: 10, enterPresses: 1, postSendMs: 10 } }))
-  await exec("tmux", ["-L", SOCKET, "-f", "/dev/null", "new-session", "-d", "-s", "K", "-n", "K", "sh"])
-  const pane = (await exec("tmux", ["-L", SOCKET, "display-message", "-p", "-t", "K:K", "#{pane_id}"])).stdout.trim()
-  const path = (await exec("tmux", ["-L", SOCKET, "display-message", "-p", "#{socket_path}"])).stdout.trim()
-  const outside: NodeJS.ProcessEnv = { TMUX: "", TMUX_PANE: "", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "", OPENCODE_SESSION_ID: "", ANTIGRAVITY_CONVERSATION_ID: "" }
+  const { pane, inPane } = await shellPane("K")
   const wake = join(home, "wake")
   const trigger = join(wake, "k1")
   const fire = (session: string, file: string) => hook(home, outside, "claude --wake",
     JSON.stringify({ session_id: session, hook_event_name: "FileChanged", file_path: file, event: "change" })).then((r) => [r.code, r.stdout, r.stderr])
-  const receipt = (): unknown => {
-    const db = new DatabaseSync(join(home, "ttt.sqlite"), { readOnly: true })
-    try { return Object.values(db.prepare("select state, notified_at is not null as notified from receipts").get() ?? {}) } finally { db.close() }
-  }
+  const receipt = (): string => sql(home, "select state, notified_at is not null as notified from receipts")[0] ?? ""
   try {
-    assert.equal((await tttEnv(home, { ...outside, TMUX: `${path},0,0`, TMUX_PANE: pane }, "whoami")).code, 0)
+    assert.equal((await tttEnv(home, inPane, "whoami")).code, 0)
     assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "k1" }, "join", "K", "--name", "K")).code, 0)
     const watch = await hook(home, outside, "claude --watch", JSON.stringify({ session_id: "k1", hook_event_name: "SessionStart" }))
     assert.deepEqual(JSON.parse(watch.stdout), { hookSpecificOutput: { hookEventName: "SessionStart", watchPaths: [trigger] } })
@@ -160,14 +154,14 @@ test("ACC-64/70 Claude wake: the daemon writes the trigger, only the own hook's 
     await writeFile(`${trigger}.fired`, "stale\n")
     assert.equal((await tttAs(home, "K:S", "send", "K:K", "--no-reply", "--", "m")).code, 0)
     for (const deadline = Date.now() + 10_000; !existsSync(trigger) && Date.now() < deadline;) await sleep(50)
-    assert.deepEqual([existsSync(trigger), existsSync(`${trigger}.fired`), receipt()], [true, false, ["unread", 0]])
+    assert.deepEqual([existsSync(trigger), existsSync(`${trigger}.fired`), receipt()], [true, false, "unread 0"])
     assert.deepEqual(await fire("k2", join(wake, "k2")), [0, "", ""], "another chat's trigger")
     assert.deepEqual(await fire("k2", trigger), [0, "", ""], "another chat seeing this trigger")
     const [code, stdout, stderr] = await fire("k1", trigger)
     assert.deepEqual([code, stdout, existsSync(`${trigger}.fired`)], [2, "", true])
     assert.match(String(stderr), /^ttt: 1 unread for K:K\. Run: ttt read\n/)
-    for (const deadline = Date.now() + 10_000; JSON.stringify(receipt()).includes(",0") && Date.now() < deadline;) await sleep(100)
-    assert.deepEqual(receipt(), ["unread", 1], "accepted on .fired, never read")
+    for (const deadline = Date.now() + 10_000; receipt() !== "unread 1" && Date.now() < deadline;) await sleep(100)
+    assert.equal(receipt(), "unread 1", "accepted on .fired, never read")
     assert.doesNotMatch((await exec("tmux", ["-L", SOCKET, "capture-pane", "-p", "-t", pane])).stdout, /ttt:/, "no paste")
 
     assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "k2" }, "join", "K", "--name", "K", "--replace")).code, 0)
@@ -183,13 +177,8 @@ test("ACC-64/70 Claude wake: the daemon writes the trigger, only the own hook's 
 test("ACC-65 the sender's next prompt notice and inbox say once that no wake reached a recipient", async() => {
   const home = await tempHome()
   await writeFile(join(home, "config.json"), JSON.stringify({ wake: { warnSeconds: 10 } }))
-  const outside: NodeJS.ProcessEnv = { TMUX: "", TMUX_PANE: "", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "", OPENCODE_SESSION_ID: "", ANTIGRAVITY_CONVERSATION_ID: "" }
   const s = { ...outside, CODEX_THREAD_ID: "s1" }
   const t = { ...outside, CODEX_THREAD_ID: "t1" }
-  const sql = (query: string): unknown => {
-    const db = new DatabaseSync(join(home, "ttt.sqlite"), { readOnly: true })
-    try { return db.prepare(query).all().map((row) => Object.values(row).join(" ")) } finally { db.close() }
-  }
   try {
     // A's Codex route has no control socket, so it refuses; K's Claude hook never writes .fired.
     for (const [env, name] of [[s, "S"], [t, "T"], [{ ...outside, CODEX_THREAD_ID: "a1", CODEX_HOME: join(home, "none") }, "A"], [{ ...outside, CLAUDE_CODE_SESSION_ID: "k1" }, "K"]] as const) {
@@ -204,7 +193,7 @@ test("ACC-65 the sender's next prompt notice and inbox say once that no wake rea
     assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "k1" }, "send", long, "--no-reply", "--", "to-l")).code, 0)
     assert.equal((await tttEnv(home, l, "send", "A", "--no-reply", "--", "from-l")).code, 0)
     await sleep(11_000)
-    const messages = sql("select count(*) from messages")
+    const messages = sql(home, "select count(*) from messages")
     const prompt = async(): Promise<string> => (await hook(home, outside, "codex", JSON.stringify({ session_id: "s1" }))).stdout
     const line = (name: string, id = m1): string => `ttt: could not wake ${name} for ${String(id)}; it waits for ${name}'s next prompt\n`
     assert.deepEqual([await prompt(), await prompt()], [line("A") + line("K"), ""])
@@ -212,7 +201,7 @@ test("ACC-65 the sender's next prompt notice and inbox say once that no wake rea
     assert.equal((await tttEnv(home, t, "read", "--count", "--max", "1")).code, 2)
     const count = async(): Promise<string> => (await tttEnv(home, t, "read", "--count")).stderr
     assert.deepEqual([await count(), await count()], [line("A", m2), ""])
-    assert.deepEqual([sql("select count(*) from messages"), sql("select state from receipts")], [messages, Array(5).fill("unread")])
+    assert.deepEqual([sql(home, "select count(*) from messages"), sql(home, "select state from receipts")], [messages, Array(5).fill("unread")])
     for (const wake of [true, false]) {
       await writeFile(join(home, "config.json"), JSON.stringify({ wake: { enabled: wake, warnSeconds: 10 } }))
       const { stdout, stderr } = await hook(home, outside, "codex", JSON.stringify({ session_id: "l1" }))
