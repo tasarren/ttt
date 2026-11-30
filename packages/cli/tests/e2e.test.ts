@@ -101,6 +101,11 @@ test("mail flow: batched notice, badge, read, ack, reply, urgent, cancel and ref
     && error.stdout.endsWith(`acked ${urgent}\nacked ${fyi}\n`) && error.stderr.includes(`skipped ${ask}: it expects a reply. Use: ttt reply ${ask}`))
   await ttt("B", "reply", ask, "--", "done")
   assert.equal(await ttt("B", "ack", "--all"), `acked ${ask}`, "ack --all after the reply")
+  // --replace supersedes only the older unread receipt with that key (ACC-13).
+  const older = sent(await ttt("A", "send", "B", "--no-reply", "--replace", "k", "--", "old status"))
+  const newer = sent(await ttt("A", "send", "B", "--no-reply", "--replace", "k", "--", "new status"))
+  assert.match(await ttt("A", "thread", older), new RegExp(`^ {2}B: superseded .*superseded by ${newer}`, "m"))
+  await ttt("B", "ack", newer)
   const retract = sent(await ttt("A", "send", "B", "--no-reply", "--", "please ignore"))
   assert.equal(await ttt("A", "cancel", retract), `cancelled ${retract} -> B`)
   assert.equal(await ttt("B", "read"), "ttt: no unread messages (2 cancelled).")
