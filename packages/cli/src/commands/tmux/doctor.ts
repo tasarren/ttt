@@ -15,7 +15,7 @@ import type { TmuxVerb, TmuxVerbContext } from "../../tmux-context.ts"
 const DOCTOR_OPTIONS = { json: { type: "boolean", default: false }, strict: { type: "boolean", default: false } } as const
 
 const Severity = { Ok: "ok", Warn: "warn", Fail: "fail" } as const
-export type Severity = (typeof Severity)[keyof typeof Severity]
+type Severity = (typeof Severity)[keyof typeof Severity]
 
 interface Finding {
   severity: Severity

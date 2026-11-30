@@ -6,7 +6,7 @@ import { fileDigest, flushPath, readSmallFile, verifyBackup } from "./backup.ts"
 
 // Restore record and ordering: .orchestrator/plans/v0.2.1/SPEC.md#offline-import-and-db-restore.
 
-export const RestorePhase = { Prepared: "prepared", OldMoved: "old-moved", Installed: "installed" } as const
+const RestorePhase = { Prepared: "prepared", OldMoved: "old-moved", Installed: "installed" } as const
 export type RestorePhase = (typeof RestorePhase)[keyof typeof RestorePhase]
 
 /** Durable points where a test may stop the process; each follows a flushed rename or record write. */
@@ -17,7 +17,7 @@ export const RestoreStep = {
 export type RestoreStep = (typeof RestoreStep)[keyof typeof RestoreStep]
 
 /** File names are relative to the home; the record never names a path outside it. */
-export type RestoreRecord = {
+type RestoreRecord = {
   v: 1
   phase: RestorePhase
   source: { manifest: string; manifestSha256: string; sha256: string; incarnation: string }

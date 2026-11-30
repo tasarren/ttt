@@ -111,7 +111,7 @@ function sameSettings(home: string, snapshot: Map<string, string>): boolean {
 function message(error: unknown): string { return error instanceof Error ? error.message : String(error) }
 
 /** Relative names of removable legacy sources that actually exist, in a stable order. */
-export function legacySources(home: string): string[] {
+function legacySources(home: string): string[] {
   const present: string[] = []
   if (lstatSync(join(home, "boards"), { throwIfNoEntry: false }) !== undefined) present.push("boards")
   for (const name of LEGACY_SETTINGS) if (lstatSync(join(home, name), { throwIfNoEntry: false }) !== undefined) present.push(name)

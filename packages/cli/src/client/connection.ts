@@ -8,7 +8,7 @@ import { CliError } from "../cli-error.ts"
 import { CHUNK_FRAME_LIMIT, CONNECTION_INPUT_LIMIT, CONNECTION_JOB_LIMIT, PROGRESS_TIMEOUT_MS, TransportCode, isUuid } from "../protocol.ts"
 
 /** A request may carry registration intent; the daemon returns the identities it resolved to. */
-export type ClaimedRequest = RequestV1 & { registration?: RegistrationV1 }
+type ClaimedRequest = RequestV1 & { registration?: RegistrationV1 }
 /** One application call. The caller supplies the exact request it persisted, so responses bind to it. */
 export type ApiCall =
   | { type: "execute"; request: ClaimedRequest }

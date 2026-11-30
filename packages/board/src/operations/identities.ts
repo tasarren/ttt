@@ -10,7 +10,7 @@ import type { ActorRef, ChatKind, SessionViewV1, RegistrationClaimV1, Registrati
 // Durable registration: .orchestrator/plans/v0.2.1/SPEC.md#initial-schema and identity.md#caller-and-registration-operations.
 // A claim is resolved or created inside the caller's writer transaction, so a refusal leaves no identity.
 
-export type ResolvedRegistration = { actor: ActorRef; created: boolean }
+type ResolvedRegistration = { actor: ActorRef; created: boolean }
 
 /** One verified session object on one server generation; labels are not part of it. */
 function sessionDescriptor(evidence: TmuxEvidenceV1): string {

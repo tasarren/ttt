@@ -10,8 +10,8 @@ import { covers } from "./waits.ts"
 import type { WaitContext } from "./waits.ts"
 import { identity } from "./views.ts"
 
-export const NOTICE_BINDING_LIMIT = 16
-export const NOTICE_THREAD_LIMIT = 100
+const NOTICE_BINDING_LIMIT = 16
+const NOTICE_THREAD_LIMIT = 100
 
 export type NoticesInput = { bindings: string[]; max: number }
 type ThreadNotice = { threadId: string; unread: number; firstMessageId: string }
@@ -97,7 +97,7 @@ export function notices(tx: BoardTransaction, input: NoticesInput, now: string, 
 }
 
 export const DELIVERY_RECIPIENT_LIMIT = 4
-export const DELIVERY_REF_LIMIT = 100
+const DELIVERY_REF_LIMIT = 100
 const RETRY_BASE_MS = 100
 const RETRY_CAP_MS = 2000
 

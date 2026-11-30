@@ -40,8 +40,8 @@ export type AuditV1 = { session: string; window: string } | null
 
 /** Exact TASK-18 tmux evidence for one verified seat. Server generation scopes the session and pane. */
 export type TmuxServerEvidenceV1 = { socketPath: string; bootId: string; pid: number; startTime: string }
-export type TmuxSessionEvidenceV1 = { id: string; created: string }
-export type TmuxPaneEvidenceV1 = { id: string; windowId: string }
+type TmuxSessionEvidenceV1 = { id: string; created: string }
+type TmuxPaneEvidenceV1 = { id: string; windowId: string }
 export type TmuxEvidenceV1 = { version: 1; server: TmuxServerEvidenceV1; session: TmuxSessionEvidenceV1; pane: TmuxPaneEvidenceV1 }
 /** A first-call registration intent: requested names plus the exact evidence that selected this seat. */
 /** `live`: every pane ID the client observed on the evidence's server generation; it releases bindings to closed panes. */
@@ -69,7 +69,7 @@ export type ReceiptViewV1 = {
 }
 export type PageKeyV1 = { timestamp: string; seq: number; messageId: string }
 /** Send-with-wait intent: the thread wait opens in the send transaction. */
-export type SendWaitV1 = { waitId: string; seconds: number }
+type SendWaitV1 = { waitId: string; seconds: number }
 /** Read-wait idle policy, resolved by the caller's config and frozen in the opening request. */
 export type WaitPolicyV1 = { seconds: number; maxSeconds: number; maxIdle: number }
 /** A wait deadline: same-boot uptime decides; after a reboot the wall deadline decides. */
@@ -249,7 +249,6 @@ function normalized(value: unknown, mode: "body" | "trim" | "key"): string {
 
 /** Harnesses whose own chat session ID can bind a teammate outside tmux. */
 export const NATIVE_HARNESSES = [RuntimeBindingKind.Claude, RuntimeBindingKind.Codex, RuntimeBindingKind.OpenCode, RuntimeBindingKind.Antigravity] as const
-export type NativeHarness = (typeof NATIVE_HARNESSES)[number]
 /** Every chat binding kind: the harness chats plus a plain shell's `TTT_CHAT` (DEC-146). */
 export const CHAT_KINDS = [...NATIVE_HARNESSES, RuntimeBindingKind.Shell] as const
 export type ChatKind = (typeof CHAT_KINDS)[number]
@@ -435,7 +434,7 @@ export function tmuxServerEvidence(value: unknown): TmuxServerEvidenceV1 {
 }
 
 /** Exact TASK-18 evidence. Anything malformed is an invalid request, never an inferred identity. */
-export function tmuxEvidence(value: unknown): TmuxEvidenceV1 {
+function tmuxEvidence(value: unknown): TmuxEvidenceV1 {
   const evidence = parseObject(value, ["version", "server", "session", "pane"])
   if (evidence["version"] !== 1) fail(OperationCode.UnsupportedVersion)
   const server = tmuxServerEvidence(evidence["server"])
@@ -455,7 +454,7 @@ export function tmuxEvidence(value: unknown): TmuxEvidenceV1 {
   }
 }
 
-export function registrationClaim(value: unknown): RegistrationClaimV1 {
+function registrationClaim(value: unknown): RegistrationClaimV1 {
   const claim = record(value)
   const optional = ["absence", "live"].filter((key) => Object.hasOwn(claim, key))
   parseObject(claim, ["session", "teammate", "evidence", ...optional])

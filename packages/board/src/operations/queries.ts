@@ -16,12 +16,12 @@ import { required } from "./waits.ts"
 import type { WaitContext } from "./waits.ts"
 import { bodyReferences, fitResult, fitsResult, identity, messageView, receiptView as storedReceipt } from "./views.ts"
 
-export const QueryName = { Peek: "peek", Inbox: "inbox", Status: "status", Thread: "thread", Threads: "threads", Notices: "notices", Directory: "directory", AckCheck: "ack-check" } as const
+const QueryName = { Peek: "peek", Inbox: "inbox", Status: "status", Thread: "thread", Threads: "threads", Notices: "notices", Directory: "directory", AckCheck: "ack-check" } as const
 export type QueryName = (typeof QueryName)[keyof typeof QueryName]
 /** Receipt-neutral identity directory: names and IDs only, never a body or a receipt transition. */
-export type DirectorySessionV1 = { id: string; name: string; key: string }
-export type DirectoryTeammateV1 = { id: string; sessionId: string; name: string; key: string; origin: string; previousName: string | null }
-export type DirectoryBindingV1 = { id: string; teammateId: string; kind: string; descriptor: string }
+type DirectorySessionV1 = { id: string; name: string; key: string }
+type DirectoryTeammateV1 = { id: string; sessionId: string; name: string; key: string; origin: string; previousName: string | null }
+type DirectoryBindingV1 = { id: string; teammateId: string; kind: string; descriptor: string }
 export type DirectoryDataV1 = {
   sessions: DirectorySessionV1[]
   teammates: DirectoryTeammateV1[]
