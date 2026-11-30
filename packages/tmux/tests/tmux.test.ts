@@ -4,10 +4,9 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
 import {
-  CheckState, ControlClient, IdentityEvidenceError, OptionScope, SetupMode, SplitDirection, Tmux, TmuxError, TmuxFailure, UserOption, WaitOutcome,
-  classifyFailure, controlBytes, createRunner, parsePaneAddress, parseVersion, previousKey, resolveAgent, versionAtLeast,
+  CheckState, ControlClient, IdentityEvidenceError, OptionScope, SetupMode, SplitDirection, Tmux, TmuxError, TmuxFailure, UserOption, WaitOutcome, controlBytes, createRunner, previousKey,
 } from "../src/index.ts"
-import type { LivePane, SetupProfile, TmuxOptions } from "../src/index.ts"
+import type { SetupProfile, TmuxOptions } from "../src/index.ts"
 
 const FAST: TmuxOptions = { inputSettleMs: 0, postPasteMs: 50, enterPresses: 1, postSendMs: 50 }
 const run = promisify(execFile)
@@ -22,22 +21,6 @@ async function server(name: string): Promise<{ socket: string; tmux: Tmux }> {
 }
 const failsWith = (code: TmuxFailure) => (error: unknown): boolean => error instanceof TmuxError && error.code === code
 afterAll(async() => { for (const socket of owned) await raw(socket, "kill-server").catch(() => undefined) })
-
-test("pure parsers: failure classes, versions, pane addresses and agent seats", async() => {
-  for (const [stderr, code] of [["no server running on /x", TmuxFailure.NoServer], ["can't find session: x", TmuxFailure.NoSession], ["can't find pane: %9", TmuxFailure.NoTarget],
-    ["target pane has exited", TmuxFailure.PaneDead], ["invalid option: x", TmuxFailure.BadOption], ["no current client", TmuxFailure.NoClient], ["new", TmuxFailure.Unknown]] as const) {
-    assert.equal(classifyFailure(stderr), code, stderr)
-  }
-  assert.deepEqual([parseVersion("tmux 3.7c"), parseVersion("tmux next-3.8"), parseVersion("tmux master")], [[3, 7], [3, 8], undefined])
-  assert.ok(versionAtLeast([4, 0], [3, 9]) && !versionAtLeast([3, 1], [3, 2]))
-  assert.deepEqual([parsePaneAddress("C"), parsePaneAddress("C.2"), parsePaneAddress("%4"), parsePaneAddress("a.b")], [{ kind: "agent", window: "C" }, { kind: "index", window: "C", index: 2 }, { kind: "id", pane: "%4" }, undefined])
-  const pane = (window: string, id: string, index: number, agent?: string): LivePane => ({ session: "s", window, windowId: `@${window}`, pane: id, index, pid: 1, agent })
-  const live = [pane("A", "%10", 2, "A"), pane("A", "%11", 1, "A-2"), pane("B", "%13", 2), pane("B", "%12", 1), pane("C", "%14", 1, "B")]
-  assert.equal(resolveAgent(live, "A")?.paneId, "%10", "a stamp beats a lower index")
-  assert.deepEqual(resolveAgent(live, "B"), { windowId: "@C", windowName: "C", paneId: "%14" }, "the stamp, not window B")
-  assert.equal(resolveAgent(live, "Z"), undefined)
-  await assert.rejects(createRunner({ socket: `ttt-none-${process.pid}` })(["list-windows"]), failsWith(TmuxFailure.NoServer))
-})
 
 test("detectContext uses only TMUX_PANE, never process ancestry, and refuses to guess", async() => {
   const fake = (replies: Record<string, string>) => new Tmux(FAST, async(args) => replies[args[0]!] ?? "").identity

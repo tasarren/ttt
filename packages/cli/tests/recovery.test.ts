@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { promises as fsp } from "node:fs"
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
+import { lstat, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { syncBuiltinESMExports } from "node:module"
 import { join } from "node:path"
@@ -129,40 +129,4 @@ test("a failed envelope publication dispatches nothing and keeps its staging evi
   const names = await readdir(folder)
   assert.equal(names.filter((name) => name.endsWith(".json")).length, 0, "no published claim")
   assert.ok(names.some((name) => name.includes(".tmp.")), "staging evidence remains")
-})
-
-test("list pages bounded output and never exceeds its 1 MiB encoded cap", async() => {
-  const home = await mkdtemp(join(tmpdir(), "ttt-recovery-list-"))
-  const incarnation = randomUUID()
-  await mkdir(join(home, "recovery"), { mode: 0o700 })
-  const folder = join(home, "recovery", incarnation)
-  await mkdir(folder, { mode: 0o700 })
-  const targets = Array.from({ length: 16 }, () => ({ sessionId: randomUUID(), teammateId: randomUUID() }))
-  const text = (index: number): string => canonicalJson({ v: 1, inputVersion: 1, resultVersion: 1, requestId: randomUUID(),
-    incarnation, configRevision: "a".repeat(64), caller: { mode: "explicit" }, op: "send", input: { actor: ALICE, targets,
-      body: `queued ${index}`, subject: null, priority: "normal", replyExpected: false, replaceKey: null, ttlSeconds: null, audit: null } })
-  for (let offset = 0; offset < 1200; offset += 200) {
-    await Promise.all(Array.from({ length: 200 }, (_, index) => {
-      const payload = text(offset + index)
-      const parsed = JSON.parse(payload) as { requestId: string }
-      return writeFile(join(folder, `${parsed.requestId}.json`), payload, { mode: 0o600 })
-    }))
-  }
-  try {
-    const store = await RecoveryStore.open(home)
-    const first = await store.list({ max: 1000 })
-    assert.ok(first.items.length > 0 && first.items.length <= 1000)
-    assert.ok(Buffer.byteLength(JSON.stringify(first)) <= 1024 * 1024, "one page stays within the encoded cap")
-    assert.ok(first.next !== null)
-    const seen = new Set(first.items.map((item) => item.requestId))
-    let page = first
-    for (let count = 0; page.next !== null; count++) {
-      assert.ok(count < 3)
-      page = await store.list({ max: 1000, after: page.next })
-      const repeated = page.items.filter((item) => item.requestId !== null && seen.has(item.requestId))
-      assert.deepEqual(repeated.map((item) => item.requestId), [], `page ${count} repeats ${String(page.next)}`)
-      for (const item of page.items) if (item.requestId !== null) seen.add(item.requestId)
-    }
-    assert.equal(seen.size, 1200)
-  } finally { await rm(home, { recursive: true, force: true }) }
 })

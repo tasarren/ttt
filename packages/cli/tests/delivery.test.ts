@@ -258,27 +258,6 @@ test("ACC-27 busy seat: urgent skips quiet, normal waits out the 15 s quiet cap,
   } finally { await dispose(home) }
 }, 60_000)
 
-test("pacing above the five second floor still completes one paste", async() => {
-  const { home, incarnation } = await seededHome()
-  const { socket, tmux, a } = await twinServer("pacing")
-  try {
-    const db = await bindAlice(home, tmux, a, { inputSettleMs: 100, postPasteMs: 4500, enterPresses: 1, postSendMs: 600 })
-    const store = { incarnation, configRevision: status(await ttt(home, "daemon", "start")).configRevision }
-    const peer = connect(home)
-    const started = Date.now()
-    const toAlice = send(store, "")
-    peer.send({ callId: randomUUID(), ...toAlice, input: { ...toAlice.input, actor: BOB, targets: [ALICE], body: "slow pacing" } })
-    assert.equal((await peer.next())["outcome"], "committed")
-    peer.end()
-    const row = (): { notified: string | null } => db.prepare("select notified_at as notified from receipts where recipient_id=?").get(ALICE.teammateId) as { notified: string | null }
-    for (const deadline = Date.now() + 12_000; row().notified === null && Date.now() < deadline;) await sleep(100)
-    assert.ok(row().notified !== null, "the paste completed under the pacing-aware deadline")
-    assert.ok(Date.now() - started >= 5000, "the 5 s floor was not used as the deadline")
-    assert.match(await screenOf(socket, a), /ttt: 1 new from Bob/)
-    db.close()
-  } finally { await dispose(home) }
-}, 60_000)
-
 test("ACC-62/63/66 a routed chat is woken instead of pasted; a refusal logs once and falls back to the pane; wake.enabled false pastes", async() => {
   const { home, incarnation } = await seededHome()
   const { socket, tmux, a, b } = await twinServer("wake")

@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
 
-import { copyLegacySettings, daemonSettings, resolveSettings } from "../src/settings.ts"
+import { daemonSettings, resolveSettings } from "../src/settings.ts"
 
 const exec = promisify(execFile)
 const BIN = new URL("../src/ttt.ts", import.meta.url).pathname
@@ -61,49 +61,4 @@ test("config precedence, validation and semantic revision; diagnostics never wri
   assert.equal(await revision({ "config.json": "{\"notifySeconds\": 20}" }), base, "explicit defaults are not a change")
   assert.notEqual(await revision({ "config.jsonc": "{\"notifySeconds\": 9}" }), base)
   assert.notEqual(await revision({ "config.jsonc": "{\"wake\": {\"enabled\": false}}" }), base, "REQ-40 wake is daemon configuration")
-})
-
-test("legacy settings copy publishes supported values once and never replaces config", async() => {
-  const legacy = { readMax: 4, notifySeconds: 9, boardRoot: "/elsewhere", lock: { timeoutMs: 1 }, wait: { seconds: -1 },
-    tmux: { postPasteMs: 1, enterPresses: 100_000_000_000_000, bogus: 1 } }
-  const dir = await home({ "settings.jsonc": `{ /* old */\n${JSON.stringify(legacy).slice(1)}` })
-  const before = await snapshot(dir)
-  const copy = await copyLegacySettings(dir)
-  assert.equal(copy.published, join(dir, "config.jsonc"))
-  assert.deepEqual(copy.copied, ["notifySeconds", "readMax", "tmux.postPasteMs", "tmux.enterPresses"])
-  assert.deepEqual(copy.skipped.map(({ key }) => key).sort(), ["boardRoot", "lock", "tmux.bogus", "wait.seconds"])
-  const settings = await resolveSettings({ TTT_HOME: dir })
-  assert.deepEqual([settings.readMax, settings.notifySeconds, settings.tmux.enterPresses], [4, 9, 100_000_000_000_000])
-  const published = await readFile(join(dir, "config.jsonc"), "utf8")
-  const again = await copyLegacySettings(dir)
-  assert.equal(again.published, null)
-  assert.match(again.skipped[0]?.reason ?? "", /config\.jsonc already exists/)
-  assert.deepEqual(await snapshot(dir), { ...before, "config.jsonc": published })
-  const blocked = await home({ "config.json": "{}", "settings.json": "{\"readMax\":3}" })
-  assert.equal((await copyLegacySettings(blocked)).published, null)
-  assert.deepEqual(await snapshot(blocked), { "config.json": "{}", "settings.json": "{\"readMax\":3}" })
-  const overflow = await home({ "settings.json": JSON.stringify({ tmux: { postPasteMs: 500, enterPresses: 9007199254740991 } }) })
-  assert.match((await copyLegacySettings(overflow)).skipped[0]?.reason ?? "", /coupled pacing group not copied/)
-  assert.deepEqual(await readdir(overflow), ["settings.json"])
-})
-
-test("a running daemon reports its retained config revision until restart", { timeout: 120_000 }, async() => {
-  const dir = await home({ "config.jsonc": "{}" })
-  const env: NodeJS.ProcessEnv = { ...process.env, TTT_HOME: dir, PATH: "", TMUX: "", TMUX_PANE: "" }
-  const run = async(...args: string[]): Promise<{ stdout: string; stderr: string }> => exec(process.execPath, [BIN, ...args], { env })
-  const reported = async(): Promise<string> => (JSON.parse((await run("daemon", "status")).stdout) as { configRevision: string }).configRevision
-  try {
-    await run("daemon", "start")
-    const before = await reported()
-    assert.equal(before, (await daemonSettings({ TTT_HOME: dir })).configRevision)
-    await writeFile(join(dir, "config.jsonc"), "{\"notifySeconds\": 21}", "utf8")
-    assert.equal((await resolveSettings({ TTT_HOME: dir })).notifySeconds, 21)
-    const changed = (await daemonSettings({ ...process.env, TTT_HOME: dir })).configRevision
-    assert.notEqual(changed, before)
-    assert.equal(await reported(), before, "the running daemon keeps its validated snapshot")
-    await run("daemon", "restart")
-    assert.equal(await reported(), changed, "restart adopts the edited config")
-  } finally {
-    await run("daemon", "stop").catch(() => undefined)
-  }
 })

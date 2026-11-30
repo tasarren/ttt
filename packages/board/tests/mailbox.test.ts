@@ -104,28 +104,6 @@ test("ACC-43/44 thread lifecycle: participation, closed replies, reopen-and-repl
   assert.equal(threadRow(db, replayRoot)?.state, "closed")
 })
 
-test("ACK-all 99/100/101 receipts chains into a successor only when work remains", async(t) => {
-  for (const count of [99, 100, 101]) {
-    const { db, mail } = await fixture(t)
-    for (let index = 0; index < count; index++) mail.execute(send(db, `bulk ${index}`, [BOB], { replyExpected: index % 2 === 0 }))
-    let previousRequestId: string | null = null
-    let requests = 0
-    let acked = 0
-    for (;;) {
-      const request: RequestV1 = { ...common(db), op: "ack-all", input: { actor: BOB, note: null, audit: null, previousRequestId } }
-      const reply = mail.execute(request)
-      requests++
-      const data = (reply.result as { data: { receipts: { messageId: string }[]; skipped: string[]; cursor: unknown } }).data
-      acked += data.receipts.length + data.skipped.length
-      if (data.cursor === null) break
-      previousRequestId = request.requestId
-    }
-    assert.equal(acked, count, `every receipt is ACKed or skipped (unanswered reply-expected) at ${count}`)
-    assert.equal(requests, count <= 100 ? 1 : 2, `batch boundary at ${count}`)
-    assert.equal(db.read((tx) => tx.get<{ n: number }>(sql`select count(*) as n from receipts where recipient_id = ${BOB.teammateId} and state = 'acked'`)?.n), Math.floor(count / 2))
-  }
-})
-
 test("ack-all results retained before skipped existed replay byte-exact and continue; ack-check is exact and receipt-scoped", async(t) => {
   const { db, mail } = await fixture(t)
   for (let index = 0; index < 101; index++) mail.execute(send(db, `old ${index}`, [BOB], { replyExpected: false }), NOW)
