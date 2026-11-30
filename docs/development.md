@@ -162,7 +162,8 @@ The verify image includes the minimal vendored density auditor and checksum-pinn
 `check:code` runs `.orchestrator/scripts/check-test-share.mjs`, which reads
 `agent-loader codebase-audit report --dir PATH --format=json` for each path of each package group in its `LIMITS` map
 and fails when a group's test code exceeds its limit (DEC-127 and its 2026-11-11 addendum). The `core` group
-(`packages/board`, `cli`, `migrations`, `tmux`) has a 20% limit; packages outside the map are not counted until they get a group,
+(`packages/board`, `cli`, `migrations`, `tmux`) has a 20% limit; packages outside the map are not counted until they get a group.
+Migration SQL is not counted, so the host and the verify image report the same number;
 then jscpd with the copied harness configuration. Keep tests few and scenario-based: one test per behavior a
 user or package depends on, with real files, SQLite, daemons and private tmux servers at those boundaries. Its source/dependency hashes and local-only provenance are recorded under
 `.orchestrator/vendor/density/`. Clean verification does not need the external harness checkout.
@@ -234,6 +235,8 @@ pasted; the wait returns the mail itself. No receipt changes on timeout.
 ## Tests
 
 Vitest scenario tests, with test code at most 20% of each package group's code (`pnpm run check:code:density`).
+Tests are minimal: e2e, real validation (packed install, upgrade, container, daemon recovery, private tmux server) and
+workflow scenarios; no unit test that a scenario already proves.
 Tests that need tmux start a private server socket: `packages/tmux/tests/tmux.test.ts` (the package
 adapter) and `packages/cli/tests/e2e.test.ts` (the real CLI from source with the environment tmux gives
 a process inside a pane (`TMUX`, `TMUX_PANE`, plus a temp `TTT_HOME` with `notifySeconds: 1`), asserting
