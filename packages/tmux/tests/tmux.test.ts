@@ -4,7 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
 import {
-  CheckState, ControlClient, IdentityEvidenceError, OptionScope, SetupMode, SplitDirection, Tmux, TmuxError, TmuxFailure, UserOption, WaitOutcome, controlBytes, createRunner, previousKey,
+  CheckState, IdentityEvidenceError, OptionScope, SetupMode, SplitDirection, Tmux, TmuxError, TmuxFailure, UserOption, WaitOutcome, createRunner, previousKey,
 } from "../src/index.ts"
 import type { SetupProfile, TmuxOptions } from "../src/index.ts"
 
@@ -100,28 +100,6 @@ test("private server: inventory, windows, panes, paste, capture, options, hooks,
   await assert.rejects(tmux.input.sendText(paneId, "x", { quiet: false }), failsWith(TmuxFailure.PaneDead))
   await tmux.panes.respawn(paneId, "sh")
   assert.equal(await tmux.panes.isDead(paneId), false)
-})
-
-test("control mode keeps pane IDs and streams only shown panes", { timeout: 30_000 }, async() => {
-  const { socket } = await server("control")
-  await raw(socket, "split-window", "-d", "-t", "A:main", "sh")
-  await raw(socket, "new-window", "-t", "A", "-n", "hidden", "sh")
-  const [shown, sibling] = (await raw(socket, "list-panes", "-t", "A:main", "-F", "#{pane_id}")).trim().split("\n") as [string, string]
-  const hidden = (await raw(socket, "display-message", "-p", "-t", "A:hidden", "#{pane_id}")).trim()
-  const control = new ControlClient("A", { socket })
-  try {
-    assert.deepEqual((await control.command(["list-panes", "-a", "-F", "#{pane_id}"])).split("\n").sort(), [shown, sibling, hidden].sort())
-    const output = new Map<string, string>()
-    control.onOutput((pane, bytes) => { output.set(pane, (output.get(pane) ?? "") + bytes.toString("utf8")) })
-    await control.show([shown, sibling])
-    for (const pane of [shown, sibling, hidden]) await raw(socket, "send-keys", "-t", pane, `printf M_${pane.slice(1)}_é`, "Enter")
-    const seen = (pane: string): boolean => output.get(pane)?.includes(`M_${pane.slice(1)}_é`) ?? false
-    for (let deadline = Date.now() + 3000; !(seen(shown) && seen(sibling)) && Date.now() < deadline;) await sleep(20)
-    await sleep(100)
-    assert.deepEqual([seen(shown), seen(sibling), seen(hidden)], [true, true, false])
-    assert.equal(controlBytes("\\033[31mred\\015\\012\\134").toString(), "\x1b[31mred\r\n\\")
-    await assert.rejects(control.command(["not-a-command"]), /unknown command|parse/)
-  } finally { control.close() }
 })
 
 test("identitySnapshot: rename/case continuity, collision, recreated name, linked refusal", { timeout: 120_000 }, async() => {

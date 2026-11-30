@@ -22,7 +22,10 @@ import { ALICE, BOB, codexControlServer, connect, dispose, pids, released, seede
 
 const exec = promisify(execFile)
 const SERVERS: string[] = []
-const options: TmuxOptions = { ...DEFAULT_TMUX_OPTIONS, inputSettleMs: 0, postPasteMs: 10, enterPresses: 1, postSendMs: 10 }
+const PACING = { inputSettleMs: 0, postPasteMs: 10, enterPresses: 1, postSendMs: 10 }
+const options: TmuxOptions = { ...DEFAULT_TMUX_OPTIONS, ...PACING }
+const AT = "2026-11-11T00:00:00.000Z"
+type Store = { incarnation: string; configRevision: string }
 
 afterAll(async() => {
   for (const socket of SERVERS) await raw(socket, "kill-server").catch(() => undefined)
@@ -50,14 +53,35 @@ async function screenOf(socket: string, pane: string): Promise<string> {
   return raw(socket, "capture-pane", "-p", "-t", pane)
 }
 
-/** Fast pacing config plus Alice bound to `pane`; returns a DB handle the caller closes. */
-async function bindAlice(home: string, tmux: Tmux, paneId: string, pacing = { inputSettleMs: 0, postPasteMs: 10, enterPresses: 1, postSendMs: 10 }): Promise<DatabaseSync> {
-  await writeFile(join(home, "config.json"), JSON.stringify({ notifySeconds: 1, tmux: pacing }))
+/** The stored tmux descriptor of a live pane. */
+async function seatOf(tmux: Tmux, paneId: string): Promise<string> {
   const { server, session, pane } = await tmux.identity.evidence(paneId)
+  return canonicalJson({ version: 1, kind: "tmux", server, session: { id: session.id, created: session.created }, pane })
+}
+
+function bind(db: DatabaseSync, teammate: string, kind: string, descriptor: string, route?: object): void {
+  db.prepare("insert into runtime_bindings (id,teammate_id,kind,descriptor,active,created_at,route) values (?,?,?,?,1,?,?)")
+    .run(randomUUID(), teammate, kind, descriptor, AT, route === undefined ? null : canonicalJson(route))
+}
+
+/** Fast pacing config plus Alice bound to `pane`; returns a DB handle the caller closes. */
+async function bindAlice(home: string, tmux: Tmux, paneId: string): Promise<DatabaseSync> {
+  await writeFile(join(home, "config.json"), JSON.stringify({ notifySeconds: 1, tmux: PACING }))
   const db = new DatabaseSync(join(home, "ttt.sqlite"))
-  db.exec(`insert into runtime_bindings (id,teammate_id,kind,descriptor,active,created_at) values ('${randomUUID()}','${ALICE.teammateId}','tmux',
-    '${canonicalJson({ version: 1, kind: "tmux", server, session: { id: session.id, created: session.created }, pane })}',1,'2026-11-11T00:00:00.000Z')`)
+  bind(db, ALICE.teammateId, "tmux", await seatOf(tmux, paneId))
   return db
+}
+
+const start = async(home: string, incarnation: string): Promise<Store> => ({ incarnation, configRevision: status(await ttt(home, "daemon", "start")).configRevision })
+
+/** One committed send from `from` to `to` on its own socket; returns the message ID. */
+async function post(home: string, store: Store, input: object = {}, from = BOB, to = ALICE): Promise<string> {
+  const peer = connect(home)
+  peer.send({ ...send(store, ""), callId: randomUUID(), input: { ...send(store, "").input, actor: from, targets: [to], body: "x", ...input } })
+  const done = (await peer.next()) as { outcome: string; result: { data: { message: { messageId: string } } } }
+  peer.end()
+  assert.equal(done.outcome, "committed", JSON.stringify(done))
+  return done.result.data.message.messageId
 }
 
 test("T5 sweep: a closed pane or agy chat with no mail due loses its binding; the chat binding and live seats stay", async() => {
@@ -67,13 +91,8 @@ test("T5 sweep: a closed pane or agy chat with no mail due loses its binding; th
   const mail = new MailboxOperations(writer, { configRevision: "a".repeat(64) })
   const sweep = new ClosedPaneSweep(async(job) => mail.delivery(job, { clock: { bootId: "b", uptimeMs: 0, wallMs: Date.now() }, socket: "sweep", live: [] }), options, join(home, "presence"), 50)
   try {
-    const seat = async(pane: string) => { const { server, session, pane: p } = await tmux.identity.evidence(pane)
-      return canonicalJson({ version: 1, kind: "tmux", server, session: { id: session.id, created: session.created }, pane: p }) }
     const db = new DatabaseSync(join(home, "ttt.sqlite"))
-    db.exec(`insert into runtime_bindings (id,teammate_id,kind,descriptor,active,created_at) values ('${randomUUID()}','${ALICE.teammateId}','tmux','${await seat(a)}',1,'2026-11-11T00:00:00.000Z'),
-      ('${randomUUID()}','${ALICE.teammateId}','claude','chat-a',1,'2026-11-11T00:00:00.000Z'),
-      ('${randomUUID()}','${BOB.teammateId}','tmux','${await seat(b)}',1,'2026-11-11T00:00:00.000Z'),
-      ('${randomUUID()}','${BOB.teammateId}','antigravity','g-live',1,'2026-11-11T00:00:00.000Z')`)
+    for (const [who, kind, descriptor] of [[ALICE, "tmux", await seatOf(tmux, a)], [ALICE, "claude", "chat-a"], [BOB, "tmux", await seatOf(tmux, b)], [BOB, "antigravity", "g-live"]] as const) bind(db, who.teammateId, kind, descriptor)
     // agy holds its chat's presence lock with flock while it lives; `held` plays that process.
     await mkdir(join(home, "presence"))
     await writeFile(join(home, "presence", "g-live.lock"), "")
@@ -94,7 +113,7 @@ test("T5 sweep: a closed pane or agy chat with no mail due loses its binding; th
 test("ACC-26 through the daemon: a parked thread wait suppresses its notice until its socket closes", async() => {
   const { home, incarnation } = await seededHome()
   try {
-    const store = { incarnation, configRevision: status(await ttt(home, "daemon", "start")).configRevision }
+    const store = await start(home, incarnation)
     const binding = randomUUID()
     const db = new DatabaseSync(join(home, "ttt.sqlite"))
     db.exec(`insert into runtime_bindings (id,teammate_id,kind,descriptor,active,created_at) values ('${binding}','${ALICE.teammateId}','tmux','d','1','2026-11-11T00:00:00.000Z')`)
@@ -104,12 +123,10 @@ test("ACC-26 through the daemon: a parked thread wait suppresses its notice unti
       const [found] = ((await socket.next()) as { result: { data: { bindings: { eligible: number; suppressed: number }[] } } }).result.data.bindings
       return [found?.eligible, found?.suppressed]
     }
-    const bob = connect(home)
-    bob.send({ ...send(store, "question"), op: "send", input: { ...send(store, "").input, actor: BOB, targets: [ALICE], body: "q" }, callId: randomUUID() })
-    const asked = (await bob.next()) as { result: { data: { message: { messageId: string } } } }
+    const asked = await post(home, store, { body: "q" })
     const alice = connect(home)
     const { subject: _, ...input } = send(store, "answer").input
-    alice.send({ ...send(store, ""), op: "reply", input: { ...input, targets: [BOB], inReplyTo: asked.result.data.message.messageId, audience: "sender", wait: { waitId: randomUUID(), seconds: 60 } }, callId: randomUUID() })
+    alice.send({ ...send(store, ""), op: "reply", input: { ...input, targets: [BOB], inReplyTo: asked, audience: "sender", wait: { waitId: randomUUID(), seconds: 60 } }, callId: randomUUID() })
     const replied = await alice.next()
     assert.equal(replied["outcome"], "committed", JSON.stringify(replied))
     const observer = connect(home)
@@ -117,7 +134,7 @@ test("ACC-26 through the daemon: a parked thread wait suppresses its notice unti
     alice.end()
     await sleep(100)
     assert.deepEqual(await notice(observer), [1, 0], "disconnect exposes the mail at the next lookup")
-    for (const s of [bob, observer]) s.end()
+    observer.end()
   } finally { await dispose(home) }
 })
 
@@ -125,19 +142,12 @@ test("ACC-27/ACC-23 through the daemon: a due batch pastes once into the bound s
   const { home, incarnation } = await seededHome()
   const { socket, tmux, a } = await twinServer("daemon")
   try {
-    await writeFile(join(home, "config.json"), JSON.stringify({ notifySeconds: 1, tmux: { inputSettleMs: 0, postPasteMs: 10, enterPresses: 1, postSendMs: 10 } }))
-    const { server, session, pane } = await tmux.identity.evidence(a)
-    const seat = canonicalJson({ version: 1, kind: "tmux", server, session: { id: session.id, created: session.created }, pane })
-    const db = new DatabaseSync(join(home, "ttt.sqlite"))
     // Alice is bound to pane A; Bob's binding names a pane that no longer exists.
-    db.exec(`insert into runtime_bindings (id,teammate_id,kind,descriptor,active,created_at) values ('${randomUUID()}','${ALICE.teammateId}','tmux','${seat}',1,'2026-11-11T00:00:00.000Z'),
-      ('${randomUUID()}','${BOB.teammateId}','tmux','${seat.replace(`"${pane.id}"`, "\"%999\"")}',1,'2026-11-11T00:00:00.000Z')`)
-    const store = { incarnation, configRevision: status(await ttt(home, "daemon", "start")).configRevision }
-    const peer = connect(home)
-    peer.send({ ...send(store, ""), callId: randomUUID(), input: { ...send(store, "").input, actor: BOB, targets: [ALICE], body: "q" } })
-    peer.send({ ...send(store, "to bob"), callId: randomUUID() })
-    for (let n = 0; n < 2; n++) assert.equal((await peer.next())["outcome"], "committed")
-    peer.end()
+    const db = await bindAlice(home, tmux, a)
+    bind(db, BOB.teammateId, "tmux", (await seatOf(tmux, a)).replace(`"${a}"`, "\"%999\""))
+    const store = await start(home, incarnation)
+    await post(home, store, { body: "q" })
+    await post(home, store, { body: "to bob" }, ALICE, BOB)
     const row = (to: string) => ({ ...db.prepare(`select state, notified_at as notified, (select attempts from deliveries d where d.message_id=r.message_id and d.recipient_id=r.recipient_id) as attempts
       from receipts r where recipient_id=? `).get(to) }) as { state: string; notified: string | null; attempts: number | null }
     for (const deadline = Date.now() + 10_000; row(ALICE.teammateId).notified === null && Date.now() < deadline;) await sleep(100)
@@ -189,17 +199,11 @@ test("ACC-27 failures: a hung paste is reaped and retried; a kill before accepta
     const db = await bindAlice(home, tmux, a)
     const fact = () => ({ ...db.prepare(`select r.state, r.notified_at as notified, d.batch_ms as batch, d.attempts, d.token from receipts r
       left join deliveries d on d.message_id=r.message_id and d.recipient_id=r.recipient_id order by r.rowid desc limit 1`).get() }) as { state: string; notified: string | null; batch: number | null; attempts: number | null; token: string | null }
-    const post = async() => {
-      const store = { incarnation, configRevision: status(await ttt(home, "daemon", "start")).configRevision }
-      const peer = connect(home)
-      peer.send({ ...send(store, ""), callId: randomUUID(), input: { ...send(store, "").input, actor: BOB, targets: [ALICE], body: "x" } })
-      assert.equal((await peer.next())["outcome"], "committed")
-      peer.end()
-    }
+    const postX = async() => post(home, await start(home, incarnation))
     const delivered = async() => { for (const deadline = Date.now() + 15_000; fact().notified === null && Date.now() < deadline;) await sleep(100) }
 
     await mode("before")
-    await post()
+    await postX()
     const batch = fact().batch
     const first = await hung()
     await gone(first, 8000) // deliver deadline max(5 s, pacing + 2 s), then the runner kills its child
@@ -212,7 +216,7 @@ test("ACC-27 failures: a hung paste is reaped and retried; a kill before accepta
     assert.deepEqual([await pastes(), fact().state], [1, "unread"], "a kill before acceptance leaves exactly one paste")
 
     await mode("after")
-    await post()
+    await postX()
     await crash(await hung())
     await mode("")
     status(await ttt(home, "daemon", "start"))
@@ -231,12 +235,8 @@ test("ACC-27 busy seat: urgent skips quiet, normal waits out the 15 s quiet cap,
   try {
     await raw(socket, "respawn-pane", "-k", "-t", a, "sh -c 'while :; do date +%N; sleep 0.1; done'")
     const db = await bindAlice(home, tmux, a)
-    const store = { incarnation, configRevision: status(await ttt(home, "daemon", "start")).configRevision }
-    const peer = connect(home)
-    const post = async(priority: string): Promise<string> => {
-      peer.send({ ...send(store, ""), callId: randomUUID(), input: { ...send(store, "").input, actor: BOB, targets: [ALICE], body: priority, priority } })
-      return ((await peer.next()) as { result: { data: { message: { messageId: string } } } }).result.data.message.messageId
-    }
+    const store = await start(home, incarnation)
+    const postP = (priority: string): Promise<string> => post(home, store, { body: priority, priority })
     const fact = (id: string) => ({ ...db.prepare(`select r.notified_at as notified, d.token, d.attempts, d.retry_ms as retry from receipts r
       left join deliveries d on d.message_id=r.message_id and d.recipient_id=r.recipient_id where r.message_id=?`).get(id) }) as { notified: string | null; token: string | null; attempts: number | null; retry: number | null }
     const until = async(check: () => boolean, ms: number): Promise<number> => {
@@ -245,15 +245,14 @@ test("ACC-27 busy seat: urgent skips quiet, normal waits out the 15 s quiet cap,
       assert.ok(check())
       return Date.now() - start
     }
-    const urgent = await post("urgent")
+    const urgent = await postP("urgent")
     assert.ok(await until(() => fact(urgent).notified !== null, 5000) < 5000, "urgent pastes into a busy seat without the quiet gate")
-    const normal = await post("normal")
+    const normal = await postP("normal")
     assert.ok(await until(() => fact(normal).notified !== null, 25_000) >= 15_000, "1 s batch window + the 15 s quiet cap")
-    const late = await post("normal")
+    const late = await postP("normal")
     await until(() => fact(late).token !== null, 5000)
     assert.equal((await ttt(home, "daemon", "stop")).code, 0)
     assert.deepEqual([fact(late).notified, fact(late).token, fact(late).attempts, fact(late).retry !== null], [null, null, 1, true], "drain aborts the attempt and records its retry")
-    peer.end()
     db.close()
   } finally { await dispose(home) }
 }, 60_000)
@@ -283,22 +282,16 @@ test("ACC-62/63/66 a routed chat is woken instead of pasted; a refusal logs once
     await writeFile(join(fake, "service.json"), JSON.stringify({ url: `http://127.0.0.1:${(service.address() as AddressInfo).port}`, password: "pw-secret" }), { mode: 0o600 })
     await writeFile(join(fake, "codex"), `#!/bin/sh\necho "$CODEX_HOME $*" >> ${fake}/calls\n[ -f ${fake}/fail ] && exit 1\necho "Queued message"\n`, { mode: 0o755 })
     const db = await bindAlice(home, tmux, a)
-    const { server, session, pane } = await tmux.identity.evidence(b)
-    const chat = (kind: string, id: string, route: object) => { db.exec(`update runtime_bindings set active=0 where teammate_id='${ALICE.teammateId}' and kind<>'tmux';
-      insert into runtime_bindings (id,teammate_id,kind,descriptor,active,created_at,route) values ('${randomUUID()}','${ALICE.teammateId}','${kind}','${id}',1,'2026-11-11T00:00:00.000Z','${canonicalJson(route)}')`) }
-    chat("opencode", "o1", { registration: join(fake, "service.json") })
-    db.exec(`insert into runtime_bindings (id,teammate_id,kind,descriptor,active,created_at) values ('${randomUUID()}','${BOB.teammateId}','tmux',
-      '${canonicalJson({ version: 1, kind: "tmux", server, session: { id: session.id, created: session.created }, pane })}',1,'2026-11-11T00:00:00.000Z')`)
-    process.env["PATH"] = `${fake}:${path ?? ""}`
-    let store = { incarnation, configRevision: status(await ttt(home, "daemon", "start")).configRevision }
-    const post = async(to: typeof ALICE, priority = "normal"): Promise<string> => {
-      const peer = connect(home)
-      const from = to === ALICE ? BOB : ALICE
-      peer.send({ ...send(store, ""), callId: randomUUID(), input: { ...send(store, "").input, actor: from, targets: [to], subject: "SUBJ", body: "BODY-SECRET", priority } })
-      const done = (await peer.next()) as { result: { data: { message: { messageId: string } } } }
-      peer.end()
-      return done.result.data.message.messageId
+    const chat = (kind: string, id: string, route: object) => {
+      db.exec(`update runtime_bindings set active=0 where teammate_id='${ALICE.teammateId}' and kind<>'tmux'`)
+      bind(db, ALICE.teammateId, kind, id, route)
     }
+    chat("opencode", "o1", { registration: join(fake, "service.json") })
+    bind(db, BOB.teammateId, "tmux", await seatOf(tmux, b))
+    process.env["PATH"] = `${fake}:${path ?? ""}`
+    let store = await start(home, incarnation)
+    const postTo = (to: typeof ALICE, priority = "normal"): Promise<string> =>
+      post(home, store, { subject: "SUBJ", body: "BODY-SECRET", priority }, to === ALICE ? BOB : ALICE, to)
     const notified = async(id: string): Promise<void> => {
       const row = () => db.prepare("select notified_at as n, state from receipts where message_id=?").get(id) as { n: string | null; state: string }
       for (const deadline = Date.now() + 15_000; row().n === null && Date.now() < deadline;) await sleep(100)
@@ -307,9 +300,9 @@ test("ACC-62/63/66 a routed chat is woken instead of pasted; a refusal logs once
     const log = async() => (await readFile(join(home, "logs", "daemon.log"), "utf8")).split("\n").filter((line) => line.includes("wake for Alice"))
 
     // ACC-62: normal queues, urgent steers, each with the notice text only; P (Bob) keeps the paste; A's pane stays clean.
-    await notified(await post(ALICE))
-    await notified(await post(ALICE, "urgent"))
-    await notified(await post(BOB))
+    await notified(await postTo(ALICE))
+    await notified(await postTo(ALICE, "urgent"))
+    await notified(await postTo(BOB))
     assert.deepEqual(requests.map((r) => [r.url, r.auth, r.body.delivery]), [["/api/session/o1/synthetic", `Basic ${Buffer.from("opencode:pw-secret").toString("base64")}`, "queue"],
       ["/api/session/o1/synthetic", requests[0]!.auth, "steer"]])
     assert.match(requests[0]!.body.text, /^ttt: 1 new from Bob\(1\); 1 unread\. Run: ttt read \(none left means already read\)$/)
@@ -319,28 +312,28 @@ test("ACC-62/63/66 a routed chat is woken instead of pasted; a refusal logs once
     assert.doesNotMatch(await screenOf(socket, a), /ttt:/)
     // Mail read before OpenCode delivered the queued wake: the next claim withdraws it from the chat's inbox.
     db.exec(`update receipts set state='read', read_at='2026-11-11T00:00:00.000Z' where recipient_id='${ALICE.teammateId}'`)
-    await notified(await post(BOB))
+    await notified(await postTo(BOB))
     for (const deadline = Date.now() + 5000; requests.length < 3 && Date.now() < deadline;) await sleep(50)
     assert.deepEqual(requests.slice(2).map((r) => [r.method, r.url]), [["DELETE", `/api/session/o1/inbox/${requests[0]!.body.id}`]], "only the queued wake is withdrawn")
     answer = 500
-    await notified(await post(ALICE))
-    await notified(await post(ALICE))
+    await notified(await postTo(ALICE))
+    await notified(await postTo(ALICE))
     assert.equal((await screenOf(socket, a)).match(/ttt: 1 new from Bob/g)?.length, 2, "refused wakes fall back to the pane")
     assert.deepEqual(await log(), ["ttt: wake for Alice refused: OpenCode service answered HTTP 500"], "logged once per binding")
 
     // ACC-63: codex queue with the stored CODEX_HOME and cwd; exit 1 and a missing control socket refuse.
     chat("codex", "t1", { codexHome: fake, cwd: "/work" })
     await new Promise<void>((resolve) => control.listen(join(fake, "app-server-control", "app-server-control.sock"), resolve))
-    await notified(await post(ALICE))
-    await notified(await post(ALICE, "urgent"))
+    await notified(await postTo(ALICE))
+    await notified(await postTo(ALICE, "urgent"))
     rpcFail = true
-    await notified(await post(ALICE, "urgent"))
+    await notified(await postTo(ALICE, "urgent"))
     assert.deepEqual(rpcs.map((r) => [r.method, r.params?.threadId, r.params?.input?.[0]?.text.startsWith("ttt: URGENT from Bob")]),
       Array(2).fill([["initialize", undefined, undefined], ["initialized", undefined, undefined], ["turn/start", "t1", true]]).flat(), "urgent steers by turn/start")
     await writeFile(join(fake, "fail"), "")
-    await notified(await post(ALICE))
+    await notified(await postTo(ALICE))
     await new Promise((resolve) => control.close(resolve))
-    await notified(await post(ALICE))
+    await notified(await postTo(ALICE))
     assert.deepEqual((await readFile(join(fake, "calls"), "utf8")).split("\n").filter(Boolean).map((line) => line.replace(/--message .*/, "--message")),
       Array(3).fill(`${fake} queue --thread t1 --cd /work --message`), "a failed turn/start queues; no call without the control socket")
     assert.deepEqual((await log()).slice(1), ["ttt: wake for Alice refused: codex queue failed (1)", `ttt: wake for Alice refused: no Codex app-server control socket at ${join(fake, "app-server-control", "app-server-control.sock")}`])
@@ -354,24 +347,24 @@ test("ACC-62/63/66 a routed chat is woken instead of pasted; a refusal logs once
     await writeFile(join(fake, "agentapi"), `#!/bin/sh\necho "$ANTIGRAVITY_LS_ADDRESS $ANTIGRAVITY_CSRF_TOKEN $1 $2" >> ${fake}/agy\n[ -f ${fake}/fail ] && { echo '{"error":"Unauthenticated: missing CSRF token"}'; exit 1; }\necho '{"response":{}}'\n`, { mode: 0o755 })
     chat("antigravity", "g1", { file: route, agentapi: join(fake, "agentapi") })
     const agyCalls = async() => (await readFile(join(fake, "agy"), "utf8").catch(() => "")).split("\n").filter(Boolean).map((line) => line.replace(/ ttt: .*/, ""))
-    await notified(await post(ALICE))
+    await notified(await postTo(ALICE))
     assert.deepEqual(await agyCalls(), [], "a busy chat gets the notice from its hooks")
     await writeFile(join(fake, "antigravity-g1.idle"), "")
-    await notified(await post(ALICE))
-    await notified(await post(ALICE, "urgent"))
+    await notified(await postTo(ALICE))
+    await notified(await postTo(ALICE, "urgent"))
     assert.deepEqual(await agyCalls(), Array(2).fill("127.0.0.1:9 csrf-secret send-message g1"), "idle normal wakes and clears the mark; urgent always")
     await writeFile(join(fake, "fail"), "")
-    await notified(await post(ALICE, "urgent"))
+    await notified(await postTo(ALICE, "urgent"))
     assert.deepEqual((await log()).at(-1), "ttt: wake for Alice refused: agentapi failed (1): Unauthenticated: missing CSRF token")
     assert.ok(!(await readFile(join(home, "logs", "daemon.log"), "utf8")).includes("csrf-secret"), "no token in the log")
 
     // ACC-66: wake off; the routed chat is never called and the pane gets the v0.2.3 paste.
     await rm(join(fake, "fail"))
     await ttt(home, "daemon", "stop")
-    await writeFile(join(home, "config.json"), JSON.stringify({ notifySeconds: 1, wake: { enabled: false }, tmux: { inputSettleMs: 0, postPasteMs: 10, enterPresses: 1, postSendMs: 10 } }))
-    store = { incarnation, configRevision: status(await ttt(home, "daemon", "start")).configRevision }
+    await writeFile(join(home, "config.json"), JSON.stringify({ notifySeconds: 1, wake: { enabled: false }, tmux: PACING }))
+    store = await start(home, incarnation)
     const calls = await readFile(join(fake, "calls"), "utf8")
-    await notified(await post(ALICE))
+    await notified(await postTo(ALICE))
     assert.equal(await readFile(join(fake, "calls"), "utf8"), calls)
     assert.equal((await screenOf(socket, a)).match(/ttt: 1 new from Bob/g)?.length, 6, "five refusals and the wake-off send pasted")
     db.close()
