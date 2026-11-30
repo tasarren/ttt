@@ -23,8 +23,8 @@ Ownership rules:
   `openWriter` initializes the eighteen-table schema and metadata in one immediate Drizzle transaction; `openReader` cannot create or initialize a store. Callers hold home ownership.
   Both validate the packaged SQL digest and refuse incompatible stores. Synchronous `write` callbacks return
   `{value, changed}` to update the newer-write counter atomically; `read` callbacks enforce `query_only`.
-  Transaction handles must not escape callbacks. `pnpm --filter @ttt/board run db:generate` regenerates the
-  unpublished initial migration inside the assigned verification container; update `SCHEMA_DIGEST` with it.
+  Transaction handles must not escape callbacks. Released migrations never change; see
+  [Adding a schema version](#adding-a-schema-version).
   `MailboxOperations` holds that database and a validated config revision. Its `execute` validates immutable
   requests, commits mailbox effects with exact retained results, and replays without fresh effects. `query`
   supplies receipt-neutral peek/inbox/status/thread pages. `lookup` observes retained results only;
@@ -95,8 +95,8 @@ Ownership rules:
   create (`createSession` in `tmux/setup.ts`), last on rename.
 - Session records and layouts live in the application store. `packages/cli/src/session-record.ts` and
   `layout.ts` parse, validate and serialize their JSONC text; runtime never reads old files.
-- Layouts live in `packages/cli/src/layout.ts` (schema, parser, file io — every error names file
-  and path). `LayoutPane.agent` is a string (an agent's name, checked with `assertName`) or `true`
+- Layouts: `packages/cli/src/layout.ts` holds the schema and parser; `ttt tmux layout import|export` does the
+  file transfer. Every error names file and path. `LayoutPane.agent` is a string (an agent's name, checked with `assertName`) or `true`
   (shorthand for an agent named like the window); one name seated twice is `seats agent "X" twice`;
   `title` is a helper-pane title, refused on an agent pane.
   `commands/tmux/build.ts` builds a layout into a session: panes in file order, each extra pane
@@ -186,7 +186,7 @@ docker compose down
 ```
 
 `DEV_TEST_IMAGE` selects a different prepared image (for example a locally built full-gate image) without
-changing the default `ttt-verify:tmux-<version>` tag. The container has no external network. Rebuild the image
+changing the default `ttt-verify:tmux-<version>` tag. Rebuild the image
 and rerun `up -d dev-test` after a manifest or lock change. The `verify` service remains the clean,
 no-host-mount check.
 
@@ -250,7 +250,7 @@ a window with no registered agent is an unknown target; mail queued before regis
 1. Add the field to `Settings` and `defaultSettings()` in `packages/cli/src/settings.ts`.
 2. Add its key to the matching `section(...)` known-key list and read it with `int`/`text_`.
 3. Thread it to its consumer through `Context` (or `TmuxOptions` if it belongs there).
-4. Document it in the README table and cover it in `settings.test.ts`.
+4. Document it in the README table. Cover it in the command scenario that reads it, not a unit test.
 
 ## Adding a command
 
@@ -258,25 +258,28 @@ a window with no registered agent is an unknown target; mail queued before regis
 2. Register it in `COMMANDS` in `main.ts` and add a line to `USAGE`.
 3. Parse arguments with `parseCommandArgs` (`node:util` parseArgs, strict) and `splitAtTerminator` when the
    command takes a `-- body`.
-4. Cover it in `e2e.test.ts` if it touches tmux, otherwise in a unit test.
+4. Cover it in a workflow scenario in `packages/cli/tests/e2e.test.ts` or `commands.test.ts`. Add no unit test a scenario already proves.
 
 ## Adding a tmux verb
 
 1. Write `commands/tmux/<verb>.ts` as a `TmuxVerb`.
 2. Register it in `VERBS` in `commands/tmux/index.ts` and add it to `TMUX_USAGE`.
-3. Cover it in `packages/tmux/tests/e2e.test.ts` or the CLI e2e. Verbs starting with `_` are
+3. Cover it in `packages/tmux/tests/tmux.test.ts` or the CLI e2e. Verbs starting with `_` are
    internal hook entries and stay out of the usage list.
 
 ## Adding a schema version
 
-1. Append one step in `packages/migrations/src/steps/` and register it in `manifest.ts`. The steps so
-   far: `rebuild-thread-index` v4→5, `build-unread-index` v5→6, `drop-pane-registry` v6→7 (deletes
-   `state/panes.json`, the pre-tagging pane registry). Bump `CURRENT_SCHEMA_VERSION` (7) and
-   `BOARD_VERSION` together.
-2. Steps are idempotent and rerunnable. They count first for `--dry-run` and write only on a real run.
-3. Readers stay strict: unknown newer versions are a hard error pointing at `ttt migrate`. No fallbacks.
-4. Record the ledger in `state/schema.json` and cover the step in `migrations.test.ts` (dry-run counts,
-   idempotent rerun, newer-than-code refusal).
+1. Edit `packages/board/src/schema.ts` and generate one new dated migration folder in
+   `packages/board/migrations/` with `drizzle-kit generate --dialect sqlite --schema ./src/schema.ts --out ./migrations --name NAME`
+   (run from `packages/board`, in the verification container). Never edit a released migration. The
+   `db:generate` script wipes the folder and rebuilds `initial`; do not use it for an upgrade.
+2. In `packages/board/src/database.ts`, bump `SCHEMA_VERSION` and `READER_VERSION` (now 8), set
+   `SCHEMA_DIGEST` to the new migration's SHA-256 and keep the older digest in `MIGRATION_DIGESTS`. The
+   store refuses to start when the packaged digests differ.
+3. The daemon applies the missing migrations to an older store on start, in one immediate transaction.
+   Readers stay strict: a store newer than the code is a hard error (`STORE_NEWER`). No fallbacks.
+4. Cover the upgrade in a scenario: open a store at the previous version, start the daemon, check the data
+   and the new version. Old JSON `boards/` trees are `ttt migrate` input, not a schema step.
 
 ## tmux verb files
 
@@ -300,7 +303,7 @@ a window with no registered agent is an unknown target; mail queued before regis
 - `normalize-window.ts` (the hook verb) pins the profile on a new window and, when tmux named the
   window itself, renames it `W-N` — `FURNITURE_STEM` in `names.ts` and `isScratchName`, the one
   shape `send --all` skips. Lowest free N against live
-  windows and mailbox directories. It never stamps.
+  windows and live stamps. It never stamps.
 - `packages/cli/src/harnesses.ts` owns the harness settings: `HarnessSettings` (`declared`,
   `defaultName`, `source`), `ResolvedHarness` (`name`, `bin`, `ready`, `limited?`, `note?`), `shippedHarnesses`
   (no `harnesses` section: every preset allowed, no default), and `parseHarnesses` (only declared
@@ -310,18 +313,16 @@ a window with no registered agent is an unknown target; mail queued before regis
   carries `Settings.path` (the caller's `PATH`) so `doctor` can find binaries.
 - `lifecycle.ts` resolves what a pane runs: `withBareValues` (a lone `--harness` or `--pane` is a
   flag, not a value), `resolveProgram`/`pickHarness` (default or declared harness, the exact refusal
-  lines), `pickWindow`/`takenNames` (a new name avoids live windows, live stamps, and mailboxes), and
+  lines), `pickWindow`/`takenNames` (a new name avoids live windows and live stamps), and
   `awaitReady` (harness regex or `--ready`, visible screen only). `create --pane` seats
   an agent (`@ttt_agent=NAME` on its own pane), regardless of whether it runs a shell,
   harness, or custom command. `create --window` stamps an agent named like the window; existing windows
   are refused without restarting. Harnesses additionally stamp `@ttt_harness` and commands
-  stamp `@ttt_command`. Shells reject readiness flags. Global identity overrides that match
-  the detected identity warn once on stderr; matching session-only overrides on create/tmux
-  do the same. Overrides remain honored and never register a pane.
+  stamp `@ttt_command`. Shells reject readiness flags.
 - `names.ts` owns window names: `MAX_WINDOW_NAME` (12, fits the bar), `checkWindowName` (charset
   plus the length error), `generateWindowName` (`<STEM>-N` from the resolved harness or `SHELL` for create, `W` for the normalization hook,
-  lowest N free of live windows *and* mailbox directories — a reused name would silently inherit an
-  old inbox), `generateSeatName` (`WINDOW-N` counting from 2 when the window name is taken), and `mailboxNames`.
+  lowest N free of live windows and live stamps), and `generateSeatName` (`WINDOW-N` counting from 2 when
+  the window name is taken).
 - `doctor`'s window findings (`windowFindings(window, historyLimit, live)`) report twin stamps (`warn window X: panes %a and %b are both stamped @ttt_agent=Y; the first wins`),
   dead panes (the fix names the seated agent, `ttt tmux respawn REVIEWER-2`),
   and thin history. `harnessFindings` lists the section and finds each `bin` on `Settings.path`
@@ -334,23 +335,17 @@ a window with no registered agent is an unknown target; mail queued before regis
   never writes to agent directories; the tarball ships `skills/ttt/SKILL.md` (`files` + `prepack`),
   and that is the whole story.
 
-## Structure audit (2026-09 cleanup)
-
-Source is ~5,000 lines across the packages.
+## Structure
 
 - `packages/board/src/operations/` keeps one operation per file: mailbox, identities, queries, waits,
   notices, layouts. `schema.ts` and `database.ts` own the generated store.
-
-- `packages/tmux/src/` (1,286 lines, 14 files) is one class per file composed by the
-  `Tmux` root; largest is `inventory.ts` (186 lines), which also owns the tree parsers.
-- `packages/cli/src/commands/inbox.ts` (264 lines) keeps the read side and its
-  formatters together. The formatters have one caller; moving them out would shred
-  the flow.
-- Shared helpers live with their owner: `winnersByName` beside `compareWindowIds`
-  in `@ttt/tmux`, `readdirRecursive` and `isErrno` in `@ttt/board`, `messageTags`
-  local to the inbox formatters.
-- Test tmp roots stay per-package. Sharing fixtures across packages would couple
-  owners for ~6 lines; `board.test.ts` reuses its own `freshSession` overrides instead.
+- `packages/tmux/src/` is one class per file composed by the `Tmux` root; `inventory.ts` also owns the tree
+  parsers.
+- `packages/cli/src/commands/inbox.ts` keeps the read side and its formatters together. The formatters have
+  one caller; moving them out would shred the flow.
+- Shared helpers live with their owner: `winnersByName` beside `compareWindowIds` in `@ttt/tmux`,
+  `readdirRecursive` and `isErrno` in `@ttt/board`, `messageTags` local to the inbox formatters.
+- Test tmp roots stay per-package. Sharing fixtures across packages would couple owners for a few lines.
 
 ## Release
 

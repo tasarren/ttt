@@ -18,7 +18,7 @@ const tree = await tmux.inventory.tree("work")
 ## Root
 
 ```ts
-new Tmux(options: TmuxOptions, run?: TmuxRunner, ancestors?: AncestorResolver)
+new Tmux(options: TmuxOptions, run?: TmuxRunner)
 ```
 
 Holds one runner and one option set; the CLI composes exactly one `Tmux` per invocation.
@@ -38,7 +38,7 @@ Holds one runner and one option set; the CLI composes exactly one `Tmux` per inv
 
 | Method | Signature | Purpose |
 |---|---|---|
-| `requireVersion` | `(minimum?: readonly [number, number]) => Promise<void>` | Runs once per instance; throws a `TmuxError` when tmux is older than the minimum (`MIN_TMUX_VERSION` = `[3, 2]`: pane user options and `display-popup`). |
+| `requireVersion` | `(minimum?: readonly [number, number]) => Promise<void>` | Runs once per instance; throws a `TmuxError` when tmux is older than the minimum (`MIN_TMUX_VERSION` = `[3, 2]`: pane user options). |
 
 ## runner.ts
 
@@ -58,15 +58,15 @@ Holds one runner and one option set; the CLI composes exactly one `Tmux` per inv
 
 | Export | Kind | Purpose |
 |---|---|---|
-| `procAncestors` | function | Walks `/proc` from our PID up; missing entries end the chain, never throw. |
-| `AncestorResolver` | type | `() => Promise<number[]>` — injectable so unit tests never read the real process tree. |
 | `DetectionSource` | vocabulary | `as const`: `pane-env`. |
 | `TmuxContext` | type | `{ session, windowName, windowId, paneId, via }`. |
-| `Identity` | class | Who we are. Constructor takes `(run, inventory, ancestors = procAncestors)`. |
+| `TmuxBindingEvidence` | type | `{ server: ServerIdentity, session: SessionIdentity, pane: { id, windowId } }` — exact evidence for one verified seat. |
+| `Identity` | class | Who we are. Constructor takes `(run, inventory)`. |
 
 | Method | Signature | Purpose |
 |---|---|---|
-| `Identity.detect` | `(paneHint?: string) => Promise<TmuxContext>` | The `$TMUX_PANE` hint only, else a hard error. Never process ancestry: a harness service parents agent commands from its own pane. Never trusts the tmux active window. |
+| `Identity.detect` | `(paneHint?: string) => Promise<TmuxContext>` | The `$TMUX_PANE` hint only, else a hard error. Never process ancestry: a harness service parents agent commands from its own pane. Never trusts the tmux active window. A pane linked into several sessions is refused. |
+| `Identity.evidence` | `(paneId: string) => Promise<TmuxBindingEvidence>` | The seat evidence a registration claim carries, taken through `Inventory.identifyPane`; refuses a pane linked into several sessions. |
 
 ## inventory.ts
 
@@ -81,6 +81,8 @@ Data:
 | `TreeWindow` | `TmuxWindow` plus `index`, `active`, `panes` |
 | `TreeSession` | `TmuxSession` plus `windows` |
 
+Identity evidence: `ServerIdentity` `{ socketPath, bootId, pid, startTime }`, `SessionIdentity` `{ id, created, name }`, `PaneIdentity` `{ id, windowId, windowName, memberships }`, `IdentitySnapshot` `{ server, sessions, panes }`, and `IdentityEvidenceError` (a failed observation is never an empty inventory).
+
 `class Inventory(run)`, all rows typed; malformed lines are skipped, never thrown:
 
 | Method | Signature | Purpose |
@@ -91,6 +93,9 @@ Data:
 | `listBadges` | `(session: string) => Promise<Array<TmuxWindow & { unread: number }>>` | Windows with the unread badge each currently shows (`@ttt_unread`, 0 when unset), in one round trip. |
 | `listAllPanes` | `() => Promise<LivePane[]>` | Every live pane on the server (used by identity detection). |
 | `serverInfo` | `() => Promise<ServerInfo>` | `{ version, socketPath, configFiles }` of the server, in one `display-message`. |
+| `identitySnapshot` | `() => Promise<IdentitySnapshot>` | Fail-closed `{ server, sessions, panes }` evidence read from tmux and `/proc`; it throws `IdentityEvidenceError` when the evidence changes during the read. |
+| `identifyPane` | `(paneId) => Promise<{ server: ServerIdentity; pane: PaneIdentity }>` | One pane, returned only when two snapshots agree on the server generation and on the pane's window and memberships. |
+| `serverAbsent` | `(server: ServerIdentity) => Promise<boolean>` | True only when the recorded server generation is provably gone (other boot, missing `/proc` record, other PID owner or start time). Unreadable evidence is not absence. |
 | `tree` | `(session: string) => Promise<TreeSession>` | Session > Window > Pane in tmux order; panes sorted by index. |
 
 ## windows.ts
@@ -98,7 +103,7 @@ Data:
 | Export | Kind | Purpose |
 |---|---|---|
 | `compareWindowIds` | function | `(a, b) => number` — numeric order of `@n`; non-numeric ids fall back to string order. |
-| `winnersByName` | function | `<W extends TmuxWindow>(windows: W[]) => Map<string, W>` — lowest id wins per name; duplicate names share one mailbox. |
+| `winnersByName` | function | `<W extends TmuxWindow>(windows: W[]) => Map<string, W>` — lowest id wins per name. |
 | `OpenWindowInput` | type | `{ session, name, cwd?, command? }`. |
 | `Windows` | class | `(run, inventory)`. Window lifecycle and lookup; names are resolved here and nowhere else. |
 
@@ -107,7 +112,7 @@ Data:
 | `find` | `(session, name) => Promise<TmuxWindow \| undefined>` | Duplicate names resolve to the lowest id. |
 | `open` | `(input: OpenWindowInput) => Promise<{ windowId, paneId }>` | Creates a detached window; returns its id and first pane id. |
 | `close` | `(windowId: string) => Promise<void>` | Kills the window. |
-| `rename` | `(windowId: string, name: string) => Promise<void>` | `rename-window` on the id. The CLI refuses to rename a window whose name is a mailbox key (its main agent's identity), and refuses a NEW that is a live agent name. |
+| `rename` | `(windowId: string, name: string) => Promise<void>` | `rename-window` on the id. The CLI refuses a new name that is a live agent name. |
 | `layout` | `(windowId: string) => Promise<string>` | Legacy checksum layout (`cccc,WxH,X,Y...`), nested `{`/`[` included. tmux 3.2/3.4 `#{window_layout}` is returned as-is. tmux 3.8 prints JSON V2 from a normal client; `tmux -C display-message` (no attach) still prints the old string. A `"z"` floating pane is refused, because that legacy line omits it. |
 | `applyLayout` | `(windowId, layout) => Promise<void>` | `select-layout` replay onto a window that already has the same number of panes. |
 
@@ -116,8 +121,8 @@ Data:
 | Export | Kind | Purpose |
 |---|---|---|
 | `PaneStamp` | type | `{ agent?, harness?, command?, title? }` — what ttt stamps on a pane it starts or identifies; each field maps to one `@ttt_*` option. `agent` is the agent seated here: the window's name for its main agent, `WINDOW-N` or a given name for a second agent, absent for titled helpers. `title` is a helper pane's border title and never set together with `agent`. |
-| `AgentSeat` | type | `{ windowId, windowName, paneId, registered }` — where an agent's messages land, and whether a stamp says so (`registered: false` = the window's lowest pane stands in). |
-| `resolveAgent` | function | `(live: LivePane[], window: TmuxWindow \| undefined, name: string) => AgentSeat \| undefined` — one pane truth for notify, capture and typing: the pane stamped `@ttt_agent=NAME` anywhere in the session wins (a second agent lives in another agent's window); without a stamp, the window called NAME seats its main agent in its lowest-index pane, so a window is reachable before anything there has run ttt. `undefined` only when neither stamp nor window exists. Pure. |
+| `AgentSeat` | type | `{ windowId, windowName, paneId }` — where an agent's messages land: the pane stamped with the agent's name. |
+| `resolveAgent` | function | `(live: LivePane[], name: string) => AgentSeat \| undefined` — one pane truth for notify, capture and typing: the pane stamped `@ttt_agent=NAME` in the session. A window name is never a stand-in for an agent; `undefined` when nothing is stamped NAME. Pure. |
 | `PaneAddress` | type | `{ kind: "agent", window } \| { kind: "index", window, index } \| { kind: "id", pane }` — NAME (the window's agent pane), NAME.N (`pane_index`, base-index aware), or %id. |
 | `parsePaneAddress` | function | `(text) => PaneAddress \| undefined` — the three forms above; anything else is `undefined`. |
 | `SplitDirection` | vocabulary | `as const`: `vertical` (`-v`), `horizontal` (`-h`). |
@@ -138,11 +143,11 @@ Data:
 
 `Key` vocabulary: `Enter`, `Escape`, `Tab`, `Interrupt` (`C-c`), `ClearLine` (`C-u`), `EndOfFile` (`C-d`).
 
-`class Input(run, options)` — pastes go through a private buffer, so text never touches the user's clipboard:
+`class Input(run, options, screen)` — pastes go through a private buffer, so text never touches the user's clipboard:
 
 | Method | Signature | Purpose |
 |---|---|---|
-| `sendText` | `(target, text) => Promise<void>` | Clears the input line, pastes, presses Enter `enterPresses` times. The messaging path. |
+| `sendText` | `(target, text, opts?: { quiet?, signal? }) => Promise<void>` | Waits for the screen to be quiet first (8 steady samples 250 ms apart, 15 s cap; `quiet: false` skips it for urgent delivery), clears the input line, pastes, presses Enter `enterPresses` times. An aborted `signal` stops the attempt. The messaging path. |
 | `type` | `(target, text) => Promise<void>` | Bracketed paste (`-p`), no clearing, no Enter. |
 | `press` | `(target, key) => Promise<void>` | `key` is a tmux key name (`Enter`, `C-c`, `M-x`, ...). |
 
@@ -153,11 +158,11 @@ Data:
 | `WaitOutcome` | vocabulary | `as const`: `matched`, `timed_out`, `aborted`. |
 | `WaitForInput` | type | `{ target, pattern: RegExp, timeoutMs, pollMs? = 500, lines? = 200, signal?: AbortSignal }`. |
 | `WaitForResult` | type | `{ outcome, line? }` — `line` present when `matched`. |
-| `PopupInput` | type | `{ session, command, title?, width?, height?, cwd? }` — dimensions are columns or a percentage string. |
 | `Screen` | class | `(run)`. |
 
 | Method | Signature | Purpose |
 |---|---|---|
+| `waitForQuiet` | `(target, timing?: { sampleMs?, samples?, capMs? }, signal?) => Promise<void>` | Resolves once the screen stops changing (`samples` steady samples, `sampleMs` apart) or `capMs` passes. A failed capture never fails the gate. An aborted `signal` rejects with `AbortError`. |
 | `capture` | `(target, lines, joinWrapped) => Promise<string>` | Last `lines` lines; `-J` re-joins lines tmux wrapped at the pane width. A window id reads as its active pane. |
 | `waitFor` | `(input: WaitForInput) => Promise<WaitForResult>` | Polls the screen until a line matches; bounded by `timeoutMs` and the optional signal. |
 | `refreshStatus` | `(session) => Promise<void>` | `refresh-client -S` per attached client, now instead of the next `status-interval`. |
@@ -184,7 +189,7 @@ Data:
 
 ## harness.ts
 
-What `open --harness H` knows about a harness (an agent program that runs in a pane — claude,
+What `ttt tmux create --harness H` knows about a harness (an agent program that runs in a pane — claude,
 opencode, codex, whatever the operator declares; a shell is not a harness): how to start it and
 which screen line means it accepts input. Only entries observed on a real start ship here; each
 preset carries the version and date it was verified against (tmux 3.7c at 160x40). The operator's
@@ -219,6 +224,7 @@ settings file may override `bin`/`ready` and declare more.
 | Method | Signature | Purpose |
 |---|---|---|
 | `create` | `(input: CreateSessionInput) => Promise<{ sessionId, windowId, paneId }>` | New detached session; returns its id and its first window and pane ids. |
+| `rename` | `(target: string, name: string) => Promise<void>` | `rename-session`; `target` is a name or a `$id`, and the id survives an earlier rename. |
 | `kill` | `(name: string) => Promise<void>` | Kills the session. |
 
 ## profile.ts

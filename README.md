@@ -803,7 +803,7 @@ pane (a human `prefix "` split).
 
 Hand-made windows (`prefix c`) get the profile pinned by the `after-new-window` hook and, when tmux
 named the window itself (no window-local `automatic-rename`), a `W-N` name — lowest free N against
-live windows and mailbox directories. A window named by its creator (`new-window -n`, `prefix ,`)
+live windows and live stamps. A window named by its creator (`new-window -n`, `prefix ,`)
 keeps the name. The hook never stamps; the first ttt run inside registers the seat.
 
 `ttt send W-1 -- hi` to a window with no registered agent fails with `unknown target: W-1; names may have changed: run ttt tmux tree`.
