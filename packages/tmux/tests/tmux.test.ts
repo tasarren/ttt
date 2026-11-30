@@ -12,7 +12,7 @@ const FAST: TmuxOptions = { inputSettleMs: 0, postPasteMs: 50, enterPresses: 1, 
 const run = promisify(execFile)
 const owned: string[] = []
 const raw = async(socket: string, ...args: string[]): Promise<string> => (await run("tmux", ["-L", socket, ...args])).stdout
-const boot = (socket: string, name = "A"): Promise<string> => raw(socket, "-f", "/dev/null", "new-session", "-d", "-s", name, "-n", "main", "-x", "160", "-y", "40", "sh")
+const boot = (socket: string, name = "A"): Promise<string> => raw(socket, "-f", "/dev/null", "new-session", "-d", "-s", name, "-n", "main", "-x", "160", "-y", "40", "dd of=/dev/null status=none")
 async function server(name: string): Promise<{ socket: string; tmux: Tmux }> {
   const socket = `ttt-tmux-${process.pid}-${name}`
   owned.push(socket)
@@ -28,12 +28,12 @@ test("private server: inventory, windows, panes, paste, capture, options, hooks,
   await assert.rejects(tmux.requireVersion([99, 0]), /too old/)
   assert.deepEqual((await tmux.inventory.listSessions()).map((session) => session.name), ["A"])
   assert.deepEqual([await tmux.inventory.hasSession("A"), await tmux.inventory.hasSession("nope")], [true, false])
-  const { windowId, paneId } = await tmux.windows.open({ session: "A", name: "B", command: "sh" })
+  const { windowId, paneId } = await tmux.windows.open({ session: "A", name: "B", command: "dd of=/dev/null status=none" })
   assert.deepEqual(await tmux.windows.find("A", "B"), { name: "B", id: windowId })
   assert.equal((await raw(socket, "display-message", "-p", "-t", "A", "#{window_name}")).trim(), "main", "open stays detached")
   const live = (await tmux.inventory.listAllPanes()).find((pane) => pane.pane === paneId)
   assert.equal(live?.pid, Number((await raw(socket, "display-message", "-p", "-t", paneId, "#{pane_pid}")).trim()))
-  const split = await tmux.panes.split({ target: windowId, direction: SplitDirection.Horizontal, sizePercent: 30, command: "sh" })
+  const split = await tmux.panes.split({ target: windowId, direction: SplitDirection.Horizontal, sizePercent: 30, command: "dd of=/dev/null status=none" })
   const width = Number((await raw(socket, "display-message", "-p", "-t", split, "#{pane_width}")).trim())
   assert.ok(width > 40 && width < 60, `30% of 160 columns, got ${width}`)
   const layout = await tmux.windows.layout(windowId)
@@ -42,9 +42,9 @@ test("private server: inventory, windows, panes, paste, capture, options, hooks,
   assert.equal(await tmux.windows.layout(windowId), layout, "layout round-trips")
   await tmux.panes.kill(split)
   assert.equal((await tmux.inventory.tree("A")).windows[1]!.panes.length, 1)
-  await tmux.input.sendText(windowId, "echo split-ok")
+  await tmux.input.sendText(windowId, "split-ok")
   assert.equal((await tmux.screen.waitFor({ target: windowId, pattern: /^split-ok[ \t]*$/, timeoutMs: 5_000, pollMs: 50 })).outcome, WaitOutcome.Matched)
-  assert.match(await tmux.screen.capture(windowId, 20, true), /echo split-ok/)
+  assert.match(await tmux.screen.capture(windowId, 20, true), /split-ok/)
   assert.equal((await tmux.screen.waitFor({ target: windowId, pattern: /never/, timeoutMs: 100, pollMs: 50 })).outcome, WaitOutcome.TimedOut)
   const reader = "process.stdin.setRawMode(true);let b=Buffer.alloc(0);process.stdin.on(\"data\",(c)=>{b=Buffer.concat([b,c]);process.stdout.write(\"\\r\\nreceived:\"+b.toString(\"hex\")+\"\\r\\n\")});process.stdout.write(\"\\x1b[?2004hready\\r\\n\")"
   const paste = await tmux.windows.open({ session: "A", name: "PASTE", command: `"${process.execPath}" -e '${reader}'` })
@@ -87,11 +87,11 @@ test("private server: inventory, windows, panes, paste, capture, options, hooks,
   assert.deepEqual(await tmux.hooks.list("A"), [])
   await assert.rejects(tmux.windows.close("@999"), failsWith(TmuxFailure.NoTarget))
   await tmux.options.set({ scope: OptionScope.Window, target: paneId, key: "remain-on-exit" }, "on")
-  await raw(socket, "send-keys", "-t", paneId, "exit", "Enter")
+  await raw(socket, "send-keys", "-t", paneId, "C-d")
   await sleep(300)
   assert.equal(await tmux.panes.isDead(paneId), true)
   await assert.rejects(tmux.input.sendText(paneId, "x", { quiet: false }), failsWith(TmuxFailure.PaneDead))
-  await tmux.panes.respawn(paneId, "sh")
+  await tmux.panes.respawn(paneId, "dd of=/dev/null status=none")
   assert.equal(await tmux.panes.isDead(paneId), false)
 })
 

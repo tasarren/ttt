@@ -36,12 +36,12 @@ const shows = async(pane: string, needle: string): Promise<string> => until(asyn
 
 beforeAll(async() => {
   home = await mkdtemp(join(tmpdir(), "ttt-e2e-"))
-  await writeFile(join(home, "config.jsonc"), `{ "notifySeconds": 1, // fast timings, deterministic shell harness
+  await writeFile(join(home, "config.jsonc"), `{ "notifySeconds": 1, // fast timings, a deterministic harness that runs no shell
     "tmux": { "inputSettleMs": 50, "postPasteMs": 50, "enterPresses": 1, "postSendMs": 50 },
-    "harnesses": { "shell": { "bin": "sh", "ready": "^[^ ]*[$#] *$", "default": true } }, }`)
-  await tmux("-f", "/dev/null", "new-session", "-d", "-s", "work", "-n", "A", "-x", "160", "-y", "40", "sh")
+    "harnesses": { "echo": { "bin": "echo ready; exec dd of=/dev/null status=none", "ready": "^ready$", "default": true } }, }`)
+  await tmux("-f", "/dev/null", "new-session", "-d", "-s", "work", "-n", "A", "-x", "160", "-y", "40", "dd of=/dev/null status=none")
   await tmux("set-option", "-gw", "pane-base-index", "1")
-  await tmux("new-window", "-t", "work", "-n", "B", "sh")
+  await tmux("new-window", "-t", "work", "-n", "B", "dd of=/dev/null status=none")
   socketPath = await tmux("display-message", "-p", "#{socket_path}")
   for (const name of ["A", "B"]) {
     panes[name] = await option(`work:${name}`, "pane_id")
@@ -116,30 +116,27 @@ test("mail flow: batched notice, badge, read, ack, reply, urgent, cancel and ref
 })
 
 test("identity follows TMUX_PANE, never ancestry; a second pane is its own seat; a gui seat gets no paste", async() => {
-  // A wrong TMUX_PANE is refused, not repaired from the process tree. A late notice paste can land on the typed
-  // line and turn it into a comment; type again until it runs.
-  await until(async() => {
-    await tmux("send-keys", "-t", panes["B"]!, `TTT_HOME=${home} TMUX_PANE=%99999 "${process.execPath}" "${BIN}" whoami`, "Enter")
-    await sleep(1500)
-    return tmux("capture-pane", "-p", "-J", "-t", panes["B"]!)
-  }, (text) => /ttt needs a registered tmux pane/.test(text))
-  const second = await tmux("split-window", "-t", "work:A", "-P", "-F", "#{pane_id}", "sh")
+  // A wrong TMUX_PANE is refused, not repaired from the process tree: the probe runs inside a pane of its own.
+  const probe = await tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "work", "-n", "PROBE",
+    `TTT_HOME=${home} TMUX_PANE=%99999 "${process.execPath}" "${BIN}" whoami 2>&1; exec dd of=/dev/null status=none`)
+  await shows(probe, "ttt needs a registered tmux pane")
+  await tmux("kill-pane", "-t", probe)
+  const second = await tmux("split-window", "-t", "work:A", "-P", "-F", "#{pane_id}", "dd of=/dev/null status=none")
   // A refused send from the fresh pane never stamps it; only its first committed send does.
-  await tmux("send-keys", "-t", second, `TTT_HOME=${home} "${process.execPath}" "${BIN}" send ZZZ -- x; echo refused-done`, "Enter")
-  await until(async() => tmux("capture-pane", "-p", "-J", "-t", second), (text) => /^refused-done/m.test(text))
+  panes["A-2"] = second
+  await assert.rejects(ttt("A-2", "send", "ZZZ", "--", "x"), /unknown target: ZZZ/)
   assert.equal(await option(second, "@ttt_agent"), "", "a refused command never stamps the seat")
-  await tmux("send-keys", "-t", second, `TTT_HOME=${home} "${process.execPath}" "${BIN}" send B --no-reply -- pane probe`, "Enter")
+  await ttt("A-2", "send", "B", "--no-reply", "--", "pane probe")
   await until(async() => option(second, "@ttt_agent"), (name) => name === "A-2")
   assert.equal(await option(panes["A"]!, "@ttt_agent"), "A")
   assert.match(await ttt("B", "read"), /\[1\/1\] A-2 ttt-[^]*pane probe/)
-  panes["A-2"] = second
   await ttt("B", "send", "A-2", "--no-reply", "--", "second seat probe")
   await shows(second, "ttt: 1 new from B(1);")
   assert.equal(await ttt("A-2", "whoami"), `session: work\nname: A-2\nwindow: A\npane: ${second}`)
   const wide = await ttt("B", "send", "--all", "--no-reply", "--", "all hands")
   assert.match(wide, /-> A, A-2$/)
   // A window with no registered agent is not a target: no first-pane stand-in.
-  await tmux("new-window", "-d", "-t", "work", "-n", "EMPTY", "sh")
+  await tmux("new-window", "-d", "-t", "work", "-n", "EMPTY", "dd of=/dev/null status=none")
   await assert.rejects(ttt("B", "send", "EMPTY", "--", "x"), /unknown target: EMPTY/)
   await assert.rejects(ttt("B", "tmux", "capture", "EMPTY"), /unknown target: work:EMPTY/)
   // Mail queued for an unbound (imported) teammate pastes once after `whoami` registers its pane.
@@ -212,20 +209,20 @@ test("restore from a hostile install path normalizes session and hook windows; c
     await mkdir(odd)
     await copyFile(process.execPath, join(odd, "node")) // a symlink would resolve back to the ordinary path
     await symlink(BIN, join(odd, "ttt.mjs"))
-    await server("-f", "/dev/null", "new-session", "-d", "-s", "anchor", "sh")
-    await writeFile(join(root, "base.jsonc"), "{ \"version\": 1, \"windows\": [{ \"name\": \"MAIN\", \"panes\": [{ \"command\": \"sh\" }] }] }")
+    await server("-f", "/dev/null", "new-session", "-d", "-s", "anchor", "dd of=/dev/null status=none")
+    await writeFile(join(root, "base.jsonc"), "{ \"version\": 1, \"windows\": [{ \"name\": \"MAIN\", \"panes\": [{ \"command\": \"dd of=/dev/null status=none\" }] }] }")
     await outside("tmux", "layout", "import", join(root, "base.jsonc"))
     const created = await exec(join(odd, "node"), [join(odd, "ttt.mjs"), "tmux", "restore", "base", "--name", "team", "--cwd", root], { env, cwd: root })
     assert.match(created.stdout, /^ttt: session team set up with profile agents: .*hook after-new-window installed\.$/m)
     assert.equal(await server("show-options", "-v", "-t", "team", "@ttt_setup"), "agents")
     assert.doesNotMatch(await server("show-options", "-g"), /@ttt_/)
-    const scratch = await server("new-window", "-t", "team", "-P", "-F", "#{window_id}", "sh")
+    const scratch = await server("new-window", "-t", "team", "-P", "-F", "#{window_id}", "dd of=/dev/null status=none")
     await until(async() => server("display-message", "-p", "-t", scratch, "#{window_name}"), (name) => name === "W-1")
     assert.equal(await server("show-options", "-wA", "-v", "-t", scratch, "remain-on-exit"), "on")
     assert.equal((await readdir(root)).some((name) => /^(INJECTED|TICK)$/.test(name)), false, "path text never ran as shell")
     assert.match(await outside("tmux", "doctor", "--session", "team"), /^ok {3}setup: profile agents/m)
-    assert.match(await outside("tmux", "create", "--session", "team", "--window", "CODER", "--harness", "shell"), /^created CODER @\d+ pane %\d+ \(shell, ready after/)
-    await outside("tmux", "type", "--session", "team", "CODER", "--", "echo typed-ok")
+    assert.match(await outside("tmux", "create", "--session", "team", "--window", "CODER", "--harness", "echo"), /^created CODER @\d+ pane %\d+ \(echo, ready after/)
+    await outside("tmux", "type", "--session", "team", "CODER", "--", "typed-ok")
     await outside("tmux", "press", "--session", "team", "CODER", "Enter")
     assert.equal(await outside("tmux", "wait", "--session", "team", "CODER", "--for", "^typed-ok[ \\t]*$", "--timeout", "5"), "typed-ok")
     assert.match(await outside("tmux", "save", "--session", "team", "team-copy"), /^saved \d+ windows to layout team-copy \(revision 1\)$/m)

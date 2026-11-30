@@ -39,8 +39,8 @@ async function raw(socket: string, ...args: string[]): Promise<string> {
 async function twinServer(name: string): Promise<{ socket: string; tmux: Tmux; a: string; b: string }> {
   const socket = `ttt-delivery-${process.pid}-${name}`
   SERVERS.push(socket)
-  await raw(socket, "-f", "/dev/null", "new-session", "-d", "-s", "A", "-n", "MAIN", "-x", "80", "-y", "24", "sh")
-  await raw(socket, "new-session", "-d", "-s", "B", "-n", "MAIN", "-x", "80", "-y", "24", "sh")
+  await raw(socket, "-f", "/dev/null", "new-session", "-d", "-s", "A", "-n", "MAIN", "-x", "80", "-y", "24", "dd of=/dev/null status=none")
+  await raw(socket, "new-session", "-d", "-s", "B", "-n", "MAIN", "-x", "80", "-y", "24", "dd of=/dev/null status=none")
   return {
     socket,
     tmux: new Tmux(options, createRunner({ socket })),

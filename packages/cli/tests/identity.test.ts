@@ -43,9 +43,9 @@ async function raw(socket: string, ...args: string[]): Promise<string> {
 async function server(name: string, extraSessions: string[] = [], windows: string[] = []): Promise<{ socket: string; tmux: Tmux }> {
   const socket = `ttt-id-${process.pid}-${name}`
   SERVERS.push(socket)
-  await raw(socket, "-f", "/dev/null", "new-session", "-d", "-s", "A", "-n", "A", "-x", "80", "-y", "24", "sh")
-  for (const window of windows) await raw(socket, "new-window", "-d", "-t", "A:", "-n", window, "sh")
-  for (const session of extraSessions) await raw(socket, "new-session", "-d", "-s", session, "-n", session, "sh")
+  await raw(socket, "-f", "/dev/null", "new-session", "-d", "-s", "A", "-n", "A", "-x", "80", "-y", "24", "dd of=/dev/null status=none")
+  for (const window of windows) await raw(socket, "new-window", "-d", "-t", "A:", "-n", window, "dd of=/dev/null status=none")
+  for (const session of extraSessions) await raw(socket, "new-session", "-d", "-s", session, "-n", session, "dd of=/dev/null status=none")
   return { socket, tmux: new Tmux({ ...DEFAULT_TMUX_OPTIONS, inputSettleMs: 0, postPasteMs: 0, enterPresses: 1, postSendMs: 0 }, createRunner({ socket })) }
 }
 
@@ -117,7 +117,7 @@ test("a closed pane frees its name: the next pane claiming it with a live list r
   const panes = async() => (await raw(socket, "list-panes", "-a", "-F", "#{pane_id}")).trim().split("\n")
   const planner = await register(await paneOf(socket, "A:X"), "PLANNER")
   await raw(socket, "kill-pane", "-t", "A:X")
-  await raw(socket, "new-window", "-d", "-t", "A:", "-n", "Y", "sh")
+  await raw(socket, "new-window", "-d", "-t", "A:", "-n", "Y", "dd of=/dev/null status=none")
   const y = await paneOf(socket, "A:Y")
   await assert.rejects(register(y, "PLANNER", []), /live pane list/)
   assert.equal(await register(y, "PLANNER", await panes()), planner, "same ID, no PLANNER-1")
@@ -163,7 +163,7 @@ test("the CLI retries once with a verified absence proof after its tmux server r
     const old = (await tmux.identity.evidence(pane)).server
     await raw(socket, "kill-server")
     await sleep(100)
-    await raw(socket, "-f", "/dev/null", "new-session", "-d", "-s", "A", "-n", "A", "-x", "80", "-y", "24", "sh")
+    await raw(socket, "-f", "/dev/null", "new-session", "-d", "-s", "A", "-n", "A", "-x", "80", "-y", "24", "dd of=/dev/null status=none")
     await ok(tttEnv(home, await env(), "read"))
     assert.equal(await tmux.inventory.serverAbsent(old), true)
     const [{ t, b }] = before as [{ t: number; b: number }]
@@ -345,7 +345,7 @@ test("T2/T3 session create, --tmux attach, join binding, rename, session and tea
     assert.equal(await run("session", "list"), "NAME  TEAMMATES  TMUX\nA     1          yes\nShop  0          yes\n")
     // T3: a chat-only teammate, a live pane and a closed pane; --all and --json for another session too.
     const seat = async(window: string): Promise<string> => {
-      const id = (await raw(socket, "new-window", "-d", "-t", "A:", "-n", window, "-P", "-F", "#{pane_id}", "sh")).trim()
+      const id = (await raw(socket, "new-window", "-d", "-t", "A:", "-n", window, "-P", "-F", "#{pane_id}", "dd of=/dev/null status=none")).trim()
       assert.match(await run2(id, "whoami"), new RegExp(`name: ${window}`))
       return id
     }

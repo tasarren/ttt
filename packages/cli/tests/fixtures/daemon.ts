@@ -26,7 +26,7 @@ export const SESSION = "00000000-0000-4000-8000-000000000001"
 export const ALICE = { sessionId: SESSION, teammateId: "00000000-0000-4000-8000-000000000002" }
 export const BOB = { sessionId: SESSION, teammateId: "00000000-0000-4000-8000-000000000003" }
 
-export async function tempHome(): Promise<string> { return realpath(await mkdtemp(join(tmpdir(), "ttt-cli-"))) }
+export async function tempHome(): Promise<string> { return realpath(await mkdtemp(join(tmpdir(), "c-"))) }
 
 /** A store with one session and Alice/Bob; returns its home and incarnation. */
 export async function seededHome(): Promise<{ home: string; incarnation: string }> {

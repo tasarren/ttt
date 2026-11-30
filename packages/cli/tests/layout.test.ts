@@ -100,15 +100,15 @@ test("a mid-build tmux fault reports created windows and the real cleanup", { ti
   const home = await mkdtemp(join(tmpdir(), "ttt-layout-fault-"))
   const socket = `ttt-layout-fault-${process.pid}`
   const tmux = async(...args: string[]): Promise<string> => (await execFileAsync("tmux", ["-L", socket, ...args])).stdout.trim()
-  const socketPath = await tmux("-f", "/dev/null", "new-session", "-d", "-s", "keep", "sh").then(() => tmux("display-message", "-p", "#{socket_path}"))
+  const socketPath = await tmux("-f", "/dev/null", "new-session", "-d", "-s", "keep", "dd of=/dev/null status=none").then(() => tmux("display-message", "-p", "#{socket_path}"))
   const env: NodeJS.ProcessEnv = { ...process.env, TTT_HOME: home, TMUX: `${socketPath},0,0` }
   delete env["TMUX_PANE"]
   const run = async(...args: string[]): Promise<string> => (await execFileAsync(process.execPath, [BIN, ...args], { env, cwd: root })).stdout
   try {
     const source = join(root, "D.jsonc")
     await writeFile(source, JSON.stringify({ version: 1, session: "D", windows: [
-      { name: "A", panes: [{ command: "sh" }] },
-      { name: "B", layout: TWO_CELL, panes: [{ command: "sh" }, { command: "sh" }] },
+      { name: "A", panes: [{ command: "dd of=/dev/null status=none" }] },
+      { name: "B", layout: TWO_CELL, panes: [{ command: "dd of=/dev/null status=none" }, { command: "dd of=/dev/null status=none" }] },
     ] }), "utf8")
     await run("tmux", "layout", "import", source)
     // A real tmux fault after both windows exist: the wrapper fails only select-layout.

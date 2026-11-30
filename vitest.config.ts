@@ -1,3 +1,5 @@
+import { mkdirSync } from "node:fs"
+import { fileURLToPath } from "node:url"
 import { defineConfig } from "vitest/config"
 
 // The host harness chat must not become the caller of every spawned test CLI (DEC-144).
@@ -5,10 +7,18 @@ delete process.env["CLAUDE_CODE_SESSION_ID"]
 delete process.env["CODEX_THREAD_ID"]
 delete process.env["OPENCODE_SESSION_ID"]
 delete process.env["TTT_CHAT"]
-// Test panes run interactive `sh` (bash here); on exit bash appends typed commands and notices to HISTFILE.
-// Every private tmux server and child inherits this, so nothing reaches the owner's ~/.bash_history.
+// Test panes run no shell (dd reads and drops input); this is the second layer: if a pane or lab script ever
+// starts bash, it writes no history to the owner's ~/.bash_history.
 process.env["HISTFILE"] = "/dev/null"
 process.env["HISTSIZE"] = "0"
+// Scratch homes, daemon and tmux sockets land under the repository's ignored .orchestrator/tmp/run, never /tmp:
+// every mkdtemp(tmpdir()) in tests and their children follows TMPDIR. Keep it short: Unix socket paths
+// (Codex control sockets under a home) must stay below about 107 bytes.
+const scratch = fileURLToPath(new URL(".orchestrator/tmp/run", import.meta.url))
+mkdirSync(scratch, { recursive: true })
+process.env["TMPDIR"] = scratch
+process.env["TMUX_TMPDIR"] = scratch // tmux ignores TMPDIR; private -L sockets go here too
+process.env["GIT_CEILING_DIRECTORIES"] = scratch // scratch repos and folders never see this checkout as their git root
 
 export default defineConfig({
   test: {

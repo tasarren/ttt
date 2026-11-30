@@ -18,7 +18,7 @@ const BIN = new URL("../src/ttt.ts", import.meta.url).pathname
 const outside: NodeJS.ProcessEnv = { TMUX: "", TMUX_PANE: "", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "", OPENCODE_SESSION_ID: "", ANTIGRAVITY_CONVERSATION_ID: "" }
 /** A pane in a new session on the test server, and the env a command run in it sees. */
 async function shellPane(session: string): Promise<{ pane: string; inPane: NodeJS.ProcessEnv }> {
-  await exec("tmux", ["-L", SOCKET, "-f", "/dev/null", "new-session", "-d", "-s", session, "-n", session, "sh"])
+  await exec("tmux", ["-L", SOCKET, "-f", "/dev/null", "new-session", "-d", "-s", session, "-n", session, "dd of=/dev/null status=none"])
   const pane = (await exec("tmux", ["-L", SOCKET, "display-message", "-p", "-t", `${session}:${session}`, "#{pane_id}"])).stdout.trim()
   const path = (await exec("tmux", ["-L", SOCKET, "display-message", "-p", "#{socket_path}"])).stdout.trim()
   return { pane, inPane: { ...outside, TMUX: `${path},0,0`, TMUX_PANE: pane } }
