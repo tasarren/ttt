@@ -19,10 +19,8 @@ Ownership rules:
 - Badges live in the CLI (`packages/cli/src/badges.ts`), the only place holding both mailbox counts and
   tmux; the counts come from the daemon's receipt-neutral directory query.
 - `@ttt/migrations` owns offline JSON import, backup/restore and the untouched legacy source scan.
-- Foundation store: `@ttt/board` owns `src/schema.ts`, `src/database.ts` and generated `migrations/`,
-  exported beside the JSON `Board`, which remains only as an importer test fixture. `openWriter`
-  initializes the eighteen-table schema and metadata in one
-  immediate Drizzle transaction; `openReader` cannot create or initialize a store. Callers hold home ownership.
+- Foundation store: `@ttt/board` owns `src/schema.ts`, `src/database.ts` and generated `migrations/`.
+  `openWriter` initializes the eighteen-table schema and metadata in one immediate Drizzle transaction; `openReader` cannot create or initialize a store. Callers hold home ownership.
   Both validate the packaged SQL digest and refuse incompatible stores. Synchronous `write` callbacks return
   `{value, changed}` to update the newer-write counter atomically; `read` callbacks enforce `query_only`.
   Transaction handles must not escape callbacks. `pnpm --filter @ttt/board run db:generate` regenerates the

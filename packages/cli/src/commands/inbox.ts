@@ -1,14 +1,15 @@
 import { randomUUID } from "node:crypto"
 
 import { wakeWarningLine } from "@ttt/board"
-import type { ActorRef, BoardMessage, MessageHeaderV1, MessageReceipt, MessageViewV1, ObservedResultV1, ReceiptViewV1, RetainedResultV1, ThreadSummaryV1, WaitPolicyV1 } from "@ttt/board"
+import type { ActorRef, MessageHeaderV1, MessageViewV1, ObservedResultV1, ReceiptViewV1, RetainedResultV1, ThreadSummaryV1, WaitPolicyV1 } from "@ttt/board"
 import { OptionScope, UserOption } from "@ttt/tmux"
 
 import { boundedInt, parseCommandArgs, splitAtTerminator } from "../args.ts"
 import { CliError, usageError } from "../cli-error.ts"
 import type { Context, Handler } from "../context.ts"
 import { actorOf, actorOfOptional, query, registrationOf } from "../context.ts"
-import { actorInput, auditOf, claimWait, dispatch, ensureRegistered, finishWait, labelOf, openWait, toBoardMessage, toReceipt, waitForArrival } from "./messages.ts"
+import { actorInput, auditOf, claimWait, dispatch, ensureRegistered, finishWait, labelOf, openWait, shown, waitForArrival } from "./messages.ts"
+import type { ShownMessage } from "./messages.ts"
 import { reply } from "./send.ts"
 
 interface PeekData {
@@ -120,7 +121,7 @@ export const read: Handler = async(argv, ctx) => {
       process.stdout.write(`${headersOnly ? formatHeaders([], 0) : formatBatch([], 0, values.peek)}\n`)
       return
     }
-    const messages = data.items.map((item) => toBoardMessage(item.message, new Map(), ctx.session))
+    const messages = data.items.map((item) => shown(item.message, new Map(), ctx.session))
     const note = cancelledNote(data.cancelled)
     process.stdout.write(`${headersOnly ? formatHeaders(messages, data.remaining, note) : formatBatch(messages, data.remaining, values.peek, note)}\n`)
     return
@@ -129,7 +130,7 @@ export const read: Handler = async(argv, ctx) => {
   const executed = await dispatch(ctx, "read", { actor: actorInput(ctx), max, latest: values.latest, only: null, audit: auditOf(ctx) }, registration)
   const { outcome, bodies } = executed
   const data = (outcome.result as { data: { items: { message: MessageViewV1 }[]; remaining: number; cancelled: number } }).data
-  const messages = data.items.map((item) => toBoardMessage(item.message, bodies, ctx.session))
+  const messages = data.items.map((item) => shown(item.message, bodies, ctx.session))
   process.stdout.write(`${formatBatch(messages, data.remaining, false, cancelledNote(data.cancelled))}\n`)
   await executed.complete()
 }
@@ -226,7 +227,7 @@ export const thread: Handler = async(argv, ctx) => {
   if (values.title !== undefined && !values.title.trim()) throw usageError("--title cannot be empty")
   if (actions === 0) {
     const result = await queryThread(ctx, messageId, values["headers-only"])
-    const messages = result.messages.map((item) => toBoardMessage(item, new Map(), ctx.session))
+    const messages = result.messages.map((item) => shown(item, new Map(), ctx.session))
     const members = [...new Set(messages.flatMap((message) => [message.from, ...message.recipients]))]
     const formatted = values["headers-only"]
       ? formatThreadHeaders(messages, members, result.subject, result.state)
@@ -250,11 +251,11 @@ export const thread: Handler = async(argv, ctx) => {
  * Each message's receipt lines, keyed by message ID (was `ttt status`).
  * ponytail: one status query per message; a thread-wide receipts query when threads grow past ~100 messages.
  */
-async function receiptLines(ctx: Context, messages: BoardMessage[]): Promise<Map<string, string[]>> {
+async function receiptLines(ctx: Context, messages: ShownMessage[]): Promise<Map<string, string[]>> {
   const lines = new Map<string, string[]>()
   for (const message of messages) {
     const result = await queryStatus(ctx, message.messageId)
-    const receipts = result.receipts.flatMap((item) => item.receipt === null ? [] : [toReceipt(item.receipt, labelOf(item.recipient, ctx.session))])
+    const receipts = result.receipts.flatMap((item) => item.receipt === null ? [] : [{ ...item.receipt, recipient: labelOf(item.recipient, ctx.session) }])
     lines.set(message.messageId, receiptLinesOf(message, receipts))
   }
   return lines
@@ -277,7 +278,7 @@ export function shortStamp(iso: string): string {
   return `${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}`
 }
 
-function messageTags(message: BoardMessage, includeReplyExpected: boolean): string[] {
+function messageTags(message: ShownMessage, includeReplyExpected: boolean): string[] {
   return [
     ...(message.subject ? [`subj: ${message.subject}`] : []),
     ...(includeReplyExpected ? [message.replyExpected ? "needs reply" : "no-reply"] : []),
@@ -294,7 +295,7 @@ function cancelledNote(cancelled: number): string | undefined {
   return cancelled > 0 ? `${cancelled} cancelled` : undefined
 }
 
-function formatHeaders(messages: BoardMessage[], remaining: number, extraInfo?: string): string {
+function formatHeaders(messages: ShownMessage[], remaining: number, extraInfo?: string): string {
   if (messages.length === 0) return emptyLine(extraInfo)
   const lines = [`ttt: ${plural(messages.length, "message")} (headers; still unread)`]
   messages.forEach((message, index) => {
@@ -314,7 +315,7 @@ function remainingLine(shown: number, remaining: number, peek: boolean): string 
   return `${plural(remaining, "unread message")} remain${remaining === 1 ? "s" : ""}.`
 }
 
-export function formatBatch(messages: BoardMessage[], remaining: number, peek: boolean, extraInfo?: string): string {
+export function formatBatch(messages: ShownMessage[], remaining: number, peek: boolean, extraInfo?: string): string {
   if (messages.length === 0) return emptyLine(extraInfo)
   const lines = [`ttt: ${plural(messages.length, "message")}${peek ? " (peek; still unread)" : ""}`]
   messages.forEach((message, index) => {
@@ -333,7 +334,7 @@ export function formatBatch(messages: BoardMessage[], remaining: number, peek: b
 }
 
 /** One `RECIPIENT: STATE  stamps` line per recipient; stamps: q queued, n notified, r read, a acked. */
-function receiptLinesOf(message: BoardMessage, receipts: MessageReceipt[]): string[] {
+function receiptLinesOf(message: ShownMessage, receipts: (ReceiptViewV1 & { recipient: string })[]): string[] {
   const byRecipient = new Map(receipts.map((receipt) => [receipt.recipient, receipt]))
   const lines: string[] = []
   for (const recipient of message.recipients) {
@@ -349,21 +350,21 @@ function receiptLinesOf(message: BoardMessage, receipts: MessageReceipt[]): stri
       ...(receipt.ackNote ? [`note ${JSON.stringify(receipt.ackNote)}`] : []),
       ...(foreign ? [`by ${foreign}`] : []),
       ...(receipt.supersededBy ? [`superseded by ${receipt.supersededBy}`] : []),
-      ...((!receipt.supersededBy && receipt.supersededAt) || (receipt.state === "unread" && message.expiresAt !== undefined && message.expiresAt <= new Date().toISOString()) ? ["expired"] : []),
+      ...((!receipt.supersededBy && receipt.supersededAt) || (receipt.state === "unread" && message.expiresAt !== null && message.expiresAt <= new Date().toISOString()) ? ["expired"] : []),
     ]
     lines.push(`${recipient}: ${receipt.state}  ${stamps.join("  ")}`)
   }
   return lines
 }
 
-function topicOf(root: BoardMessage, subject: string | null = null): string {
+function topicOf(root: ShownMessage, subject: string | null = null): string {
   const title = subject ?? root.subject ?? null
   if (title !== null) return title
   const preview = previewBody(root.body, 80)
   return preview === "" ? "untitled" : `untitled: ${preview}`
 }
 
-function formatThread(messages: BoardMessage[], members: string[], subject: string | null, state: string, receipts: Map<string, string[]>): string {
+function formatThread(messages: ShownMessage[], members: string[], subject: string | null, state: string, receipts: Map<string, string[]>): string {
   const first = messages[0]
   if (!first) return "ttt: empty thread."
   const lines = [`thread ${first.threadId} (${plural(messages.length, "message")}) topic: ${topicOf(first, subject)} state: ${state} members: ${members.join(", ")}`,
@@ -376,7 +377,7 @@ function formatThread(messages: BoardMessage[], members: string[], subject: stri
   return lines.join("\n")
 }
 
-function formatThreadHeaders(messages: BoardMessage[], members: string[], subject: string | null = null, state = "open"): string {
+function formatThreadHeaders(messages: ShownMessage[], members: string[], subject: string | null = null, state = "open"): string {
   const first = messages[0]
   if (!first) return "ttt: empty thread."
   const lines = [`thread ${first.threadId} (${plural(messages.length, "message")}) topic: ${topicOf(first, subject)} state: ${state} members: ${members.join(", ")} (headers)`]

@@ -2,8 +2,16 @@ import { createHash } from "node:crypto"
 import { lstatSync, readFileSync, readdirSync } from "node:fs"
 import { basename, join } from "node:path"
 
-import { BOARD_VERSION, MessageKind, MessagePriority, NAME_RE, ReceiptState, canonicalJson } from "@ttt/board"
-import type { Actor } from "@ttt/board"
+import { MessageKind, MessagePriority, NAME_RE, ReceiptState, canonicalJson } from "@ttt/board"
+
+/** The newest v0.2.0 JSON board format the scan accepts. */
+const BOARD_VERSION = 7
+
+/** Who performed a v0.2.0 read, ack or cancel: the detected window and session. */
+interface Actor {
+  window: string
+  session: string
+}
 
 /** What the importer does with one source file (DEC-114/DEC-115). */
 export const SourceOutcome = {

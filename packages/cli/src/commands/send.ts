@@ -9,7 +9,7 @@ import { CliError, usageError } from "../cli-error.ts"
 import type { Context, Handler } from "../context.ts"
 import { directory, registrationOf, resolveTargets } from "../context.ts"
 import { formatBatch, queryInbox, queryStatus, queryThread } from "./inbox.ts"
-import { actorInput, auditOf, claimWait, dispatch, finishWait, labelOf, toBoardMessage, waitForArrival } from "./messages.ts"
+import { actorInput, auditOf, claimWait, dispatch, finishWait, labelOf, shown, waitForArrival } from "./messages.ts"
 import { notifyOwner } from "./owner.ts"
 import { isScratchName } from "./tmux/normalize-window.ts"
 
@@ -115,7 +115,7 @@ async function deliver(
   const executed = await dispatch(ctx, route.op, input, registration)
   const { outcome, bodies } = executed
   const data = (outcome.result as { data: { message: MessageViewV1; wait?: { waitId: string; deadline: WaitDeadlineV1 } } }).data
-  const message = toBoardMessage(data.message, bodies, ctx.session)
+  const message = shown(data.message, bodies, ctx.session)
   const to = message.recipients.join(", ")
   const thread = route.kind === MessageKind.Reply ? ` (thread ${message.threadId})` : ""
   const listening = data.wait === undefined ? "" : " (delivered directly)"

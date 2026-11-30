@@ -1,18 +1,17 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
-import { readdir, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join, relative } from "node:path"
 import { promisify } from "node:util"
 import { test } from "vitest"
-import { Board, MessageKind, MessagePriority, openReader } from "@ttt/board"
+import { openReader } from "@ttt/board"
 
 import { dispose, tempHome, ttt, tttAs } from "./fixtures/daemon.ts"
 
 const exec = promisify(execFile)
 const BIN = new URL("../src/ttt.ts", import.meta.url).pathname
 const KILL = new URL("./fixtures/kill.mjs", import.meta.url).pathname
-const NORMAL = { kind: MessageKind.Message, priority: MessagePriority.Normal, replyExpected: true }
 
 const tree = async(root: string): Promise<Record<string, string>> => Object.fromEntries<string>(await Promise.all((await readdir(root, { recursive: true, withFileTypes: true }))
   .filter((entry) => entry.isFile()).map(async(entry) => [relative(root, join(entry.parentPath, entry.name)), createHash("sha256").update(await readFile(join(entry.parentPath, entry.name))).digest("hex")] as const)))
@@ -26,11 +25,16 @@ async function killed(home: string, at: string): Promise<string | null> {
 
 async function legacyHome(): Promise<string> {
   const home = await tempHome()
-  const board = new Board({ sessionRoot: join(home, "boards", "work"), notifySeconds: 0, lock: { timeoutMs: 2_000, staleMs: 60_000 } })
-  const first = await board.send("A", ["B"], "already read", NORMAL)
-  await board.read("B", { max: 1, peek: false, latest: false, actor: { window: "B", session: "work" } })
-  await board.ack("B", first.message.messageId, "seen")
-  await board.send("A", ["B"], "still unread", NORMAL)
+  const work = join(home, "boards", "work")
+  // One acked and one unread v0.2.0 message from A to B.
+  for (const [n, body, receipt] of [[1, "already read", { state: "acked", readAt: "2026-10-01T12:01:00.000Z", ackedAt: "2026-10-01T12:02:00.000Z", ackNote: "seen" }], [2, "still unread", {}]] as const) {
+    const id = `ttt-20261001-120000-0000000${String(n)}`
+    const timestamp = `2026-10-01T12:00:0${String(n)}.000Z`
+    await mkdir(join(work, "messages", "20261001"), { recursive: true })
+    await mkdir(join(work, "mailboxes", "B"), { recursive: true })
+    await writeFile(join(work, "messages", "20261001", `${id}.json`), JSON.stringify({ boardVersion: 7, messageId: id, threadId: id, kind: "message", timestamp, from: "A", recipients: ["B"], replyExpected: true, priority: "normal", body }))
+    await writeFile(join(work, "mailboxes", "B", `${id}.json`), JSON.stringify({ receiptVersion: 1, messageId: id, recipient: "B", enqueuedAt: timestamp, state: "unread", seq: n, ...receipt }))
+  }
   await writeFile(join(home, "settings.json"), "{ \"readMax\": 5 }")
   return home
 }

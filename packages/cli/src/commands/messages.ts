@@ -1,64 +1,26 @@
 import { setTimeout as sleep } from "node:timers/promises"
 
-import { BOARD_VERSION } from "@ttt/board"
 import type {
-  ActorRef, AuditV1, BoardMessage, MessageHeaderV1, MessageReceipt, MessageViewV1, ReceiptViewV1, RegistrationV1, RequestV1, WaitDeadlineV1, WaitPolicyV1,
+  ActorRef, AuditV1, MessageHeaderV1, MessageViewV1, ReceiptViewV1, RegistrationV1, RequestV1, WaitDeadlineV1, WaitPolicyV1,
 } from "@ttt/board"
 
 import { CliError } from "../cli-error.ts"
 import type { Context, Executed } from "../context.ts"
 import { actorOf, adoptClaims, boundTeammate, directory, execute, openApi, placeholder, registrationOf, requestOf } from "../context.ts"
 
-/** The body text of a view: inline text, or the streamed bytes the daemon sent for its reference. */
-function bodyOf(view: MessageViewV1 | MessageHeaderV1, bodies: Map<string, string>): string {
-  if (!("body" in view)) return view.preview
-  return view.body.kind === "inline" ? view.body.text : bodies.get(view.messageId) ?? ""
-}
+/** A message as the renderers show it: teammates labelled for the caller and the body text resolved. */
+export type ShownMessage = Omit<MessageViewV1, "sender" | "recipients" | "body"> & { from: string; recipients: string[]; body: string }
 
-/** Adapter to the existing renderers; one behavior lives in the formatters, not here. */
 /** A teammate as the caller names it: NAME in the caller's session, SESSION:NAME from another one. */
 export function labelOf(view: { session: string; teammate: string }, session: string): string {
   return view.session.toLowerCase() === session.toLowerCase() ? view.teammate : `${view.session}:${view.teammate}`
 }
 
-export function toBoardMessage(view: MessageViewV1 | MessageHeaderV1, bodies: Map<string, string>, session: string): BoardMessage {
-  return {
-    boardVersion: BOARD_VERSION,
-    messageId: view.messageId,
-    threadId: view.threadId,
-    kind: view.kind,
-    timestamp: view.timestamp,
-    from: labelOf(view.sender, session),
-    recipients: view.recipients.map((recipient) => labelOf(recipient, session)),
-    ...(view.inReplyTo === null ? {} : { inReplyTo: view.inReplyTo }),
-    replyExpected: view.replyExpected,
-    priority: view.priority,
-    ...(view.replaceKey === null ? {} : { replaceKey: view.replaceKey }),
-    ...(view.subject === null ? {} : { subject: view.subject }),
-    ...(view.expiresAt === null ? {} : { expiresAt: view.expiresAt }),
-    body: bodyOf(view, bodies),
-  }
-}
-
-export function toReceipt(view: ReceiptViewV1, recipient: string): MessageReceipt {
-  return {
-    receiptVersion: 1,
-    messageId: view.messageId,
-    recipient,
-    enqueuedAt: view.enqueuedAt,
-    state: view.state,
-    ...(view.seq === null ? {} : { seq: view.seq }),
-    ...(view.notifiedAt === null ? {} : { notifiedAt: view.notifiedAt }),
-    ...(view.readAt === null ? {} : { readAt: view.readAt }),
-    ...(view.ackedAt === null ? {} : { ackedAt: view.ackedAt }),
-    ...(view.ackNote === null ? {} : { ackNote: view.ackNote }),
-    ...(view.supersededAt === null ? {} : { supersededAt: view.supersededAt }),
-    ...(view.supersededBy === null ? {} : { supersededBy: view.supersededBy }),
-    ...(view.cancelledAt === null ? {} : { cancelledAt: view.cancelledAt }),
-    ...(view.cancelledBy === null ? {} : { cancelledBy: view.cancelledBy }),
-    ...(view.readBy === null ? {} : { readBy: view.readBy }),
-    ...(view.ackedBy === null ? {} : { ackedBy: view.ackedBy }),
-  }
+/** Labels a view for `session`; the body is inline text, the streamed bytes for its reference, or the header preview. */
+export function shown(view: MessageViewV1 | MessageHeaderV1, bodies: Map<string, string>, session: string): ShownMessage {
+  const { sender, recipients, ...rest } = view
+  const body = !("body" in view) ? view.preview : view.body.kind === "inline" ? view.body.text : bodies.get(view.messageId) ?? ""
+  return { ...rest, from: labelOf(sender, session), recipients: recipients.map((recipient) => labelOf(recipient, session)), body }
 }
 
 export function auditOf(ctx: Context): AuditV1 {
@@ -139,7 +101,7 @@ async function concreteActor(ctx: Context): Promise<ActorRef> {
 }
 
 /** Poll the linked read until mail arrives or the frozen deadline passes. */
-export async function waitForArrival(ctx: Context, waitId: string, deadline: WaitDeadlineV1, max: number, audit: AuditV1): Promise<BoardMessage[] | null> {
+export async function waitForArrival(ctx: Context, waitId: string, deadline: WaitDeadlineV1, max: number, audit: AuditV1): Promise<ShownMessage[] | null> {
   for (;;) {
     let executed: Executed
     try {
@@ -150,7 +112,7 @@ export async function waitForArrival(ctx: Context, waitId: string, deadline: Wai
     }
     const data = (executed.outcome.result as { data: { items: { message: MessageViewV1; receipt: ReceiptViewV1 }[]; empty: boolean } }).data
     await executed.complete()
-    if (!data.empty) return data.items.map((item) => toBoardMessage(item.message, executed.bodies, ctx.session))
+    if (!data.empty) return data.items.map((item) => shown(item.message, executed.bodies, ctx.session))
     const left = deadline.wallMs - Date.now()
     if (left <= 0) return null
     await sleep(Math.min(left, 250))

@@ -8,8 +8,7 @@ import { join, relative } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { crc32, inflateRawSync } from "node:zlib"
 import { afterAll, test, vi } from "vitest"
-import { Board, ForceRefusedError, ImportStoreError, MessageKind, MessagePriority, ReceiptState, openReader, openWriter } from "@ttt/board"
-import type { SendOptions } from "@ttt/board"
+import { ForceRefusedError, ImportStoreError, ReceiptState, openReader, openWriter } from "@ttt/board"
 
 import { cleanupLegacy } from "../src/legacy/cleanup.ts"
 import { legacySourceDigest } from "../src/legacy/digest.ts"
@@ -19,55 +18,52 @@ import { importBoards } from "../src/import.ts"
 
 const scratch = await mkdtemp(join(tmpdir(), "ttt-import-"))
 afterAll(async() => { await rm(scratch, { recursive: true, force: true }) })
-const NORMAL: SendOptions = { kind: MessageKind.Message, priority: MessagePriority.Normal, replyExpected: true }
-const LOCK = { timeoutMs: 2_000, staleMs: 60_000 }
 const NOW = "2026-10-24T00:00:00.000Z"
 const sha = (bytes: string | Buffer): string => createHash("sha256").update(bytes).digest("hex")
+const at = (n: number): string => new Date(Date.parse("2026-10-01T12:00:00.000Z") + n * 1000).toISOString()
+let next = 0x10
 
 const digests = async(root: string): Promise<Map<string, string>> => new Map(await Promise.all((await readdir(root, { recursive: true, withFileTypes: true }))
   .filter((entry) => entry.isFile()).map(async(entry) => [relative(root, join(entry.parentPath, entry.name)), sha(await readFile(join(entry.parentPath, entry.name)))] as const)))
 
-/** Writes one hand-made v0.2.0 message and its receipt. */
-async function legacy(boards: string, session: string, n: number, from: string, to: string): Promise<void> {
-  const id = `ttt-20261001-120000-0000000${String(n)}`
-  const at = `2026-10-01T12:0${String(n)}:00.000Z`
-  await mkdir(join(boards, session, "messages", "20261001"), { recursive: true })
-  await writeFile(join(boards, session, "messages", "20261001", `${id}.json`), JSON.stringify({ boardVersion: 7, messageId: id, threadId: id,
-    kind: "message", timestamp: at, from, recipients: [to], replyExpected: true, priority: "normal", body: "hello" }))
-  await mkdir(join(boards, session, "mailboxes", to), { recursive: true })
-  await writeFile(join(boards, session, "mailboxes", to, `${id}.json`), JSON.stringify({ receiptVersion: 1, messageId: id, recipient: to, enqueuedAt: at, state: "unread" }))
+/** Writes one hand-made v0.2.0 message into a session folder plus an unread receipt per recipient; `receipts` overrides receipt fields. */
+async function put(session: string, from: string, recipients: string[], body: string, message: object = {}, receipts: Record<string, object> = {}): Promise<string> {
+  next += 1
+  const id = `ttt-20261001-120000-${next.toString(16).padStart(8, "0")}`
+  await mkdir(join(session, "messages", "20261001"), { recursive: true })
+  await writeFile(join(session, "messages", "20261001", `${id}.json`), JSON.stringify({ boardVersion: 7, messageId: id, threadId: id,
+    kind: "message", timestamp: at(next), from, recipients, replyExpected: true, priority: "normal", ...message, body }))
+  for (const to of recipients) {
+    await mkdir(join(session, "mailboxes", to), { recursive: true })
+    await writeFile(join(session, "mailboxes", to, `${id}.json`), JSON.stringify({ receiptVersion: 1, messageId: id, recipient: to, enqueuedAt: at(next), state: "unread", seq: next, ...receipts[to] }))
+  }
+  return id
 }
 
-async function history(): Promise<{ root: string; boards: string; work: Board; pruned: { lost: string; middle: string; replacement: string } }> {
+/** One v0.2.0 session holding every receipt state, replies whose parents were pruned, a TTL and a superseded status. */
+async function history(): Promise<{ root: string; boards: string; work: string }> {
   const root = await mkdtemp(join(scratch, "home-"))
   const boards = join(root, "boards")
-  const work = new Board({ sessionRoot: join(boards, "work"), notifySeconds: 0, lock: LOCK })
-  const actor = { window: "B-window", session: "work" }
-  const lost = await work.send("A", ["B"], "lost root", { ...NORMAL, subject: "  topic  " })
-  await work.ack("B", lost.message.messageId, "seen", actor)
-  await work.send("B", ["A"], "reply to a lost root", { ...NORMAL, kind: MessageKind.Reply, inReplyTo: lost.message.messageId })
-  const kept = await work.send("A", ["B"], "kept root", NORMAL)
-  const middle = await work.send("B", ["A"], "middle", { ...NORMAL, kind: MessageKind.Reply, inReplyTo: kept.message.messageId })
-  await work.ack("A", middle.message.messageId)
-  await work.send("A", ["B"], "tail", { ...NORMAL, kind: MessageKind.Reply, inReplyTo: middle.message.messageId })
-  await work.send("A", ["B", "C"], "old status", { ...NORMAL, replaceKey: "status", ttlMs: 60_000 })
-  const replacement = await work.send("A", ["C"], "new status", { ...NORMAL, replaceKey: "status", priority: MessagePriority.Urgent })
-  await work.ack("C", replacement.message.messageId)
-  await work.read("B", { max: 1, peek: false, latest: false, actor })
-  await work.prune({ olderThanMs: 0, dryRun: false })
-  const cancelled = await work.send("A", ["C"], "never mind", NORMAL)
-  await work.cancel(cancelled.message.messageId, "A", { window: "A", session: "work" })
-  const acked = await work.send("A", ["B", "C"], "keep first ACK facts", NORMAL)
-  await work.ack("C", acked.message.messageId, "first note", { window: "C-seat", session: "original" })
+  const work = join(boards, "work")
+  const by = (window: string, session = "work"): object => ({ window, session })
+  const [lost, middle, replacement] = ["f0", "f1", "f2"].map((n) => `ttt-20261001-120000-000000${n}`) as [string, string, string]
+  await put(work, "B", ["A"], "reply to a lost root", { kind: "reply", threadId: lost, inReplyTo: lost })
+  const kept = await put(work, "A", ["B"], "kept root", { subject: "  topic  " }, { B: { state: "read", readAt: at(40), readBy: by("B-window") } })
+  await put(work, "A", ["B"], "tail", { kind: "reply", threadId: kept, inReplyTo: middle })
+  await put(work, "A", ["B", "C"], "old status", { replaceKey: "status", expiresAt: at(90) }, { C: { state: "superseded", supersededAt: at(41), supersededBy: replacement } })
+  await put(work, "A", ["C"], "never mind", {}, { C: { state: "cancelled", cancelledAt: at(42), cancelledBy: by("A") } })
+  await put(work, "A", ["B", "C"], "keep first ACK facts", {}, { C: { state: "acked", ackedAt: at(43), ackNote: "first note", ackedBy: by("C-seat", "original") } })
+  await mkdir(join(work, "state"))
+  await writeFile(join(work, "state", "schema.json"), "{\"version\":7}")
   await writeFile(join(root, "settings.json"), "{ \"readMax\": 5 }")
-  return { root, boards, work, pruned: { lost: lost.message.messageId, middle: middle.message.messageId, replacement: replacement.message.messageId } }
+  return { root, boards, work }
 }
 
 test("ACC-28 import keeps every field and source byte, capitalizes/suffixes names, reports orphans and refuses bad input", async() => {
-  const { root, boards, pruned } = await history()
-  await legacy(boards, "demo", 1, "MIKE", "lead")
-  await legacy(boards, "demo", 2, "mike", "MIKE-1")
-  await legacy(boards, "DEMO", 3, "ttt", "TTT")
+  const { root, boards } = await history()
+  await put(join(boards, "demo"), "MIKE", ["lead"], "hello")
+  await put(join(boards, "demo"), "mike", ["MIKE-1"], "hello")
+  await put(join(boards, "DEMO"), "ttt", ["TTT"], "hello")
   await mkdir(join(boards, "demo", "mailboxes", "C"))
   await writeFile(join(boards, "demo", "mailboxes", "C", "ttt-20261001-120000-000000fe.json"), JSON.stringify({ receiptVersion: 1,
     messageId: "ttt-20261001-120000-000000fe", recipient: "C", enqueuedAt: "2026-10-01T12:00:00.000Z", state: "unread" }))
@@ -77,7 +73,6 @@ test("ACC-28 import keeps every field and source byte, capitalizes/suffixes name
     "orphan unread receipt; its message is missing, dropped (DEC-114)")
   const session: LegacyScan["sessions"][number] | undefined = scan.sessions.find((item) => item.messages.some((m) => m.body === "tail"))
   assert.ok(session)
-  for (const gone of Object.values(pruned)) assert.equal(session.messages.some((item) => item.messageId === gone), false)
   const projections: unknown[] = []
   for (const name of ["first.sqlite", "second.sqlite"]) {
     const imported = importBoards({ boardsRoot: boards, databasePath: join(root, name), now: NOW })
@@ -198,7 +193,7 @@ test("ACC-30 cleanup needs consent and unchanged sources; a corrupted ZIP stops 
   assert.deepEqual([declined.removed, declined.retained, /--cleanup/.test(declined.guidance)], [[], true, true])
   await rm(declined.backup?.path ?? "")
   assert.deepEqual(await digests(root), before)
-  await work.send("A", ["B"], "late arrival", NORMAL)
+  await put(work, "A", ["B"], "late arrival")
   assert.throws(() => cleanupLegacy(root, { ...options, now: NOW, consent: "yes" }), /sources changed after the import/)
   const after = await digests(root)
   const done = cleanupLegacy(root, { ...options, expectedSourceDigest: legacySourceDigest(boards).digest, now: NOW, consent: "yes" })

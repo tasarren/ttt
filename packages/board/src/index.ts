@@ -1,5 +1,3 @@
-export { Board } from "./board.ts"
-export type { SendOptions } from "./board.ts"
 export { createImportedStore, ForceRefusedError, ImportStoreError, inspectStore, rebuildImportedStore, replaceIncarnation, settleStore, snapshotStore } from "./database.ts"
 export type { ImportSeed } from "./database.ts"
 export { BoardDatabase, SCHEMA_DIGEST, SCHEMA_VERSION, StoreError, StoreErrorCode, openReader, openWriter } from "./database.ts"
@@ -7,7 +5,6 @@ export function isErrno(error: unknown, code: string): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === code
 }
 export {
-  BOARD_VERSION,
   MessageKind,
   MessagePriority,
   NAME_RE,
@@ -16,7 +13,6 @@ export {
   assertName,
   assertNewName,
 } from "./model.ts"
-export type { Actor, BoardMessage, MessageReceipt } from "./model.ts"
 export { MailboxOperations } from "./operations/mailbox.ts"
 export type { WaitContext } from "./operations/waits.ts"
 export type { ChatKind, WaitDeadlineV1, WaitPolicyV1 } from "./operations/boundary.ts"
