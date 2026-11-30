@@ -133,6 +133,22 @@ test("application frames replay exactly, refuse old incarnations and stale confi
     assert.deepEqual((await call(request))["result"], committed["result"], "the original still replays after a config change")
     c.end()
 
+    // Body and frame limits refuse one byte past; a slow reader holding a big result leaves control answerable.
+    const big = connect(home)
+    const bigCall = (frame: object): Promise<Record<string, unknown>> => { big.send({ callId: randomUUID(), ...frame }); return big.next() }
+    assert.equal((await bigCall(send(store, "x".repeat(1_048_576))))["outcome"], "committed")
+    assert.equal((await bigCall(send(store, "x".repeat(1_048_577))))["code"], "BODY_TOO_LARGE")
+    big.send({ callId: randomUUID(), ...send(store, ""), op: "read", input: { actor: BOB, max: 1000, latest: false, only: null, audit: null } })
+    await sleep(300)
+    const control = connect(home)
+    control.send({ v: 1, callId: randomUUID(), op: "status" })
+    assert.equal((await control.next())["state"], "ready", "control answers while the slow socket holds a result")
+    control.end()
+    big.end()
+    const oversized = send(store, "y")
+    const frame = await once(home, { ...oversized, input: { ...oversized.input, subject: "s".repeat(7_000_000) } })
+    assert.equal(frame["code"], "FRAME_TOO_LARGE", JSON.stringify(frame).slice(0, 400))
+
     const bad = connect(home)
     bad.send(Buffer.from([0xc3, 0x28, 10]))
     assert.equal((await bad.next())["code"], "INVALID_UTF8")
@@ -141,29 +157,12 @@ test("application frames replay exactly, refuse old incarnations and stale confi
   } finally { await dispose(home) }
 })
 
-test("body and frame limits refuse one byte past, and a slow reader leaves control answerable", async() => {
-  const { home, incarnation } = await seededHome()
-  try {
-    const ready = status(await ttt(home, "daemon", "start"))
-    const store = { incarnation, configRevision: ready.configRevision }
-    const c = connect(home)
-    const call = (frame: object): Promise<Record<string, unknown>> => { c.send({ callId: randomUUID(), ...frame }); return c.next() }
-    assert.equal((await call(send(store, "x".repeat(1_048_576))))["outcome"], "committed")
-    assert.equal((await call(send(store, "x".repeat(1_048_577))))["code"], "BODY_TOO_LARGE")
-    const oversized = send(store, "y")
-    const frame = await call({ ...oversized, input: { ...oversized.input, subject: "s".repeat(7_000_000) } })
-    assert.equal(frame["code"], "FRAME_TOO_LARGE", JSON.stringify(frame).slice(0, 400))
-    const read = { v: 1, inputVersion: 1, resultVersion: 1, requestId: randomUUID(), incarnation, configRevision: store.configRevision,
-      caller: { mode: "explicit" }, op: "read", input: { actor: BOB, max: 1000, latest: false, only: null, audit: null } }
-    c.send({ callId: randomUUID(), ...read })
-    await sleep(300)
-    const fresh = connect(home)
-    fresh.send({ v: 1, callId: randomUUID(), op: "status" })
-    assert.equal((await fresh.next())["state"], "ready", "control answers while the slow socket holds a result")
-    fresh.end()
-    c.end()
-  } finally { await dispose(home) }
-})
+/** One frame on its own socket; the socket closes after the answer. */
+async function once(home: string, frame: object): Promise<Record<string, unknown>> {
+  const socket = connect(home)
+  socket.send({ callId: randomUUID(), ...frame })
+  try { return await socket.next() } finally { socket.end() }
+}
 
 test("a writer killed while committing leaves no partial message or receipt", async() => {
   const fixture = new URL("./fixtures/commit-storm.mjs", import.meta.url).href
@@ -178,11 +177,9 @@ test("a writer killed while committing leaves no partial message or receipt", as
       const db = new DatabaseSync(join(home, "ttt.sqlite"))
       const count = (query: string): number => (db.prepare(query).get() as { n: number }).n
       try {
-        assert.equal(count("select count(*) as n from messages"), count("select count(*) as n from threads"))
-        assert.equal(count("select count(*) as n from messages"), count("select count(*) as n from operation_results"))
-        assert.equal(count(`select count(*) as n from messages m where
-          (select count(*) from message_recipients a where a.message_id = m.id) <>
-          (select count(*) from receipts r where r.message_id = m.id)`), 0, `attempt ${attempt}`)
+        const messages = count("select count(*) as n from messages")
+        assert.deepEqual([count("select count(*) as n from threads"), count("select count(*) as n from operation_results"), count(`select count(*) as n from messages m
+          where (select count(*) from message_recipients a where a.message_id = m.id) <> (select count(*) from receipts r where r.message_id = m.id)`)], [messages, messages, 0], `attempt ${attempt}`)
       } finally { db.close() }
     } finally { await rm(home, { recursive: true, force: true }) }
   }
@@ -235,15 +232,13 @@ test("a corrupted stream chunk is refused before any result is reported", async(
       while (at >= 0) {
         const line = pending.slice(0, at)
         pending = pending.slice(at + 1)
-        try {
-          const frame = JSON.parse(line) as { kind?: string; data?: string }
-          if (frame.kind === "result-chunk" && typeof frame.data === "string") {
-            const bytes = Buffer.from(frame.data, "base64")
-            bytes[0] = (bytes[0] ?? 0) ^ 0xff
-            frame.data = bytes.toString("base64")
-            client.write(`${JSON.stringify(frame)}\n`)
-          } else client.write(`${line}\n`)
-        } catch { client.write(`${line}\n`) }
+        const frame = JSON.parse(line) as { kind?: string; data?: string }
+        if (frame.kind === "result-chunk" && typeof frame.data === "string") {
+          const bytes = Buffer.from(frame.data, "base64")
+          bytes[0] = (bytes[0] ?? 0) ^ 0xff
+          frame.data = bytes.toString("base64")
+        }
+        client.write(`${JSON.stringify(frame)}\n`)
         at = pending.indexOf("\n")
       }
     })
