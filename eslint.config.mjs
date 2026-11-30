@@ -77,8 +77,8 @@ export default defineConfig(
       "**/dist/**",
       "**/node_modules/**",
       "**/*.tsbuildinfo",
-      ".orchestrator/*",
-      "!.orchestrator/scripts/",
+      // Maintenance and lab scripts run (CI, container, verification) but are not linted.
+      ".orchestrator/**",
       "**/docs/**",
       // Predecessor single-file prototype, kept as reference; not part of the build.
       "talk-to-teammate.ts",

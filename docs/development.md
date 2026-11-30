@@ -132,7 +132,7 @@ pnpm ttt --help      # run the CLI from source
 
 ## Dev loop
 
-Reusable maintenance and verification scripts live in `.orchestrator/scripts/`. Scratch files,
+Reusable maintenance and verification scripts live in `.orchestrator/scripts/`; they run in CI and the container but eslint ignores all of `.orchestrator/`. Scratch files,
 audit logs, downloads, and disposable checkouts belong in the ignored `.orchestrator/tmp/` directory.
 Release roadmaps live in `.orchestrator/plans/`. Record user-facing changes in root `CHANGELOG.md`.
 CI uses the same multi-stage Docker verification as local release checks: Node `26.12.1`, pnpm
