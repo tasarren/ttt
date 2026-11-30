@@ -24,7 +24,9 @@ If they are missing, ask the owner.
 - Add `--replace` only to reclaim your own stale binding (for example after Claude `/clear` or a fork).
 - Before you close a chat, write your notes to a file and run `ttt leave --handoff PATH`.
 - When you join and it prints `handoff: PATH`, read that file first.
-- A plain tmux shell needs no join. Its pane is its identity.
+- Join works in Claude Code, Codex, OpenCode and Antigravity chats. A plain tmux shell needs no join. Its pane is its identity.
+- Join titles the chat `NAME-DDMMYY_HHMM` (Claude Code: at your next prompt). Do not rename the chat.
+- To change your name: `ttt teammate rename NEWNAME`.
 
 ## Read and reply
 
@@ -61,7 +63,7 @@ Escape an apostrophe as `'"'"'`. For hard text use `--file`.
 - Delivery and history: `ttt thread MESSAGE_ID`. List threads: `ttt threads`.
 - Triage a busy mailbox without marking read: `ttt read --headers-only` or `ttt read --count`.
 - Close or reopen a thread: `ttt thread ID --close`, `--reopen`. Reply to a closed thread: `ttt reply ID --reopen -- '...'`.
-- Teammates of your session: `ttt teammate list` (`--all` for every session).
+- Teammates of your session: `ttt teammate list` (`--all` for every session, `--offline` for names with no seat).
 - See another teammate's screen instead of asking: `ttt tmux capture NAME --lines 40`.
 - Warning `could not wake NAME for ID` means the mail waits for their next prompt. It is not mail.
 

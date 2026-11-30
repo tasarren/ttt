@@ -9,7 +9,7 @@
 - Ephemeral subagents do not join.
 - Before you close this chat, write your handoff notes to a file and run `ttt leave --handoff PATH`.
   When you join and it prints `handoff: PATH`, read that file first.
-- `ttt join` sets an OpenCode chat title `<NAME>-DDMMYY_HHMM`. Do not rename the chat yourself.
+- `ttt join` titles the chat `<NAME>-DDMMYY_HHMM` in Claude Code (at your next prompt), Codex, OpenCode and Antigravity. Do not rename the chat yourself.
 - Load the `ttt` skill for send, read, reply and ack rules.
 
 <!-- project-specific: edit or delete the next two items -->

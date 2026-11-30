@@ -23,8 +23,8 @@ ttt send CODER -- Review task AE2-001 and reply when done.
 
 ## Install
 
-Prerequisites for this checkout: Node.js 26.12.1 or newer, tmux. The 0.2.1 package raises the
-Node.js minimum from 24.11 for the bundled SQLite runtime.
+Prerequisites for this checkout: Node.js 26.12.1 or newer (the bundled SQLite runtime needs it) and
+tmux 3.2 or newer.
 
 From the registry (no checkout needed):
 
@@ -62,7 +62,7 @@ node packages/cli/dist/ttt.mjs --help
 ```
 
 `pnpm pack` (at the root or in `packages/cli`) writes `packages/cli/tasarren-ttt-VERSION.tgz`, installable
-with `pnpm add -g ./packages/cli/tasarren-ttt-VERSION.tgz`. The tarball has with one `ttt` bin at `dist/ttt.mjs`, an internal
+with `pnpm add -g ./packages/cli/tasarren-ttt-VERSION.tgz`. The tarball has one `ttt` bin at `dist/ttt.mjs`, an internal
 `dist/database.mjs` module, the daemon worker `dist/daemon-worker.mjs`, a shared `dist/database2.mjs` chunk and
 generated SQL/snapshot files under `migrations/`. Keep the complete package
 directory together; copying only `ttt.mjs` does not include the store resources. The internal module is
@@ -82,14 +82,14 @@ unreachable or incompatible owner is reported, never replaced or killed from a P
 shutdown timeout does not prove the owner stopped. The daemon log lives at `TTT_HOME/logs/daemon.log`.
 
 The internal daemon transport serves versioned mailbox operations and observations with bounded queues,
-exact replay and validated body streams. Its SQLite schema has eleven tables, including an offline-import
-provenance ledger. The `@ttt/migrations` library can create an imported store atomically from validated JSON
-history while preserving source files. Public message and migration command cutover follows separately;
-see [development](docs/development.md) for the current library boundaries.
+exact replay and validated body streams. Its SQLite schema (version 8) has eighteen tables, including an
+offline-import provenance ledger. The `@ttt/migrations` library creates an imported store atomically from
+validated JSON history while preserving source files; `ttt migrate` runs it. See
+[development](docs/development.md) for the library boundaries.
 
 ### Durable recovery
 
-The development CLI can inspect and retry immutable SQLite request envelopes under
+`ttt recover` can inspect and retry immutable SQLite request envelopes under
 `TTT_HOME/recovery/<incarnation>/<request-id>.json`:
 
 ```sh
@@ -101,8 +101,8 @@ ttt recover retry REQUEST_ID --incarnation INCARNATION_ID
 List reads local files only. Show inspects an already reachable daemon without starting one or changing
 receipts. Missing server results do not prove an earlier request was never committed. Retry requires the
 original validated local envelope, keeps its exact input and key, and may start the daemon. It accepts no
-replacement body, target or acting identity. Ordinary message commands keep their own local evidence
-until their envelope publishing is wired; `recover` covers envelopes that exist.
+replacement body, target or acting identity. Ordinary message commands keep their own local evidence;
+`recover` covers the envelopes that exist.
 
 Output uses JSON records, with optional body-chunk records before the final validated result. Chunks alone
 do not establish complete output. Failed output keeps recovery evidence. Exit 3 reports unresolved outcome,
@@ -251,7 +251,7 @@ A Claude Code, Codex, OpenCode v2 or Antigravity CLI (`agy`) chat, or a plain sh
    `/clear` and forks start a new session ID, so run `ttt join --name NAME --replace` there;
    `--resume` keeps the ID and the binding.
 4. Before you close a chat, run `ttt leave [--handoff PATH]`. Its chat and pane bindings end, the pane
-   loses its `@ttt_agent` stamp, and the teammate keeps its name and mail. It prints `left S:N`.
+   loses its `@ttt_agent` stamp, and the teammate keeps its name and mail. It prints `left S:N` (`left S:N (handoff PATH)` with `--handoff`).
    `PATH` must exist; TTT stores its absolute path and never reads the file. The next join that binds
    the teammate prints `handoff: PATH` once (`(missing)` when the file is gone). Claude Code's
    `SessionEnd` hook ends only the chat binding: the pane and the handoff stay.
@@ -359,10 +359,9 @@ sequenceDiagram
   end
 ```
 
-On start, the daemon upgrades v0.2.3 stores to schema 6. It keeps chat bindings but does not fill their
+On start, the daemon upgrades older stores to schema 8. It keeps chat bindings but does not fill their
 wake routes. From each existing supported chat, run `ttt join SESSION --name NAME` with its current
-session and teammate name. A bare `ttt join` only reports the existing binding. Use the explicit command
-again if the route address changes.
+session and teammate name. Use the explicit command again if the route address changes.
 
 An OpenCode chat can still join if no service registration serves it. `ttt join` prints
 `no OpenCode service registration serves this chat; it gets no native wake`.
@@ -449,7 +448,7 @@ Ways to check what happened to something you sent, or to look at another agent's
 | `ttt teammate list [--session S \| --all] [--offline] [--json]` | Teammates with an active pane or chat binding in your session (`--session S`: another one; `--all`: every session, with a `SESSION` column; `--offline`: also names with no seat): `NAME  HARNESS  WINDOW`. No row prints `no joined teammates; ttt teammate list --offline shows names with no seat`. HARNESS is the joined chat's kind, WINDOW the window of the teammate's live pane on this tmux server; else `-`. Without tmux, or with it disabled, WINDOW is `-`, never an error. `--json` prints `[{session,name,harness,window}]` with `null` for `-`. Read-only. |
 | `ttt teammate rename NEWNAME` | Rename yourself only. Your ID, mail, threads and bindings stay. If your teammate has a live pane on this tmux server (also when you rename from a joined chat), its stamp takes the new name, and its window too when the window carries the old name. Otherwise ttt makes no tmux call, prints `# no live tmux pane to update` and exits 0; a chat-only teammate never touches any pane. You cannot rename another teammate. Your previous name stays reserved: sending to it fails `RENAMED: OLD is now NEW (ID)` and sends nothing. A current or previous name of another teammate in the session fails `IDENTITY_CONFLICT`. You may take back your own previous name; after a second rename the oldest name is free. Renaming to your current name changes nothing. If the window rename fails after the commit, the rename stays and the error is reported. |
 | `ttt join [SESSION] [--name NAME] [--replace] [--harness claude\|codex\|opencode\|antigravity]` | Bind this chat to a teammate; see [Join a chat](#join-a-chat). Prints `joined as S:T` (`already joined as S:T` on a repeat). A plain shell with no chat ID also gets `export TTT_CHAT=<id>`. Several chat IDs without `--harness`: exit 2. |
-| `ttt leave [--handoff PATH]` | End this teammate's chat and pane bindings; see [Join a chat](#join-a-chat). Prints `left S:N`; the next join prints `handoff: PATH`. A missing `PATH`: exit 2. |
+| `ttt leave [--handoff PATH]` | End this teammate's chat and pane bindings; see [Join a chat](#join-a-chat). Prints `left S:N`, plus `(handoff PATH)` with `--handoff`; the next join prints `handoff: PATH`. A missing `PATH`: exit 2. |
 | `ttt setup [claude\|codex\|opencode\|antigravity] [--project] [--remove]` (admin) | Add or remove TTT entries. No harness: every installed harness (`skipped NAME: not installed` for others), or all four with `--project`. `--project` writes at the top folder of the current git checkout. Entries: three hooks for Claude Code, one hook for Codex, a plugin entry for OpenCode, or a `ttt` hook group for Antigravity CLI. The OpenCode entry names a copy at `<TTT_HOME>/opencode-plugin`, so upgrades keep it valid; entries from earlier setups are replaced. Prints `updated PATH` or `unchanged` (`unchanged PATH` per harness with no harness given). Refuses a file it cannot parse. Claude `--remove` also deletes `<TTT_HOME>/wake/`, even if no settings changed or `--project` is set. |
 | `ttt hook claude\|codex\|antigravity` (hook JSON on stdin) / `ttt hook opencode SESSION_ID` | Prompt hook commands, not for manual use. Print unread notices and sender warnings for the joined chat or pane, or a join reminder for an unjoined chat. Exit 0. |
 | `ttt hook claude --watch` / `ttt hook claude --wake` | Claude Code hook commands, not for manual use. See [Join a chat](#join-a-chat) for their events, output, and exit codes. |
@@ -609,7 +608,7 @@ vocabulary (agent, seat, scratch name) is stated in
 | `tmux.badges` | boolean | `true` | Mirror unread counts into the `@ttt_unread` window option after each command. |
 | `wake.enabled` | boolean | `true` | Set to `false` to disable native wake and sender warnings for this TTT home. This does not disable pane delivery or prompt hooks. |
 | `wake.warnSeconds` | integer 10–86,400 | `300` | Minimum age in seconds for a [sender warning](#sender-warnings) when an unread message has no accepted wake or pane paste. |
-| `harnesses` | object | absent | The harnesses `open` may start. Absent: every shipped preset (`claude`, `opencode`, `opencode2`, `codex`) is allowed and none is the default. Present: only declared names are allowed. Per entry: `bin` (string, default the preset's command; required without a preset), `ready` (string regex, default the preset's regex; required without a preset; invalid -> exit 2, `harnesses.NAME.ready is not a valid regular expression: ...`), `default` (boolean; exactly one true, else exit 2, `harnesses: 0 marked default; set harnesses.NAME.default to true on one of them` or `harnesses: 2 marked default: claude, codex; only one may be`), `limited` (string regex, placeholder: a screen line meaning the harness is out of tokens; no preset ships one yet and nothing matches against it). Unknown key -> `unknown setting "harnesses.claude.foo"`. Empty object -> `harnesses declares nothing; remove the section to allow the shipped presets`. Overriding `ready` drops the preset's note. |
+| `harnesses` | object | absent | The harnesses `ttt tmux create --harness` may start. Absent: every shipped preset (`claude`, `opencode`, `opencode2`, `codex`) is allowed and none is the default. Present: only declared names are allowed. Per entry: `bin` (string, default the preset's command; required without a preset), `ready` (string regex, default the preset's regex; required without a preset; invalid -> exit 2, `harnesses.NAME.ready is not a valid regular expression: ...`), `default` (boolean; exactly one true, else exit 2, `harnesses: 0 marked default; set harnesses.NAME.default to true on one of them` or `harnesses: 2 marked default: claude, codex; only one may be`), `limited` (string regex, placeholder: a screen line meaning the harness is out of tokens; no preset ships one yet and nothing matches against it). Unknown key -> `unknown setting "harnesses.claude.foo"`. Empty object -> `harnesses declares nothing; remove the section to allow the shipped presets`. Overriding `ready` drops the preset's note. |
 
 ## Sessions
 
@@ -635,6 +634,8 @@ like `ttt join`; `--session NAME` after the verb overrides it (`ttt tmux tree --
 | `ttt tmux save NAME [--force]` | Save the current session as layout `NAME` in the application store. Prints `saved N windows to layout NAME (revision R)`. Refuses to overwrite without `--force` (exit 1). |
 | `ttt tmux restore NAME [--name SESSION] [--cwd DIR]` | Create a detached session `SESSION` (default `NAME`), normalize it with the layout's profile (default `agents`) and build the layout's windows. Prints `ttt: session S set up with profile agents: N options pinned, hook after-new-window installed.`, `layout NAME: N windows created[, skipped X, Y]`, then `attach with: tmux attach -t S`, plus `note: ...` lines for assert-only options that are off-profile. `--cwd` overrides the layout's cwd. Errors: session exists (exit 1), bad name or unknown layout (exit 2). Any failure after the session was created kills the session again and exits 1. See [Layouts](#layouts) for board semantics. |
 | `ttt tmux layout list [--json]` | List saved layouts, one name per line (or a JSON array). Empty: `ttt: no layouts saved yet (ttt tmux save NAME).` |
+| `ttt tmux layout import PATH [--name NAME] [--force]`, `ttt tmux layout export NAME PATH [--force]` | Move a layout between a JSONC file and the application store. Import validates the file; export refuses an existing `PATH` without `--force`. |
+| `ttt tmux record import PATH [--force]`, `ttt tmux record export SESSION PATH [--force]` | Same for the session record (see [Tmux setup](#tmux-setup)). Export errors `no session record for SESSION` (exit 2) when none is stored. |
 | `ttt tmux tree [--json]` | Live session > window > pane view: `S $id [(attached)]`, then `  index:name @id [*]`, then `    index %id command cwd [agent=..., title=..., harness=..., dead, active]`. `--json` prints the `TreeSession` object. Needs `--session S` after the verb when run outside tmux. |
 | `ttt tmux doctor [--json] [--strict]` | Read-only check of a session against its profile. Lines `ok subject: detail`, `warn ...`, `FAIL ...`, each optionally followed by `fix: <command>`. Exit 1 on any FAIL; `--strict` also exits 1 on warn. |
 
@@ -694,11 +695,12 @@ Worth knowing:
 - If the binary moves after setup, new windows silently stay unnormalized; `doctor` reports FAIL,
   and the fix is a new session via `ttt session create --tmux` or `ttt tmux restore`.
 
-`session create --tmux` and `tmux restore` write a session record `~/.ttt/sessions/<S>/session.json` (`version`, `session`, `profile`,
-`hookBin`, `createdAt`, `layout` when the session was built from one) and stamps `@ttt_setup` on the
-session. The record lives outside the boards
-on purpose and is what `doctor` reads. Session options last for the session's lifetime; windows
-opened later are normalized by the hook.
+`session create --tmux` and `tmux restore` write a session record (`version`, `session`, `profile`,
+`hookBin`, `createdAt`, `layout` when the session was built from one) to the application store and stamp
+`@ttt_setup` on the session. `doctor` reads the record. `ttt tmux record export SESSION PATH [--force]` writes
+the stored JSONC text to a file; `ttt tmux record import PATH [--force]` validates a file and stores it
+under its session name. Session options last for the session's lifetime; windows opened later are
+normalized by the hook.
 
 ## Layouts
 
@@ -781,7 +783,7 @@ and hand-editable jsonc.
 
 ## Tmux commands
 
-Every tmux operation lives behind `ttt tmux`. `ttt tmux create --help` and `ttt tmux --help` work
+Every tmux operation lives behind `ttt tmux`. `ttt tmux --help` and `ttt tmux VERB --help` work
 without settings or a tmux session. Outside tmux, select the session with `--session S` after the
 verb; these commands never touch mailboxes.
 
@@ -891,7 +893,7 @@ ttt-...); answer first`. A plain `read --wait` never blocks anyone.
 For harnesses: a `--wait` call stays open for the whole wait. If your harness caps tool-call time
 below 300 seconds, pass a smaller `--timeout`.
 
-## Identity
+## Identity resolution
 
 ttt figures out who you are on its own from the `TMUX_PANE` environment variable tmux sets in every
 pane. It never walks the process tree: a harness service (OpenCode `serve --service`) runs every agent
