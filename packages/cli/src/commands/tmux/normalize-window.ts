@@ -6,7 +6,7 @@ import type { TmuxVerb } from "../../tmux-context.ts"
 import { generateWindowName } from "./names.ts"
 
 /** Stem of the name a hand-made window gets: `W-1`, `W-2`; visibly not a harness, nobody's chosen name. */
-export const FURNITURE_STEM = "W"
+const FURNITURE_STEM = "W"
 
 /** `W-N`: a window named by the hook, not by a person; the one kind `send --all` leaves out. */
 export function isScratchName(name: string): boolean {

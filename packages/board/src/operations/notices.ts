@@ -118,7 +118,7 @@ export type DeliveryJob =
   /** Active tmux seats and agy chats with their teammate names, for the daemon's closed-seat sweep. */
   | { op: "seats" }
 /** A routed chat binding: its kind, chat ID and stored route address (REQ-37). */
-export type DeliveryWake = { kind: string; chat: string; route: string }
+type DeliveryWake = { kind: string; chat: string; route: string }
 /**
  * One claimed attempt: the chat to wake and/or the exact pane seat, referenced message IDs and the summary.
  * `bindingId` is the chat binding when `wake` is set, else the pane binding.

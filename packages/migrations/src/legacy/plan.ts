@@ -8,7 +8,7 @@ export interface NameAssignment {
   reason: string
 }
 
-export interface TeammatePlan {
+interface TeammatePlan {
   session: string
   teammates: NameAssignment[]
 }

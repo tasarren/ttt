@@ -81,7 +81,7 @@ async function savePane(pane: TreePane, window: TreeWindow, harnesses: HarnessSe
 }
 
 /** One `ps` row: pid, its parent, and the full command line. */
-export interface PsRow {
+interface PsRow {
   pid: number
   ppid: number
   args: string
@@ -138,7 +138,7 @@ export function descendantCommand(rows: PsRow[], panePid: number, selfPid: numbe
  * alone is the shell. A wrong label only re-stamps `@ttt_harness` (the relaunch is always
  * the verbatim line, reviewable via `source: "tree"`).
  */
-export function harnessName(args: string, harnesses: HarnessSettings): string | undefined {
+function harnessName(args: string, harnesses: HarnessSettings): string | undefined {
   const bases = args.split(/\s+/).filter((token) => token !== "" && !token.startsWith("-")).map((token) =>
     basename(token).toLowerCase().replace(/\.[a-z0-9]+$/, ""),
   )

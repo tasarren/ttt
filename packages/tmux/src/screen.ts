@@ -27,10 +27,10 @@ export interface WaitForResult {
 }
 
 /** How long one quiet sample lasts, how many steady samples open the gate, and the wait cap. */
-export const QUIET_SAMPLE_MS = 250
-export const QUIET_SAMPLES = 8
-export const QUIET_LINES = 60
-export const QUIET_CAP_MS = 15_000
+const QUIET_SAMPLE_MS = 250
+const QUIET_SAMPLES = 8
+const QUIET_LINES = 60
+const QUIET_CAP_MS = 15_000
 
 /** Reading and waiting on what a pane shows, plus client-facing notices. */
 export class Screen {

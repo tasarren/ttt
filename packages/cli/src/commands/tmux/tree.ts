@@ -14,7 +14,7 @@ export const tree: TmuxVerb = async(argv, ctx) => {
   process.stdout.write(values.json ? `${JSON.stringify(found, null, 2)}\n` : formatTree(found))
 }
 
-export function formatTree(session: TreeSession): string {
+function formatTree(session: TreeSession): string {
   const lines = [`${session.name} ${session.id}${session.attached ? " (attached)" : ""}`]
   for (const window of session.windows) {
     lines.push(`  ${window.index}:${window.name} ${window.id}${window.active ? " *" : ""}`)

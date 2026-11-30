@@ -84,7 +84,7 @@ function cursor(value: unknown, cancel: boolean): BulkCursorV1 | null {
   return { rootRequestId: uuid(o["rootRequestId"]), upper, after: { storeSeq: sequence(after["storeSeq"], 1, upper), position: sequence(after["position"]) } }
 }
 
-export function waitDeadline(value: unknown): WaitDeadlineV1 {
+function waitDeadline(value: unknown): WaitDeadlineV1 {
   const o = parseObject(value, ["bootId", "uptimeMs", "wallMs"])
   return { bootId: text(o["bootId"]), uptimeMs: sequence(o["uptimeMs"]), wallMs: sequence(o["wallMs"]) }
 }

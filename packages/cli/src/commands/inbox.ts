@@ -20,7 +20,7 @@ interface PeekData {
   cancelled: number
 }
 
-export async function queryPeek(ctx: Context, options: { max: number; latest: boolean; headersOnly: boolean }): Promise<PeekData | null> {
+async function queryPeek(ctx: Context, options: { max: number; latest: boolean; headersOnly: boolean }): Promise<PeekData | null> {
   const actor = await actorOfOptional(ctx)
   if (actor === null) return null
   return query<PeekData>(ctx, { op: "peek", input: { actor, max: options.max, latest: options.latest, only: null,
@@ -264,7 +264,7 @@ function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`
 }
 
-export function previewBody(body: string, maxChars = 120): string {
+function previewBody(body: string, maxChars = 120): string {
   const first = body.split("\n").map((line) => line.trim()).find((line) => line !== "") ?? ""
   return first.length > maxChars ? `${first.slice(0, maxChars)}…` : first
 }
@@ -290,11 +290,11 @@ function emptyLine(extraInfo?: string): string {
   return extraInfo ? `ttt: no unread messages (${extraInfo}).` : "ttt: no unread messages."
 }
 
-export function cancelledNote(cancelled: number): string | undefined {
+function cancelledNote(cancelled: number): string | undefined {
   return cancelled > 0 ? `${cancelled} cancelled` : undefined
 }
 
-export function formatHeaders(messages: BoardMessage[], remaining: number, extraInfo?: string): string {
+function formatHeaders(messages: BoardMessage[], remaining: number, extraInfo?: string): string {
   if (messages.length === 0) return emptyLine(extraInfo)
   const lines = [`ttt: ${plural(messages.length, "message")} (headers; still unread)`]
   messages.forEach((message, index) => {
@@ -356,14 +356,14 @@ function receiptLinesOf(message: BoardMessage, receipts: MessageReceipt[]): stri
   return lines
 }
 
-export function topicOf(root: BoardMessage, subject: string | null = null): string {
+function topicOf(root: BoardMessage, subject: string | null = null): string {
   const title = subject ?? root.subject ?? null
   if (title !== null) return title
   const preview = previewBody(root.body, 80)
   return preview === "" ? "untitled" : `untitled: ${preview}`
 }
 
-export function formatThread(messages: BoardMessage[], members: string[], subject: string | null, state: string, receipts: Map<string, string[]>): string {
+function formatThread(messages: BoardMessage[], members: string[], subject: string | null, state: string, receipts: Map<string, string[]>): string {
   const first = messages[0]
   if (!first) return "ttt: empty thread."
   const lines = [`thread ${first.threadId} (${plural(messages.length, "message")}) topic: ${topicOf(first, subject)} state: ${state} members: ${members.join(", ")}`,
@@ -376,7 +376,7 @@ export function formatThread(messages: BoardMessage[], members: string[], subjec
   return lines.join("\n")
 }
 
-export function formatThreadHeaders(messages: BoardMessage[], members: string[], subject: string | null = null, state = "open"): string {
+function formatThreadHeaders(messages: BoardMessage[], members: string[], subject: string | null = null, state = "open"): string {
   const first = messages[0]
   if (!first) return "ttt: empty thread."
   const lines = [`thread ${first.threadId} (${plural(messages.length, "message")}) topic: ${topicOf(first, subject)} state: ${state} members: ${members.join(", ")} (headers)`]

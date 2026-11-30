@@ -18,7 +18,7 @@ function sessionDescriptor(evidence: TmuxEvidenceV1): string {
 }
 
 /** One exact verified seat, scoped by the server generation and the session object. */
-export function paneDescriptor(evidence: TmuxEvidenceV1): string {
+function paneDescriptor(evidence: TmuxEvidenceV1): string {
   return canonicalJson({ version: 1, kind: RuntimeBindingKind.Tmux, server: evidence.server, session: evidence.session, pane: evidence.pane })
 }
 
@@ -67,7 +67,7 @@ function sessionBindingMatches(binding: typeof tmuxSessionBindings.$inferSelect 
  * Read-only claim resolution: the exact active pane binding wins over any label. Null means the claim
  * has no current identity, so a retained result must not replay under it.
  */
-export function findRegistration(tx: BoardTransaction, claim: RegistrationClaimV1): ActorRef | null {
+function findRegistration(tx: BoardTransaction, claim: RegistrationClaimV1): ActorRef | null {
   const binding = activePaneBinding(tx, paneDescriptor(claim.evidence))
   if (binding === undefined) return null
   const teammate = teammateById(tx, binding.teammateId)
@@ -197,7 +197,7 @@ function releaseClosedPanes(tx: BoardTransaction, sessionId: string, evidence: T
  * Resolves the caller's verified seat or creates its teammate in the same transaction. A live or
  * uncertain conflicting binding is never stolen, and a pane move never transfers a mailbox.
  */
-export function resolveRegistration(tx: BoardTransaction, claim: RegistrationClaimV1, now: string, create: boolean): ResolvedRegistration | null {
+function resolveRegistration(tx: BoardTransaction, claim: RegistrationClaimV1, now: string, create: boolean): ResolvedRegistration | null {
   if (!create) {
     const actor = findRegistration(tx, claim)
     return actor === null ? null : { actor, created: false }

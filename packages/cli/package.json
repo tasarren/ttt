@@ -37,7 +37,6 @@
     "postpack": "rm -rf ./README.md ./LICENSE ./skills ./migrations",
     "test": "vitest run --root ../.. --dir packages/cli/tests"
   },
-  "dependencies": {},
   "devDependencies": {
     "@ttt/board": "workspace:*",
     "@ttt/migrations": "workspace:*",

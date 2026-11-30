@@ -49,7 +49,7 @@ export interface MessagePayload {
 }
 
 /** Upper bound for `--ttl` (30 days, in seconds). */
-export const MAX_TTL_SECONDS = 2_592_000
+const MAX_TTL_SECONDS = 2_592_000
 
 /** Body precedence: words after `--`, else `--file PATH`, else stdin. */
 export async function readMessagePayload(

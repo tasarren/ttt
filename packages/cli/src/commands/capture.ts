@@ -98,7 +98,7 @@ function shaveEdges(line: string): string {
 }
 
 /** Keeps only lines containing `pattern` (substring match); undefined keeps everything. */
-export function filterLines(text: string, pattern: string | undefined): string {
+function filterLines(text: string, pattern: string | undefined): string {
   if (pattern === undefined) return text
   if (pattern === "") throw usageError("--grep pattern cannot be empty")
   const kept = text.split("\n").filter((line) => line.includes(pattern))

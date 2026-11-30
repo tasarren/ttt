@@ -65,7 +65,7 @@ Identity comes from "ttt join" (chat ID) or the registered tmux pane. Targets ar
 in another session. send --all reaches every seated teammate of your session except you and W-N names.
 Admin commands: ttt help admin. Settings: ~/.ttt/config.jsonc`
 
-export const ADMIN_USAGE = `ttt admin commands
+const ADMIN_USAGE = `ttt admin commands
 
   ttt setup [claude|codex|opencode|antigravity] [--project] [--remove]   install or remove the TTT hooks (none: all installed)
   ttt daemon start|status|stop|restart          shared SQLite owner lifecycle

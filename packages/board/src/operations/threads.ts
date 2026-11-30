@@ -51,7 +51,7 @@ type ThreadRow = {
   created_at: string; last_activity_at: string; message_count: number
 }
 
-export function identityById(tx: BoardTransaction, id: string): IdentityViewV1 {
+function identityById(tx: BoardTransaction, id: string): IdentityViewV1 {
   const row = tx.get<{ session_id: string; id: string; session: string; teammate: string }>(sql`select t.session_id, t.id, s.name as session, t.name as teammate
     from teammates t join sessions s on s.id = t.session_id where t.id = ${id}`)
   if (row === undefined) fail(OperationCode.IncompatibleResult, "missing teammate")
@@ -74,7 +74,7 @@ export function readThread(tx: BoardTransaction, id: string): ThreadSummaryV1 {
 }
 
 /** Participation is derived: a sender or recipient of any committed message in the thread. */
-export function isParticipant(tx: BoardTransaction, threadId: string, teammateId: string): boolean {
+function isParticipant(tx: BoardTransaction, threadId: string, teammateId: string): boolean {
   return tx.get(sql`select 1 from messages m where m.thread_id = ${threadId}
     and (m.sender_id = ${teammateId} or exists (select 1 from message_recipients a where a.message_id = m.id and a.teammate_id = ${teammateId}))
     limit 1`) !== undefined

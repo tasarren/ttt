@@ -10,9 +10,9 @@ import { SourceOutcome } from "./scan.ts"
  * Product ZIP32 limits, chosen from the measured legacy home (~24 KB, 19 receipts, FND-149) with a wide
  * margin for growth. They stay well below ZIP32's 4 GiB/65 535-entry ceilings, so the writer never guesses.
  */
-export const BACKUP_BYTES_LIMIT = 64 * 1024 * 1024
-export const BACKUP_ENTRY_LIMIT = 8192
-export const BACKUP_NAME_LIMIT = 1024
+const BACKUP_BYTES_LIMIT = 64 * 1024 * 1024
+const BACKUP_ENTRY_LIMIT = 8192
+const BACKUP_NAME_LIMIT = 1024
 const LEGACY_SETTINGS = ["settings.jsonc", "settings.json"] as const
 const UTF8_FLAG = 0x0800
 const HASH_CHUNK = 64 * 1024
@@ -140,7 +140,7 @@ function publishZip(home: string, entries: Entry[], now: string): { path: string
 }
 
 /** Compares the published bytes with the encoded archive; a changed byte or unusable method refuses. */
-export function assertArchiveEncoding(encoded: Buffer, published: Buffer): void {
+function assertArchiveEncoding(encoded: Buffer, published: Buffer): void {
   if (!published.equals(encoded)) throw new Error("backup refused: published archive differs from the encoded archive")
   const end = endRecord(encoded)
   const count = encoded.readUInt16LE(end + 10)
@@ -165,7 +165,7 @@ function endRecord(zip: Buffer): number {
 }
 
 /** Validates one archive entry name, used for every entry type before allocation. */
-export function assertBackupEntryName(name: string): void {
+function assertBackupEntryName(name: string): void {
   if (Buffer.byteLength(name) > BACKUP_NAME_LIMIT) throw new Error(`backup refused: entry name exceeds ${BACKUP_NAME_LIMIT} bytes: ${name}`)
   const control = /\p{Cc}/u.test(name)
   if (/(^|\/)\.\.?(\/|$)/.test(name) || control || name.includes("\\")) {

@@ -79,7 +79,7 @@ export function setupPaths(env: NodeJS.ProcessEnv = process.env, cwd = process.c
 }
 
 /** Highest priority first. Old `settings.json(c)` is migration input only, never read here. */
-export const CONFIG_FILES = ["config.jsonc", "config.json"] as const
+const CONFIG_FILES = ["config.jsonc", "config.json"] as const
 
 /** Control/status can select a home without parsing configuration or discovering a teammate. */
 export function daemonHome(env: NodeJS.ProcessEnv = process.env): string {
@@ -143,7 +143,7 @@ export async function resolveSettings(env: NodeJS.ProcessEnv = process.env): Pro
 }
 
 /** The first existing config file; a malformed one fails in `applySettings` rather than falling through. */
-export async function readConfigFile(home: string): Promise<{ file: string; text: string } | undefined> {
+async function readConfigFile(home: string): Promise<{ file: string; text: string } | undefined> {
   for (const name of CONFIG_FILES) {
     const file = join(home, name)
     try {
@@ -155,7 +155,7 @@ export async function readConfigFile(home: string): Promise<{ file: string; text
   return undefined
 }
 
-export function applySettings(defaults: Settings, file: string, text: string): Settings {
+function applySettings(defaults: Settings, file: string, text: string): Settings {
   const errors: ParseError[] = []
   const raw: unknown = parse(text, errors, { allowTrailingComma: true })
   if (errors[0]) {

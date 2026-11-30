@@ -14,7 +14,7 @@ export interface PaneTarget {
 }
 
 /** `NAME` -> the pane stamped NAME in the session (the same truth notify and capture use). */
-export async function resolveAgentTarget(ctx: TmuxVerbContext, name: string): Promise<PaneTarget> {
+async function resolveAgentTarget(ctx: TmuxVerbContext, name: string): Promise<PaneTarget> {
   const session = ctx.session
   const live = (await ctx.tmux.inventory.listAllPanes()).filter((pane) => pane.session === session)
   const seat = resolveAgent(live, name)

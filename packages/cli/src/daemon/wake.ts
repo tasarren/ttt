@@ -46,7 +46,7 @@ export async function wakeChat(wake: Wake, text: string, urgent: boolean, token:
  * OpenCode 2.2.7 accepts only `msg_` + 12 hex time digits + 14 chars (packages/schema/src/identifier.ts); a UUID
  * answers HTTP 400. The token's hex fills the tail, so one attempt keeps one ID.
  */
-export function opencodeId(token: string): string {
+function opencodeId(token: string): string {
   const time = (BigInt(Date.now()) * 0x1000n) & 0xffff_ffff_ffffn // OpenCode keeps the low 6 bytes too
   return `msg_${time.toString(16).padStart(12, "0")}${token.replaceAll("-", "").slice(0, 14)}`
 }

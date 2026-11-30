@@ -11,7 +11,7 @@ import type { Descriptor } from "./delivery.ts"
 
 const exec = promisify(execFile)
 
-export const SWEEP_INTERVAL_MS = 30_000
+const SWEEP_INTERVAL_MS = 30_000
 
 /**
  * Releases tmux bindings whose pane closed while no mail was due, so `teammate list` and joins stop

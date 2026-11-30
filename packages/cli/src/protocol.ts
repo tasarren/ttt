@@ -1,4 +1,4 @@
-export const CONTROL_VERSION = 1
+const CONTROL_VERSION = 1
 export const CONTROL_LIMIT = 64 * 1024
 export const CONTROL_TIMEOUT_MS = 5000
 export const START_TIMEOUT_MS = 5000
@@ -53,14 +53,14 @@ export const PROGRESS_TIMEOUT_MS = 5000
 export const TransportCode = { Unavailable: "APPLICATION_UNAVAILABLE", Draining: "DRAINING", Internal: "INTERNAL" } as const
 export type TransportCode = (typeof TransportCode)[keyof typeof TransportCode]
 
-export type BodySummary = { messageId: string; bytes: number; sha256: string }
+type BodySummary = { messageId: string; bytes: number; sha256: string }
 export type StreamHeader = { callId: string; requestId: string | null; incarnation: string; streamId: string }
 /** Worker-built stream continuation. The main thread schedules one bounded chunk job at a time, then writes `end`. */
 export type StreamPlan = { header: StreamHeader; bodies: BodySummary[]; end: string }
 /** Longest single `watch` park; a longer wait parks again. It holds a connection job slot, never a worker. */
 export const WATCH_LIMIT_MS = 60_000
 /** Daemon-stamped connection evidence for one mutation or query: the caller's socket ID and every socket live at dispatch. */
-export type SocketStamp = { socket: string; live: string[] }
+type SocketStamp = { socket: string; live: string[] }
 export type WorkerJob =
   | { kind: "job"; jobId: number; type: "execute" | "query"; callId: string; value: unknown; stamp: SocketStamp }
   | { kind: "job"; jobId: number; type: "lookup"; callId: string; value: unknown }
@@ -69,7 +69,7 @@ export type WorkerJob =
 export type JobDone = { kind: "done"; jobId: number; frame: string; stream: StreamPlan | null }
 /** Daemon-internal active-delivery work for the writer; never admitted from a socket. */
 export type DeliveryCommand = { kind: "delivery"; id: number; value: unknown; stamp: SocketStamp }
-export type Delivered = { kind: "delivered"; id: number; result: unknown; error: string | null }
+type Delivered = { kind: "delivered"; id: number; result: unknown; error: string | null }
 
 export class ControlError extends Error {
   readonly code: ControlCode

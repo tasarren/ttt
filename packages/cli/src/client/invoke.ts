@@ -158,7 +158,7 @@ async function cleanup(store: RecoveryStore, rootId: string, resolved: RecordRef
 
 type Opening = Extract<RequestV1, { op: "wait" | "send" | "reply" | "broadcast" }>
 type Result = ApiOutcome & { kind: "result" }
-export type WaitRead = { max: number; latest: boolean }
+type WaitRead = { max: number; latest: boolean }
 /** One allowance after the deadline for the daemon's terminal answer, then the outcome stays unresolved. */
 const TERMINAL_ALLOWANCE_MS = 250
 /** The connection was lost or timed out: every pending outcome is unknown, so reconcile by key after reconnect. */

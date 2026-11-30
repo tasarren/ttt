@@ -7,14 +7,14 @@ import { MessageKind, MessagePriority, ReceiptState } from "./model.ts"
 // Exact M01 declarations: .orchestrator/plans/v0.2.1/SPEC.md#exact-m01-declarations.
 // `pnpm --filter @ttt/board run db:generate` regenerates migrations/ from this file; never edit the SQL by hand.
 
-export const TeammateOrigin = {
+const TeammateOrigin = {
   Tmux: "tmux",
   Native: "native",
   Imported: "imported",
 } as const
 export type TeammateOrigin = (typeof TeammateOrigin)[keyof typeof TeammateOrigin]
 
-export const OperationName = {
+const OperationName = {
   Send: "send",
   Reply: "reply",
   Broadcast: "broadcast",
@@ -301,12 +301,12 @@ export const operationResultBodies = sqliteTable("operation_result_bodies", {
   index("operation_result_bodies_message").on(t.messageId),
 ])
 
-export const WaitKind = { Any: "any", Thread: "thread" } as const
+const WaitKind = { Any: "any", Thread: "thread" } as const
 export type WaitKind = (typeof WaitKind)[keyof typeof WaitKind]
-export const WaitState = { Active: "active", Arrived: "arrived", TimedOut: "timed-out", Interrupted: "interrupted" } as const
+const WaitState = { Active: "active", Arrived: "arrived", TimedOut: "timed-out", Interrupted: "interrupted" } as const
 export type WaitState = (typeof WaitState)[keyof typeof WaitState]
 /** `default` follows the idle ramp, `explicit` bypasses it, `send` is a send-with-wait duration. */
-export const WaitPolicy = { Default: "default", Explicit: "explicit", Send: "send" } as const
+const WaitPolicy = { Default: "default", Explicit: "explicit", Send: "send" } as const
 export type WaitPolicy = (typeof WaitPolicy)[keyof typeof WaitPolicy]
 
 /**

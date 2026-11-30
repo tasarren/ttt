@@ -77,11 +77,11 @@ export async function writeExportedText(path: string, content: string, options: 
   }
 }
 
-export function layoutsRoot(home: string): string {
+function layoutsRoot(home: string): string {
   return join(home, "layouts")
 }
 
-export function layoutPath(home: string, name: string): string {
+function layoutPath(home: string, name: string): string {
   return join(layoutsRoot(home), `${name}.jsonc`)
 }
 
@@ -230,7 +230,7 @@ function parsePane(raw: unknown, file: string, path: string): LayoutPane {
  * or `[...]` and carry no id, so counting leaves is counting `,ID` tokens that are followed
  * by a separator or the end.
  */
-export function layoutCellCount(layout: string): number | undefined {
+function layoutCellCount(layout: string): number | undefined {
   const body = layout.replace(/^[0-9a-f]{4},/, "")
   if (!/^\d+x\d+,\d+,\d+/.test(body)) return undefined
   const leaves = body.match(/\d+x\d+,\d+,\d+,\d+(?=[,}\]]|$)/g)

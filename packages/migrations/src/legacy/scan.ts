@@ -49,7 +49,7 @@ export interface LegacyMessage {
 }
 
 /** A v0.2.0 receipt. Absent source facts stay null; nothing is invented to satisfy new-write rules. */
-export interface LegacyReceipt {
+interface LegacyReceipt {
   session: string
   messageId: string
   recipient: string

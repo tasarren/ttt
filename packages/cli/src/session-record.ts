@@ -1,7 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
-import { join } from "node:path"
-
-import { assertName, canonicalJson, isErrno } from "@ttt/board"
+import { canonicalJson } from "@ttt/board"
 
 import { CliError } from "./cli-error.ts"
 
@@ -15,32 +12,6 @@ export interface SessionRecord {
   /** Layout the session was created from, when any. */
   layout?: string
   createdAt: string
-}
-
-export function sessionRecordPath(home: string, session: string): string {
-  return join(home, "sessions", session, "session.json")
-}
-
-export async function writeSessionRecord(home: string, record: SessionRecord): Promise<void> {
-  assertName(record.session, "session name")
-  const path = sessionRecordPath(home, record.session)
-  await mkdir(join(home, "sessions", record.session), { recursive: true })
-  const temporary = `${path}.tmp.${process.pid}`
-  await writeFile(temporary, serializeSessionRecord(record), "utf8")
-  await rename(temporary, path)
-}
-
-/** The record, or undefined when the session was never set up by ttt. A malformed file is an exit-2 error. */
-export async function readSessionRecord(home: string, session: string): Promise<SessionRecord | undefined> {
-  const path = sessionRecordPath(home, session)
-  let text: string
-  try {
-    text = await readFile(path, "utf8")
-  } catch(error) {
-    if (isErrno(error, "ENOENT")) return undefined
-    throw error
-  }
-  return parseSessionRecordText(text, path)
 }
 
 export function parseSessionRecordText(text: string, path: string): SessionRecord {

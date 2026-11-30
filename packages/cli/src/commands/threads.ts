@@ -38,7 +38,7 @@ export const threads: Handler = async(argv, ctx) => {
   process.stdout.write(`${values.json ? JSON.stringify(data) : formatThreads(data)}\n`)
 }
 
-export function formatThreads(data: ThreadsDataV1): string {
+function formatThreads(data: ThreadsDataV1): string {
   if (data.threads.length === 0) return `ttt: no threads in ${data.session}.`
   const lines = [`ttt: ${count(data.threads.length, "thread")} in ${data.session}`]
   data.threads.forEach((thread, index) => {

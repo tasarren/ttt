@@ -3,7 +3,7 @@ import { assertName } from "@ttt/board"
 import { usageError } from "../../cli-error.ts"
 
 /** Long enough for `REVIEWER-12`, short enough that a bar of eight windows still reads. */
-export const MAX_WINDOW_NAME = 12
+const MAX_WINDOW_NAME = 12
 
 export function checkWindowName(name: string): void {
   try {

@@ -50,7 +50,7 @@ export type Handler = (argv: string[], ctx: Context) => Promise<void>
 /** A claim-carrying request uses random placeholder refs; the board replaces them from the claim. */
 export const placeholder = (): ActorRef => ({ sessionId: randomUUID(), teammateId: randomUUID() })
 
-export const JOIN_HINT = "run ttt join --name NAME"
+const JOIN_HINT = "run ttt join --name NAME"
 
 /**
  * Caller order (DEC-144, DEC-146): a chat ID decides when present, with no tmux call; a bound chat is its
@@ -167,7 +167,7 @@ export async function directory(ctx: Context, refresh = false): Promise<Director
 }
 
 /** One session's directory for a qualified target; never cached as the caller's own directory. */
-export async function directoryOf(ctx: Context, session: string): Promise<DirectoryDataV1> {
+async function directoryOf(ctx: Context, session: string): Promise<DirectoryDataV1> {
   return query<DirectoryDataV1>(ctx, { op: "directory", input: { session } })
 }
 
@@ -265,7 +265,7 @@ export function registrationOf(ctx: Context, targets: ResolvedTargets | null = n
   return { actor: ctx.claim, targets: claims }
 }
 
-export function requestOf(ctx: Context, api: Api, op: RequestV1["op"], input: unknown): RequestV1 {
+export function requestOf(api: Api, op: RequestV1["op"], input: unknown): RequestV1 {
   return { v: 1, inputVersion: 1, resultVersion: 1, requestId: randomUUID(), incarnation: api.incarnation,
     configRevision: api.configRevision, caller: { mode: "explicit" }, op, input } as RequestV1
 }
@@ -321,7 +321,7 @@ export async function query<T>(ctx: Context, input: Omit<QueryV1, "v" | "queryVe
   return (outcome.result as { data: unknown }).data as T
 }
 
-export function refusal(outcome: ApiOutcome): CliError {
+function refusal(outcome: ApiOutcome): CliError {
   if (outcome.kind === "error") return new CliError(outcome.code, 1)
   if (outcome.kind === "missing") return new CliError(`no retained result for ${outcome.requestId}`, 1)
   return new CliError("daemon returned an unexpected outcome", 4)
@@ -346,14 +346,10 @@ export async function requireAgent(ctx: Pick<Context, "tmux" | "session">, name:
   return agentIn(ctx, await ctx.tmux.inventory.listAllPanes(), name)
 }
 
-export function agentIn(ctx: Pick<Context, "session">, live: LivePane[], name: string): Agent {
+function agentIn(ctx: Pick<Context, "session">, live: LivePane[], name: string): Agent {
   const seat = resolveAgent(live.filter((pane) => pane.session === ctx.session), name)
   if (!seat) throw new CliError(`unknown target: ${ctx.session}:${name} (no registered agent)`)
   return { window: { id: seat.windowId, name: seat.windowName }, seat }
-}
-
-export function isSelf(ctx: Pick<Context, "senderName">, name: string): boolean {
-  return name === ctx.senderName
 }
 
 export function closeContext(ctx: Context): void {

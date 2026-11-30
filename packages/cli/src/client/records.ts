@@ -9,11 +9,11 @@ import { DaemonConnection } from "./connection.ts"
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
 /** One records call without the frame envelope the connection adds. */
-export type RecordRequest = DistributiveOmit<RecordsRequestV1, "v" | "recordsVersion" | "callId">
+type RecordRequest = DistributiveOmit<RecordsRequestV1, "v" | "recordsVersion" | "callId">
 export type RecordCall = (request: RecordRequest) => Promise<unknown>
 
 /** A daemon refusal about saved state. The code stays available for the command that knows the name. */
-export class RecordRefusal extends CliError {
+class RecordRefusal extends CliError {
   readonly code: string
 
   constructor(code: string) {

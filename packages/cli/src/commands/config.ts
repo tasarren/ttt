@@ -2,7 +2,7 @@ import { parseCommandArgs } from "../args.ts"
 import { usageError } from "../cli-error.ts"
 import { resolveSettings } from "../settings.ts"
 
-export const CONFIG_USAGE = `usage: ttt config show|validate
+const CONFIG_USAGE = `usage: ttt config show|validate
   show       print validated effective configuration as JSON
   validate   check configuration and report success
 Both commands are local and read-only. They do not start a daemon or use tmux.

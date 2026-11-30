@@ -25,29 +25,6 @@ const CREATE_OPTIONS = {
   cwd: { type: "string" },
 } as const
 
-export const CREATE_USAGE = `ttt create — create a registered teammate window or pane
-
-usage:
-  ttt create --window NAME|auto [--shell | --harness [NAME] | --standalone] [--cwd DIR] [-- COMMAND]
-  ttt create --pane [NAME] [--in WINDOW] [--shell | --harness [NAME] | --standalone] [--horizontal] [--size PERCENT] [--cwd DIR] [-- COMMAND]
-
-No program option starts the session's default shell; --shell makes that choice explicit.
---harness starts the configured default harness; --harness NAME selects a declared harness.
--- COMMAND starts a custom command. Shell, harness, and custom command choices are exclusive.
-Every creation registers its teammate name immediately. No whoami step is needed.
---standalone creates a plain window or pane: no stamp, no teammate, never a mail target.
-auto names windows HARNESS-N or SHELL-N; a nameless pane becomes WINDOW-N.
---in defaults to your own window. Existing window or agent names are refused.
-Harnesses wait for their ready prompt. Custom commands may use --ready REGEX|none.
---ready-timeout SECONDS changes the readiness timeout; shells do not wait.
-Outside tmux, add --session NAME after create.
-
-examples:
-  ttt create --window REVIEWER --shell
-  ttt create --pane TESTER --in REVIEWER
-  ttt create --window CODER --harness
-  ttt create --pane TESTS -- pnpm test --watch`
-
 /**
  * Creates a registered teammate, running a shell, a harness, or a custom command.
  */

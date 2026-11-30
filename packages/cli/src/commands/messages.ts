@@ -10,7 +10,7 @@ import type { Context, Executed } from "../context.ts"
 import { actorOf, adoptClaims, boundTeammate, directory, execute, openApi, placeholder, registrationOf, requestOf } from "../context.ts"
 
 /** The body text of a view: inline text, or the streamed bytes the daemon sent for its reference. */
-export function bodyOf(view: MessageViewV1 | MessageHeaderV1, bodies: Map<string, string>): string {
+function bodyOf(view: MessageViewV1 | MessageHeaderV1, bodies: Map<string, string>): string {
   if (!("body" in view)) return view.preview
   return view.body.kind === "inline" ? view.body.text : bodies.get(view.messageId) ?? ""
 }
@@ -90,7 +90,7 @@ export function actorInput(ctx: Context): ActorRef {
 
 export async function dispatch(ctx: Context, op: RequestV1["op"], input: unknown, registration?: RegistrationV1): Promise<Executed & { request: RequestV1 }> {
   const api = await openApi(ctx)
-  const request = requestOf(ctx, api, op, input)
+  const request = requestOf(api, op, input)
   const result = await execute(ctx, request, registration)
   if (registration !== undefined) await adoptClaims(ctx)
   return { ...result, request }

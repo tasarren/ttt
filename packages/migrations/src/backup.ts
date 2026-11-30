@@ -5,7 +5,7 @@ import { SCHEMA_VERSION, canonicalJson, inspectStore, snapshotStore } from "@ttt
 
 // Snapshot format: .orchestrator/plans/v0.2.1/SPEC.md#offline-import-and-db-restore (backup manifest).
 
-export const BACKUP_FORMAT = 1
+const BACKUP_FORMAT = 1
 export const BACKUP_DATABASE = "ttt.sqlite"
 export const BACKUP_MANIFEST = "manifest.json"
 const MANIFEST_LIMIT = 4096

@@ -83,14 +83,14 @@ export async function createSession(ctx: TmuxVerbContext, input: CreateSessionIn
 const PLACEHOLDER_WINDOW = "ttt-setup"
 
 /** The hook uses the absolute path of this executable: tmux's PATH is whatever the server started with. */
-export function hookCommand(ctx: TmuxVerbContext): string {
+function hookCommand(ctx: TmuxVerbContext): string {
   // Quote shell arguments, escape literal tmux formats, then quote for tmux's command parser.
   const paths = [process.execPath, ctx.binPath].map((path) => `'${path.replaceAll("'", "'\\''").replaceAll("#", "##")}'`)
   const command = `${paths.join(" ")} tmux _normalize-window #{window_id}`
   return `run-shell ${JSON.stringify(command).replaceAll("$", "\\$")}`
 }
 
-export function formatReport(report: SetupReport): string {
+function formatReport(report: SetupReport): string {
   const pinned = report.checks.filter((check) => check.state === "pinned")
   const off = report.checks.filter((check) => check.state === "off")
   const lines = [`ttt: session ${report.session} set up with profile ${report.profile}: ${pinned.length} option${pinned.length === 1 ? "" : "s"} pinned, hook ${NORMALIZE_HOOK} installed.`]

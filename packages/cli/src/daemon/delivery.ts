@@ -8,7 +8,7 @@ import type { WakeCancel } from "./wake.ts"
 export const DeliveryKind = { Ready: "ready", Gui: "gui" } as const
 export type DeliveryKind = (typeof DeliveryKind)[keyof typeof DeliveryKind]
 
-export interface DeliveryPreparation {
+interface DeliveryPreparation {
   kind: DeliveryKind
   /** The exact seat this preparation observed; delivery revalidates it before pasting. */
   evidence: TmuxBindingEvidence
@@ -86,7 +86,7 @@ export async function seatGone(tmux: Tmux, seat: Descriptor, inventory = (): Pro
 }
 
 /** SPEC: normal preparation including the 15 s quiet cap; delivery gets max(5 s, pacing + 2 s). */
-export const PREPARE_TIMEOUT_MS = 17_000
+const PREPARE_TIMEOUT_MS = 17_000
 const DELIVER_FLOOR_MS = 5000
 
 export type Descriptor = { server: { socketPath: string; bootId: string; pid: number; startTime: string }; session: { id: string; created: string }; pane: { id: string; windowId: string } }
@@ -103,7 +103,7 @@ type SchedulerOptions = {
 }
 
 /** One short line: the recipient spends tokens on the batch, not on the interruption. */
-export function noticeText(attempt: DeliveryAttempt): string {
+function noticeText(attempt: DeliveryAttempt): string {
   const senders = attempt.senders.map(({ name, count }) => `${name}(${count})`).join(", ")
   // A queued notice can arrive after the mail was read, so normal notices say an empty read is fine.
   return attempt.urgent ? `ttt: URGENT from ${senders} [${attempt.refs[0]}]. Run: ttt read`

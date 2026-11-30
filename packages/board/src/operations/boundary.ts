@@ -255,7 +255,7 @@ export const CHAT_KINDS = [...NATIVE_HARNESSES, RuntimeBindingKind.Shell] as con
 export type ChatKind = (typeof CHAT_KINDS)[number]
 
 /** One wait may last at most a day; a longer one is a configuration error, not a wait. */
-export const WAIT_SECONDS_LIMIT = 86_400
+const WAIT_SECONDS_LIMIT = 86_400
 
 /** An optional input key: listed only when present, so the closed-shape check still rejects anything else. */
 export function optional(input: unknown, key: string): string[] {
