@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
 
-import { copyLegacySettings, daemonSettings, defaultSettings, resolveSettings } from "../src/settings.ts"
+import { copyLegacySettings, daemonSettings, resolveSettings } from "../src/settings.ts"
 
 const exec = promisify(execFile)
 const BIN = new URL("../src/ttt.ts", import.meta.url).pathname
@@ -30,7 +30,8 @@ const exit2 = (pattern: RegExp) => (error: { code?: number; exitCode?: number; m
 
 test("config precedence, validation and semantic revision; diagnostics never write", async() => {
   const empty = await home()
-  assert.deepEqual(await resolveSettings({ TTT_HOME: empty }), defaultSettings(empty))
+  const defaults = await resolveSettings({ TTT_HOME: empty })
+  assert.deepEqual([defaults.home, defaults.readMax, defaults.notifySeconds, defaults.chats], [empty, 10, 20, []])
   assert.equal((await resolveSettings({ TTT_HOME: await home({ "config.json": "{\"readMax\": 3}", "settings.jsonc": "{\"readMax\": 5}" }) })).readMax, 3)
   const both = await home({ "config.jsonc": "// mine\n{\"readMax\": 4, \"tmux\": {\"enabled\": false},}\n", "config.json": "{\"readMax\": 3}" })
   const before = await snapshot(both)

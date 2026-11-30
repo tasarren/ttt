@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises"
+import { readFile, rename, rm, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -74,56 +74,6 @@ export async function writeExportedText(path: string, content: string, options: 
   } catch(error) {
     await rm(temporary, { force: true }).catch(() => undefined)
     throw error
-  }
-}
-
-function layoutsRoot(home: string): string {
-  return join(home, "layouts")
-}
-
-function layoutPath(home: string, name: string): string {
-  return join(layoutsRoot(home), `${name}.jsonc`)
-}
-
-export async function listLayouts(home: string): Promise<string[]> {
-  try {
-    const entries = await readdir(layoutsRoot(home))
-    return entries.filter((entry) => entry.endsWith(".jsonc")).map((entry) => entry.slice(0, -".jsonc".length)).sort()
-  } catch(error) {
-    if (isErrno(error, "ENOENT")) return []
-    throw error
-  }
-}
-
-export async function readLayout(home: string, name: string): Promise<Layout> {
-  checkLayoutName(name)
-  const path = layoutPath(home, name)
-  let text: string
-  try {
-    text = await readFile(path, "utf8")
-  } catch(error) {
-    if (isErrno(error, "ENOENT")) throw new CliError(`no layout named ${name} (run: ttt tmux layout list)`, 2)
-    throw error
-  }
-  return parseLayout(text, path)
-}
-
-export async function writeLayout(home: string, name: string, layout: Layout, options: { force: boolean }): Promise<string> {
-  checkLayoutName(name)
-  const path = layoutPath(home, name)
-  await mkdir(layoutsRoot(home), { recursive: true })
-  if (!options.force && await exists(path)) throw new CliError(`layout ${name} already exists; pass --force to overwrite`)
-  const temporary = `${path}.tmp.${process.pid}`
-  await writeFile(temporary, serializeLayout(layout), "utf8")
-  await rename(temporary, path)
-  return path
-}
-
-function checkLayoutName(name: string): void {
-  try {
-    assertName(name, "layout name")
-  } catch(error) {
-    throw new CliError(error instanceof Error ? error.message : String(error), 2)
   }
 }
 

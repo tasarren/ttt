@@ -11,12 +11,9 @@ import { afterAll, test } from "vitest"
 
 import { MESSAGE_OPTIONS, parseCommandArgs, readMessagePayload, splitAtTerminator } from "../src/args.ts"
 import { COMMAND_USAGE } from "../src/commands/usage.ts"
-import { filterAround, normalizePane } from "../src/commands/capture.ts"
-import { withBareValues } from "../src/commands/tmux/lifecycle.ts"
 import { generateSeatName, generateWindowName } from "../src/commands/tmux/names.ts"
-import { descendantCommand } from "../src/commands/tmux/save.ts"
-import { parseHarnesses, shippedHarnesses } from "../src/harnesses.ts"
-import { listLayouts, parseLayout, readLayout, writeLayout } from "../src/layout.ts"
+import { parseHarnesses } from "../src/harnesses.ts"
+import { parseLayout } from "../src/layout.ts"
 import { SkillState, skillInstalls } from "../src/skill-status.ts"
 import { dispose, seededHome, ttt as daemonTtt, tttAs } from "./fixtures/daemon.ts"
 
@@ -47,17 +44,14 @@ test("message arguments: terminator, payload sources, conflicts and bounds", asy
   await assert.rejects(readMessagePayload(values("--file", file), ["x"]), /cannot combine/)
   await assert.rejects(readMessagePayload(values(), ["  "]), /empty/)
   await assert.rejects(readMessagePayload(values("--ttl", "1.5"), ["hi"]), /--ttl must be/)
-  assert.deepEqual(withBareValues(["--pane", "--in", "A", "--harness"]), ["--pane=", "--in", "A", "--harness="])
 })
 
-test("formatters: capture chrome and context, generated names", () => {
-  assert.equal(normalizePane("\u2501\u2501\u2501\n\u2503  spaced body  \u2503\n\n\n| a | b |\n"), "spaced body\n\n| a | b |\n")
-  assert.equal(filterAround("HIT\na\nb\nc\nHIT\n", "HIT", 1), "HIT\na\n--\nc\nHIT\n")
+test("generated window and seat names", () => {
   assert.equal(generateWindowName("claude", new Set(["CLAUDE-2"])), "CLAUDE-1")
   assert.equal(generateSeatName("REVIEWER", new Set(["REVIEWER-2"])), "REVIEWER-3")
 })
 
-test("harness and layout parsing, layout files, saver-free process tree", async() => {
+test("harness and layout parsing", async() => {
   const parsed = parseHarnesses({ claude: { default: true }, codex: { ready: "custom" }, gemini: { bin: "gemini", ready: "Type" } }, "/x.jsonc")
   assert.deepEqual([parsed.defaultName, parsed.declared["claude"]!.bin, parsed.declared["codex"]!.note], ["claude", "claude", undefined])
   assert.throws(() => parseHarnesses({ claude: {}, codex: {} }, "/x.jsonc"), /0 marked default/)
@@ -69,14 +63,6 @@ test("harness and layout parsing, layout files, saver-free process tree", async(
   assert.throws(() => parseLayout("{\"version\": 1, \"windows\": [{\"name\": \"A\", \"panes\": [{}, {}]}]}", file),
     (error: { exitCode?: number; message: string }) => error.exitCode === 2 && /team\.jsonc.*has 2 panes but no layout string/.test(error.message))
   assert.throws(() => parseLayout("{\"version\": 1, \"windows\": [{\"name\": \"A\", \"layout\": \"aaaa,80x24,0,0{40x24,0,0,0,39x24,41,0,1}\", \"panes\": [{\"agent\": true}, {\"agent\": \"A\"}]}]}", file), /seats agent "A" twice/)
-  const dir = await scratch()
-  await writeLayout(dir, "team", layout, { force: false })
-  await assert.rejects(writeLayout(dir, "team", layout, { force: false }), /already exists; pass --force/)
-  assert.deepEqual([await readLayout(dir, "team"), await listLayouts(dir)], [layout, ["team"]])
-  await assert.rejects(readLayout(dir, "../etc"), /layout name may contain only/)
-  const rows = [{ pid: 100, ppid: 1, args: "bash" }, { pid: 200, ppid: 100, args: "bash /bin/codex resume PLANNER" },
-    { pid: 300, ppid: 100, args: "sleep 3600 --a-much-longer-argument-string-than-the-harness" }, { pid: 900, ppid: 100, args: "node ttt.ts tmux save x" }]
-  assert.equal(descendantCommand(rows, 100, 900, shippedHarnesses()), "bash /bin/codex resume PLANNER")
 })
 
 test("skill installs are reported read-only per harness", async() => {

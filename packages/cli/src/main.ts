@@ -20,7 +20,7 @@ const READ_ONLY = new Set(["thread", "threads", "whoami"])
 
 const COMMANDS: Record<string, Handler> = { send, reply, ack, cancel, read, thread, threads, whoami, teammate, leave }
 
-export const USAGE = `ttt — durable, batched messaging between teammates of one session
+const USAGE = `ttt — durable, batched messaging between teammates of one session
 
 agents:
   ttt join [SESSION] [--name NAME] [--replace]  bind this chat (claude|codex|opencode|antigravity|shell) to a teammate

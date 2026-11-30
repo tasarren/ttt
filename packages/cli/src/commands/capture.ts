@@ -45,7 +45,7 @@ export const capture = async(argv: string[], ctx: ViewContext): Promise<void> =>
  * Pure-ASCII lines are never dropped and indentation is kept, so message bodies,
  * tables, and code survive byte-identical.
  */
-export function normalizePane(text: string): string {
+function normalizePane(text: string): string {
   const kept: string[] = []
   let blankRun = false
   for (const row of text.split("\n")) {
@@ -109,7 +109,7 @@ function filterLines(text: string, pattern: string | undefined): string {
  * Keeps matching lines plus `context` lines on each side, merging overlapping windows and marking
  * gaps with `--`. Empty pattern is a usage error.
  */
-export function filterAround(text: string, pattern: string, context: number): string {
+function filterAround(text: string, pattern: string, context: number): string {
   if (pattern === "") throw usageError("--around pattern cannot be empty")
   const rows = text.split("\n")
   if (rows.length > 0 && rows[rows.length - 1] === "") rows.pop()

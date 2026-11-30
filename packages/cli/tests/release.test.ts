@@ -42,6 +42,6 @@ test("the shipped inventory has no retired web, UI, notifier or prune runtime", 
   }
   const pkg = JSON.parse(await readFile(join(root, "packages/cli/package.json"), "utf8")) as { bin: Record<string, string> }
   assert.deepEqual(Object.keys(pkg.bin), ["ttt"], "one public executable")
-  const { USAGE } = await import("../src/main.ts")
-  for (const retired of ["_notify", "ttt prune", "ttt web"]) assert.doesNotMatch(USAGE, new RegExp(retired.replace(/[.*+?^${}()|[\]\\]/g, "\\\\$&")))
+  const help = (await promisify(execFile)(process.execPath, [join(root, "packages/cli/src/ttt.ts"), "--help"])).stdout
+  for (const retired of ["_notify", "ttt prune", "ttt web"]) assert.ok(!help.includes(retired), retired)
 })

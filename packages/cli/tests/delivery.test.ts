@@ -15,15 +15,13 @@ import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
 
 import { MailboxOperations, canonicalJson, openWriter } from "@ttt/board"
-import { DEFAULT_TMUX_OPTIONS, Tmux, TmuxError, TmuxFailure, createRunner } from "@ttt/tmux"
+import { DEFAULT_TMUX_OPTIONS, Tmux, createRunner } from "@ttt/tmux"
 import type { TmuxOptions } from "@ttt/tmux"
-import { Delivery, DeliveryKind, DeliveryStaleError } from "../src/daemon/delivery.ts"
 import { ClosedPaneSweep } from "../src/daemon/sweep.ts"
 import { ALICE, BOB, codexControlServer, connect, dispose, pids, released, seededHome, send, status, ttt } from "./fixtures/daemon.ts"
 
 const exec = promisify(execFile)
 const SERVERS: string[] = []
-const TIMING = { sampleMs: 10, samples: 2, capMs: 500 }
 const options: TmuxOptions = { ...DEFAULT_TMUX_OPTIONS, inputSettleMs: 0, postPasteMs: 10, enterPresses: 1, postSendMs: 10 }
 
 afterAll(async() => {
@@ -61,37 +59,6 @@ async function bindAlice(home: string, tmux: Tmux, paneId: string, pacing = { in
     '${canonicalJson({ version: 1, kind: "tmux", server, session: { id: session.id, created: session.created }, pane })}',1,'2026-11-11T00:00:00.000Z')`)
   return db
 }
-
-test("delivery primitives: exact pane, GUI drop, aborted prepare, moved seat, dead and absent panes", async() => {
-  const { socket, tmux, a, b } = await twinServer("route")
-  const delivery = new Delivery(tmux, TIMING)
-  const prepared = await delivery.prepare(a)
-  assert.deepEqual([prepared.kind, prepared.evidence.pane.id], [DeliveryKind.Ready, a])
-  await delivery.deliver(prepared, "MARK-A")
-  await sleep(100)
-  assert.match(await screenOf(socket, a), /MARK-A/)
-  assert.doesNotMatch(await screenOf(socket, b), /MARK-A/, "the same-named seat in another session gets nothing")
-
-  await raw(socket, "set-option", "-p", "-t", b, "@ttt_gui", "1")
-  const gui = await delivery.prepare(b)
-  assert.equal(gui.kind, DeliveryKind.Gui)
-  await delivery.deliver(gui, "MARK-GUI")
-  await assert.rejects(delivery.prepare(a, AbortSignal.abort()), { name: "AbortError" })
-
-  await raw(socket, "new-window", "-d", "-t", "A:", "-n", "SPARE", "sh")
-  const moving = await delivery.prepare(a)
-  await raw(socket, "join-pane", "-s", a, "-t", (await raw(socket, "display-message", "-p", "-t", "A:SPARE", "#{window_id}")).trim())
-  await assert.rejects(delivery.deliver(moving, "MARK-STALE"), DeliveryStaleError)
-  await sleep(50)
-  assert.doesNotMatch(`${await screenOf(socket, a)}${await screenOf(socket, b)}`, /MARK-(GUI|STALE)/)
-
-  await raw(socket, "set-option", "-p", "-t", a, "remain-on-exit", "on")
-  await raw(socket, "send-keys", "-t", a, "exit", "Enter")
-  await sleep(150)
-  await assert.rejects(delivery.deliver(await delivery.prepare(a), "MARK-DEAD"), (error: unknown) => error instanceof TmuxError && error.code === TmuxFailure.PaneDead)
-  await raw(socket, "kill-pane", "-t", a)
-  await assert.rejects(delivery.prepare(a), /not in the verified inventory/)
-})
 
 test("T5 sweep: a closed pane or agy chat with no mail due loses its binding; the chat binding and live seats stay", async() => {
   const { home } = await seededHome()

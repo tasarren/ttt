@@ -21,9 +21,7 @@ import { IdentityOperations, MailboxOperations, MessagePriority, OperationError,
 import type { ActorRef, BoardDatabase, RegistrationClaimV1, RegistrationV1, RequestV1 } from "@ttt/board"
 import { sql } from "drizzle-orm"
 import type { LivePane } from "@ttt/tmux"
-import { DaemonConnection } from "../src/client/connection.ts"
-import { executeWithAbsenceProof } from "../src/client/identity.ts"
-import { codexControlServer, dispose, seededHome, status, tempHome, ttt, tttEnv, tttIn } from "./fixtures/daemon.ts"
+import { codexControlServer, dispose, seededHome, tempHome, ttt, tttEnv, tttIn } from "./fixtures/daemon.ts"
 
 const exec = promisify(execFile)
 const CONFIG = "a".repeat(64)
@@ -400,37 +398,30 @@ test("stamp cleanup never clears another session's matching name", async() => {
   assert.equal(writes.some((write) => write.includes("%3")), false, "session B keeps its own teammate")
 })
 
-test("the client retries once with a verified absence proof over the daemon wire", async() => {
-  const { home, incarnation } = await seededHome()
-  const started = status(await ttt(home, "daemon", "start"))
-  assert.ok("application" in started && started.application.kind === "ready" && started.application.incarnation)
+test("the CLI retries once with a verified absence proof after its tmux server restarts on the same socket", async() => {
+  const { home } = await seededHome()
   const { socket, tmux } = await server("wire-absence")
   const pane = await paneOf(socket, "A:A")
-  const client = await DaemonConnection.open(home)
+  const env = async(): Promise<NodeJS.ProcessEnv> => ({ TMUX: `${(await raw(socket, "display-message", "-p", "#{socket_path}")).trim()},0,0`, TMUX_PANE: await paneOf(socket, "A:A") })
   try {
+    const first = await tttEnv(home, await env(), "whoami")
+    assert.equal(first.code, 0, first.stderr)
+    const before = rowsAt(home)
     const old = (await tmux.identity.evidence(pane)).server
-    const registered = await client.call({ type: "execute", request: read({ incarnation: started.application.incarnation ?? incarnation,
-      configRevision: started.configRevision, registration: { actor: await claim(tmux, pane, "A", "WIRE"), targets: [] } }) })
-    assert.equal(registered.kind, "result")
     await raw(socket, "kill-server")
     await sleep(100)
     await raw(socket, "-f", "/dev/null", "new-session", "-d", "-s", "A", "-n", "A", "-x", "80", "-y", "24", "sh")
-    const request = read({ incarnation: started.application.incarnation ?? incarnation, configRevision: started.configRevision,
-      registration: { actor: await claim(tmux, await paneOf(socket, "A:A"), "A", "WIRE"), targets: [] } })
-    const retried = await executeWithAbsenceProof({ connection: client, request, sink: () => undefined,
-      verifyAbsent: (server) => tmux.inventory.serverAbsent(server) })
-    assert.equal(retried.kind, "result")
-    assert.equal(retried.outcome, "committed")
+    const again = await tttEnv(home, await env(), "read")
+    assert.equal(again.code, 0, again.stderr)
     assert.equal(await tmux.inventory.serverAbsent(old), true)
-    // The daemon wire returns the same resolved identities on commit and replay.
-    const replay = await client.call({ type: "execute", request })
-    assert.ok(replay.kind === "result")
-    assert.deepEqual([replay.outcome, replay.result], ["replay", retried.result], "the resolved actor and result replay exactly")
-  } finally {
-    client.close()
-    await dispose(home)
-  }
+    assert.deepEqual(rowsAt(home), [before[0], before[1] + 1], "the same teammate reconnects with one new binding")
+  } finally { await dispose(home) }
 })
+
+function rowsAt(home: string): [number, number] {
+  const db = openReader(join(home, "ttt.sqlite"))
+  try { return [tally(db, "teammates"), tally(db, "runtime_bindings")] } finally { db.close() }
+}
 
 test("ACC-41 whoami twice binds an unbound pane once and writes no message, cancel or receipt", async() => {
   const { home } = await seededHome()

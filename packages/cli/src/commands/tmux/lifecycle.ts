@@ -60,7 +60,7 @@ const BARE_FLAGS = new Set(["--harness", "--pane"])
  * by another flag or nothing) is spelled `--harness=` / `--pane=` before parsing; the empty
  * value means "the default harness" / "no name".
  */
-export function withBareValues(argv: string[]): string[] {
+function withBareValues(argv: string[]): string[] {
   return argv.map((arg, index) => {
     if (!BARE_FLAGS.has(arg)) return arg
     const next = argv[index + 1]

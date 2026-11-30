@@ -97,7 +97,7 @@ export async function daemonSettings(env: NodeJS.ProcessEnv = process.env): Prom
   return { home: settings.home, configRevision: createHash("sha256").update(canonicalJson(effective)).digest("hex") }
 }
 
-export function defaultSettings(home: string): Settings {
+function defaultSettings(home: string): Settings {
   return {
     home,
     notifySeconds: 20,

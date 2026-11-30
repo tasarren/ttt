@@ -109,7 +109,7 @@ const SELF_ARGV = ["ttt.ts", "ttt.mjs", "@tasarren/ttt"]
  * subtree) prefer one running a declared harness, else the longest command line. A pane
  * whose shell runs nothing (or only this save) yields undefined: a bare shell.
  */
-export function descendantCommand(rows: PsRow[], panePid: number, selfPid: number, harnesses: HarnessSettings): string | undefined {
+function descendantCommand(rows: PsRow[], panePid: number, selfPid: number, harnesses: HarnessSettings): string | undefined {
   const children = new Map<number, PsRow[]>()
   for (const row of rows) {
     const list = children.get(row.ppid) ?? []

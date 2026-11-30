@@ -5,8 +5,8 @@ import type { IdentitySnapshot, TmuxBindingEvidence, TmuxOptions } from "@ttt/tm
 import { WAKE_TIMEOUT_MS, wakeChat } from "./wake.ts"
 import type { WakeCancel } from "./wake.ts"
 
-export const DeliveryKind = { Ready: "ready", Gui: "gui" } as const
-export type DeliveryKind = (typeof DeliveryKind)[keyof typeof DeliveryKind]
+const DeliveryKind = { Ready: "ready", Gui: "gui" } as const
+type DeliveryKind = (typeof DeliveryKind)[keyof typeof DeliveryKind]
 
 interface DeliveryPreparation {
   kind: DeliveryKind
@@ -15,7 +15,7 @@ interface DeliveryPreparation {
 }
 
 /** The prepared seat changed, so a paste could land in a different session or window. */
-export class DeliveryStaleError extends Error {
+class DeliveryStaleError extends Error {
   constructor(paneId: string) {
     super(`delivery target ${paneId} changed after preparation`)
     this.name = "DeliveryStaleError"
@@ -27,7 +27,7 @@ export class DeliveryStaleError extends Error {
  * preparation re-observes the seat, suppresses a GUI seat, and waits for quiet off the writer;
  * delivery revalidates the same evidence immediately before the paste.
  */
-export class Delivery {
+class Delivery {
   private readonly tmux: Tmux
   private readonly timing: { sampleMs?: number; samples?: number; capMs?: number } | undefined
 
