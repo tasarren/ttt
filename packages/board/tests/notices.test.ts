@@ -1,13 +1,11 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
-import { mkdir, mkdtemp, rm } from "node:fs/promises"
-import { join } from "node:path"
-import { fileURLToPath } from "node:url"
 import { sql } from "drizzle-orm"
 import { test } from "vitest"
 import type { TestContext } from "vitest"
 
-import { MailboxOperations, openWriter } from "../src/index.ts"
+import { MailboxOperations } from "../src/index.ts"
+import { CONFIG, head, scratchStore, seed } from "./fixture.ts"
 import type { ActorRef, BindingNotice, DeliveryJob, DeliveryResult, WaitContext } from "../src/index.ts"
 
 const NOW = "2026-11-11T12:00:00.000Z"
@@ -17,25 +15,19 @@ const [BA, BB, BS] = ["c1", "c2", "c3"].map((n) => `00000000-0000-4000-8000-0000
 
 /** Alice and Bob hold active bindings; Carol's binding was replaced, so it is stale. */
 async function scenario(t: TestContext) {
-  const scratch = fileURLToPath(new URL("../../../.orchestrator/tmp/", import.meta.url))
-  await mkdir(scratch, { recursive: true })
-  const home = await mkdtemp(join(scratch, "ttt-notices-"))
-  const db = openWriter(join(home, "ttt.sqlite"))
-  t.onTestFinished(async() => { db.close(); await rm(home, { recursive: true, force: true }) })
+  const { db } = await scratchStore(t, "notices")
+  seed(db, NOW, { [S]: "S" }, [[ALICE, "Alice"], [BOB, "Bob"], [CAROL, "Carol"]])
   db.write((tx) => {
-    for (const [a, name, binding, active] of [[ALICE, "Alice", BA, 1], [BOB, "Bob", BB, 1], [CAROL, "Carol", BS, 0]] as const) {
-      tx.run(sql`insert or ignore into sessions values (${S},'S','s',${NOW})`)
-      tx.run(sql`insert into teammates (id, session_id, name, name_key, origin, created_at) values (${a.teammateId},${S},${name},${name.toLowerCase()},'tmux',${NOW})`)
+    for (const [a, binding, active] of [[ALICE, BA, 1], [BOB, BB, 1], [CAROL, BS, 0]] as const) {
       tx.run(sql`insert into runtime_bindings (id, teammate_id, kind, descriptor, active, created_at) values (${binding},${a.teammateId},'tmux',${binding},${active},${NOW})`)
     }
     return { value: undefined, changed: true }
   })
-  const mail = new MailboxOperations(db, { configRevision: "a".repeat(64) })
+  const mail = new MailboxOperations(db, { configRevision: CONFIG })
   const uptime = { s: 1000 }
   const wall = { ms: Date.parse(NOW) + 5000 }
   const ctx = (socket: string, live: string[] = [socket]): WaitContext => ({ clock: { bootId: "b", uptimeMs: uptime.s * 1000, wallMs: wall.ms }, socket, live })
-  const head = () => ({ v: 1, inputVersion: 1, resultVersion: 1, requestId: randomUUID(), incarnation: db.incarnation, configRevision: "a".repeat(64), caller: { mode: "explicit" } })
-  const run = (op: string, input: object, c = ctx("x")): Record<string, unknown> => mail.execute({ ...head(), op, input }, new Date(c.clock.wallMs - 5000).toISOString(), c).result.data
+  const run = (op: string, input: object, c = ctx("x")): Record<string, unknown> => mail.execute({ ...head(db), op, input }, new Date(c.clock.wallMs - 5000).toISOString(), c).result.data
   const message = { body: "hi", subject: null, priority: "normal", replyExpected: false, replaceKey: null, ttlSeconds: null, audit: null }
   const send = (actor: ActorRef, targets: ActorRef[], extra: object = {}) => (run("send", { ...message, actor, targets, ...extra })["message"] as { messageId: string }).messageId
   return { db, mail, uptime, wall, ctx, run, message, send }

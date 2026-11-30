@@ -1,19 +1,16 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
-import { mkdir, mkdtemp, rm } from "node:fs/promises"
-import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { fileURLToPath } from "node:url"
 import { sql } from "drizzle-orm"
 import { test, vi } from "vitest"
 import type { TestContext } from "vitest"
 
-import { MailboxOperations, OperationError, openWriter } from "../src/index.ts"
+import { MailboxOperations, OperationError } from "../src/index.ts"
+import { CONFIG, head, scratchStore, seed } from "./fixture.ts"
 import type { ActorRef, BoardDatabase, OperationReply, RequestV1 } from "../src/index.ts"
 
 const NOW = "2026-10-23T12:00:00.000Z"
 const EXPIRED = "2026-10-23T12:00:01.000Z"
-const CONFIG = "a".repeat(64)
 const SESSION = "00000000-0000-4000-8000-000000000001"
 const OTHER = "00000000-0000-4000-8000-000000000002"
 const ALICE = { sessionId: SESSION, teammateId: "00000000-0000-4000-8000-000000000003" }
@@ -21,25 +18,12 @@ const BOB = { sessionId: OTHER, teammateId: "00000000-0000-4000-8000-00000000000
 const CAROL = { sessionId: OTHER, teammateId: "00000000-0000-4000-8000-000000000005" }
 
 async function fixture(t: TestContext) {
-  const scratch = fileURLToPath(new URL("../../../.orchestrator/tmp/", import.meta.url))
-  await mkdir(scratch, { recursive: true })
-  const home = await mkdtemp(join(scratch, "ttt-mailbox-"))
-  const handles: BoardDatabase[] = []
-  t.onTestFinished(async() => { for (const db of handles) db.close(); await rm(home, { recursive: true, force: true }) })
-  const open = (configRevision = CONFIG) => {
-    const db = openWriter(join(home, "ttt.sqlite"))
-    handles.push(db)
-    return { db, mail: new MailboxOperations(db, { configRevision }) }
-  }
-  const f = open()
-  f.db.write((tx) => {
-    tx.run(sql`insert into sessions values (${SESSION},'Alpha','alpha',${NOW}),(${OTHER},'Beta','beta',${NOW})`)
-    for (const [actor, name] of [[ALICE, "Alice"], [BOB, "Bob"], [CAROL, "Carol"]] as const) tx.run(sql`insert into teammates (id, session_id, name, name_key, origin, created_at) values (${actor.teammateId},${actor.sessionId},${name},${name.toLowerCase()},'tmux',${NOW})`)
-    return { value: undefined, changed: true }
-  })
-  return { ...f, open }
+  const store = await scratchStore(t, "mailbox")
+  seed(store.db, NOW, { [SESSION]: "Alpha", [OTHER]: "Beta" }, [[ALICE, "Alice"], [BOB, "Bob"], [CAROL, "Carol"]])
+  const open = (configRevision = CONFIG) => { const db = store.open(); return { db, mail: new MailboxOperations(db, { configRevision }) } }
+  return { db: store.db, mail: new MailboxOperations(store.db, { configRevision: CONFIG }), open }
 }
-const common = (db: BoardDatabase) => ({ v: 1, inputVersion: 1, resultVersion: 1, requestId: randomUUID(), incarnation: db.incarnation, configRevision: CONFIG, caller: { mode: "explicit" } } as const)
+const common = head
 function send(db: BoardDatabase, body: string, targets: ActorRef[] = [BOB], extra: { replaceKey?: string; ttlSeconds?: number; replyExpected?: boolean } = {}): Extract<RequestV1, { op: "send" }> {
   return { ...common(db), op: "send", input: { actor: ALICE, targets, body, subject: null, priority: "normal", replyExpected: extra.replyExpected ?? true, replaceKey: extra.replaceKey ?? null, ttlSeconds: extra.ttlSeconds ?? null, audit: null } }
 }

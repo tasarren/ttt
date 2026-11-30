@@ -21,6 +21,7 @@ import { IdentityOperations, MailboxOperations, MessagePriority, canonicalJson, 
 import type { ActorRef, BoardDatabase, RegistrationClaimV1, RegistrationV1, RequestV1 } from "@ttt/board"
 import { sql } from "drizzle-orm"
 import { codexControlServer, dispose, seededHome, tempHome, ttt, tttEnv, tttIn } from "./fixtures/daemon.ts"
+import type { Run } from "./fixtures/daemon.ts"
 
 const exec = promisify(execFile)
 const CONFIG = "a".repeat(64)
@@ -93,6 +94,14 @@ function counts(db: BoardDatabase): { sessions: number; teammates: number; bindi
     sessionBindings: tally(db, "tmux_session_bindings"), messages: tally(db, "messages") }
 }
 
+/** The stdout of a run that must exit 0. */
+async function ok(run: Promise<Run>): Promise<string> { const done = await run; assert.equal(done.code, 0, done.stderr); return done.stdout }
+function rowsOf(home: string, query: string): Record<string, unknown>[] {
+  const db = openReader(join(home, "ttt.sqlite"))
+  try { return db.read((tx) => tx.all(sql.raw(query))) } finally { db.close() }
+}
+const tmuxOf = async(socket: string): Promise<string> => `${(await raw(socket, "display-message", "-p", "#{socket_path}")).trim()},0,0`
+
 function names(db: BoardDatabase): { teammates: string[]; sessions: string[] } {
   const list = (table: string): string[] => db.read((tx) => tx.all<{ name: string }>(sql.raw(`select name from ${table} order by name`)).map((row) => row.name))
   return { teammates: list("teammates"), sessions: list("sessions") }
@@ -146,39 +155,32 @@ test("the CLI retries once with a verified absence proof after its tmux server r
   const { home } = await seededHome()
   const { socket, tmux } = await server("wire-absence")
   const pane = await paneOf(socket, "A:A")
-  const env = async(): Promise<NodeJS.ProcessEnv> => ({ TMUX: `${(await raw(socket, "display-message", "-p", "#{socket_path}")).trim()},0,0`, TMUX_PANE: await paneOf(socket, "A:A") })
+  const env = async(): Promise<NodeJS.ProcessEnv> => ({ TMUX: await tmuxOf(socket), TMUX_PANE: await paneOf(socket, "A:A") })
+  const rowsAt = (): unknown[] => rowsOf(home, "select (select count(*) from teammates) as t, (select count(*) from runtime_bindings) as b")
   try {
-    const first = await tttEnv(home, await env(), "whoami")
-    assert.equal(first.code, 0, first.stderr)
-    const before = rowsAt(home)
+    await ok(tttEnv(home, await env(), "whoami"))
+    const before = rowsAt()
     const old = (await tmux.identity.evidence(pane)).server
     await raw(socket, "kill-server")
     await sleep(100)
     await raw(socket, "-f", "/dev/null", "new-session", "-d", "-s", "A", "-n", "A", "-x", "80", "-y", "24", "sh")
-    const again = await tttEnv(home, await env(), "read")
-    assert.equal(again.code, 0, again.stderr)
+    await ok(tttEnv(home, await env(), "read"))
     assert.equal(await tmux.inventory.serverAbsent(old), true)
-    assert.deepEqual(rowsAt(home), [before[0], before[1] + 1], "the same teammate reconnects with one new binding")
+    const [{ t, b }] = before as [{ t: number; b: number }]
+    assert.deepEqual(rowsAt(), [{ t, b: b + 1 }], "the same teammate reconnects with one new binding")
   } finally { await dispose(home) }
 })
-
-function rowsAt(home: string): [number, number] {
-  const db = openReader(join(home, "ttt.sqlite"))
-  try { return [tally(db, "teammates"), tally(db, "runtime_bindings")] } finally { db.close() }
-}
 
 test("ACC-41 whoami twice binds an unbound pane once and writes no message, cancel or receipt", async() => {
   const { home } = await seededHome()
   const { socket } = await server("whoami")
   const pane = await paneOf(socket, "A:A")
-  const env = { TMUX: `${(await raw(socket, "display-message", "-p", "#{socket_path}")).trim()},0,0`, TMUX_PANE: pane }
+  const env = { TMUX: await tmuxOf(socket), TMUX_PANE: pane }
   try {
-    const runs = [await tttEnv(home, env, "whoami"), await tttEnv(home, env, "whoami")]
-    assert.deepEqual(runs.map((run) => [run.code, run.stdout.includes("registered now as A")]), [[0, true], [0, false]], runs.map((run) => run.stderr).join())
-    const db = openReader(join(home, "ttt.sqlite"))
-    const rows = Object.fromEntries(["runtime_bindings", "messages", "receipts", "operation_results"].map((table) => [table, tally(db, table)]))
-    db.close()
-    assert.deepEqual(rows, { runtime_bindings: 1, messages: 0, receipts: 0, operation_results: 0 })
+    const runs = [await ok(tttEnv(home, env, "whoami")), await ok(tttEnv(home, env, "whoami"))]
+    assert.deepEqual(runs.map((out) => out.includes("registered now as A")), [true, false])
+    assert.deepEqual(rowsOf(home, `select ${["runtime_bindings", "messages", "receipts", "operation_results"].map((table) => `(select count(*) from ${table}) as ${table}`).join()}`),
+      [{ runtime_bindings: 1, messages: 0, receipts: 0, operation_results: 0 }])
     assert.equal((await raw(socket, "show-options", "-pqv", "-t", pane, "@ttt_agent")).trim(), "A")
   } finally { await dispose(home) }
 })
@@ -190,17 +192,16 @@ test("T4 leave stores a handoff the next join prints once; a chat from another b
   const home = await tempHome()
   const { socket } = await server("leave")
   const pane = await paneOf(socket, "A:A")
-  const path = (await raw(socket, "display-message", "-p", "#{socket_path}")).trim()
+  const tmux = await tmuxOf(socket)
   const chat = claudeChat
-  const run = async(env: NodeJS.ProcessEnv, ...args: string[]): Promise<string> => { const done = await tttEnv(home, env, ...args); assert.equal(done.code, 0, done.stderr); return done.stdout }
-  const active = (): unknown => { const db = openReader(join(home, "ttt.sqlite")); try {
-    return db.read((tx) => tx.all(sql`select kind, descriptor from runtime_bindings where active = 1 order by kind, descriptor`)).map((row) => `${String(row["kind"])}:${row["kind"] === "tmux" ? "pane" : String(row["descriptor"])}`)
-  } finally { db.close() } }
+  const run = async(env: NodeJS.ProcessEnv, ...args: string[]): Promise<string> => ok(tttEnv(home, env, ...args))
+  const active = (): unknown => rowsOf(home, "select kind, descriptor from runtime_bindings where active = 1 order by kind, descriptor")
+    .map((row) => `${String(row["kind"])}:${row["kind"] === "tmux" ? "pane" : String(row["descriptor"])}`)
   const boot = (chatId: string, value: string | null): void => { const db = new DatabaseSync(join(home, "ttt.sqlite"))
     db.prepare("update runtime_bindings set boot_id = ? where descriptor = ?").run(value, chatId); db.close() }
   const stamp = async(): Promise<string> => (await raw(socket, "show-options", "-pqv", "-t", pane, "@ttt_agent")).trim()
   try {
-    await run({ ...chat("c1"), TMUX: `${path},0,0`, TMUX_PANE: pane }, "join", "--name", "Lee", "--replace")
+    await run({ ...chat("c1"), TMUX: tmux, TMUX_PANE: pane }, "join", "--name", "Lee", "--replace")
     // SessionEnd: only the chat binding ends.
     const end = execFile(process.execPath, [new URL("../src/ttt.ts", import.meta.url).pathname, "hook", "claude", "--end"], { env: { ...process.env, TTT_HOME: home } })
     end.stdin!.end(JSON.stringify({ session_id: "c1" }))
@@ -242,14 +243,12 @@ test("ACC-48/51 a chat ID decides the caller; join refuses a held name without -
   const home = await tempHome()
   const { socket } = await server("join")
   const pane = await paneOf(socket, "A:A")
-  const path = (await raw(socket, "display-message", "-p", "#{socket_path}")).trim()
+  const tmux = await tmuxOf(socket)
   const chat = claudeChat
-  const inPane = (claude: string): NodeJS.ProcessEnv => ({ ...chat(claude), TMUX: `${path},0,0`, TMUX_PANE: pane })
-  const rows = (): unknown => { const db = openReader(join(home, "ttt.sqlite")); try { return db.read((tx) => [
-    tx.all(sql`select s.name as session, t.name, t.origin from teammates t join sessions s on s.id = t.session_id order by s.name, t.name`),
-    tx.all(sql`select t.name, b.kind, b.descriptor, b.active from runtime_bindings b join teammates t on t.id = b.teammate_id where b.kind <> 'tmux' order by b.created_at, b.active`),
-  ]) } finally { db.close() } }
-  const run = async(env: NodeJS.ProcessEnv, ...args: string[]): Promise<string> => { const done = await tttEnv(home, env, ...args); assert.equal(done.code, 0, done.stderr); return done.stdout }
+  const inPane = (claude: string): NodeJS.ProcessEnv => ({ ...chat(claude), TMUX: tmux, TMUX_PANE: pane })
+  const rows = (): unknown => [rowsOf(home, "select s.name as session, t.name, t.origin from teammates t join sessions s on s.id = t.session_id order by s.name, t.name"),
+    rowsOf(home, "select t.name, b.kind, b.descriptor, b.active from runtime_bindings b join teammates t on t.id = b.teammate_id where b.kind <> 'tmux' order by b.created_at, b.active")]
+  const run = async(env: NodeJS.ProcessEnv, ...args: string[]): Promise<string> => ok(tttEnv(home, env, ...args))
   const refused = async(code: number, pattern: RegExp, env: NodeJS.ProcessEnv, ...args: string[]): Promise<void> => {
     const done = await tttEnv(home, env, ...args)
     assert.deepEqual([done.code, pattern.test(done.stderr)], [code, true], done.stderr)
@@ -276,11 +275,7 @@ test("ACC-48/51 a chat ID decides the caller; join refuses a held name without -
     await exec("git", ["init", "-q", main])
     await exec("git", ["-C", main, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"])
     await exec("git", ["-C", main, "worktree", "add", "-q", join(home, "wt")])
-    const joinIn = async(cwd: string, claude: string): Promise<string> => {
-      const done = await tttIn(cwd, home, chat(claude), "join", "--name", "Zoe")
-      assert.equal(done.code, 0, done.stderr)
-      return done.stdout
-    }
+    const joinIn = async(cwd: string, claude: string): Promise<string> => ok(tttIn(cwd, home, chat(claude), "join", "--name", "Zoe"))
     assert.equal(await joinIn(join(home, "wt"), "s9"), "joined as my-repo-x:Zoe\n")
     assert.match(await joinIn(join(home, "..."), "s10"), /^joined as dir-[0-9a-f]{8}:Zoe\n$/)
     await exec("git", ["-C", main, "-c", "protocol.file.allow=always", "submodule", "add", "-q", join(home, "wt"), "sub"])
@@ -314,11 +309,8 @@ test("ACC-48/51 a chat ID decides the caller; join refuses a held name without -
     assert.ok(id !== undefined, shell)
     assert.match(await run({ ...chat(""), TTT_CHAT: id }, "whoami"), /name: Sh/)
     await refused(2, /ttt needs a registered tmux pane or a joined chat/, { ...chat(""), PATH: "" }, "read")
-    const db = openReader(join(home, "ttt.sqlite"))
-    try {
-      assert.deepEqual(db.read((tx) => tx.all(sql`select m.body, t.name as recipient, r.state from receipts r join messages m on m.id = r.message_id
-        join teammates t on t.id = r.recipient_id order by m.body`)), [{ body: "back", recipient: "Ay", state: "read" }, { body: "for-ann", recipient: "Ann", state: "read" }, { body: "for-s3", recipient: "Cee", state: "unread" }])
-    } finally { db.close() }
+    assert.deepEqual(rowsOf(home, `select m.body, t.name as recipient, r.state from receipts r join messages m on m.id = r.message_id
+      join teammates t on t.id = r.recipient_id order by m.body`), [{ body: "back", recipient: "Ay", state: "read" }, { body: "for-ann", recipient: "Ann", state: "read" }, { body: "for-s3", recipient: "Cee", state: "unread" }])
     // --replace inside the pane moves the pane itself to the joined teammate and restamps it.
     assert.match(await run(inPane("s5"), "join", "--name", "Zed", "--replace"), /^joined as A:Zed\n$/)
     assert.match(await run(inPane(""), "whoami"), /name: Zed/)
@@ -329,11 +321,10 @@ test("ACC-48/51 a chat ID decides the caller; join refuses a held name without -
 test("T2/T3 session create, --tmux attach, join binding, rename, session and teammate list", async() => {
   const home = await tempHome()
   const { socket } = await server("sessions")
-  const path = (await raw(socket, "display-message", "-p", "#{socket_path}")).trim()
-  const env = { TMUX: `${path},0,0`, TMUX_PANE: "", CODEX_THREAD_ID: "", OPENCODE_SESSION_ID: "", TTT_CHAT: "", CLAUDE_CODE_SESSION_ID: "" }
-  const run = async(...args: string[]): Promise<string> => { const done = await tttEnv(home, env, ...args); assert.equal(done.code, 0, done.stderr); return done.stdout }
-  const bound = (): unknown => { const db = openReader(join(home, "ttt.sqlite")); try { return db.read((tx) => tx.all(sql`select s.name, count(b.id) as tmux
-    from sessions s left join tmux_session_bindings b on b.session_id = s.id and b.active = 1 group by s.id order by s.name_key`)) } finally { db.close() } }
+  const env = { TMUX: await tmuxOf(socket), TMUX_PANE: "", CODEX_THREAD_ID: "", OPENCODE_SESSION_ID: "", TTT_CHAT: "", CLAUDE_CODE_SESSION_ID: "" }
+  const run = async(...args: string[]): Promise<string> => ok(tttEnv(home, env, ...args))
+  const bound = (): unknown => rowsOf(home, `select s.name, count(b.id) as tmux
+    from sessions s left join tmux_session_bindings b on b.session_id = s.id and b.active = 1 group by s.id order by s.name_key`)
   try {
     assert.equal(await run("session", "create", "--name", "Biz"), "created session Biz\n")
     assert.equal(await run("session", "create", "--name", "Biz"), "session Biz exists\n")
@@ -358,7 +349,7 @@ test("T2/T3 session create, --tmux attach, join binding, rename, session and tea
       assert.match(await run2(id, "whoami"), new RegExp(`name: ${window}`))
       return id
     }
-    const run2 = async(id: string, ...args: string[]): Promise<string> => { const done = await tttEnv(home, { ...env, TMUX_PANE: id }, ...args); assert.equal(done.code, 0, done.stderr); return done.stdout }
+    const run2 = async(id: string, ...args: string[]): Promise<string> => ok(tttEnv(home, { ...env, TMUX_PANE: id }, ...args))
     const bee = await seat("Bee")
     await raw(socket, "kill-pane", "-t", await seat("Gone"))
     await run("session", "create", "--name", "Ops")
@@ -411,14 +402,8 @@ test("ACC-61/70 join stores each chat's wake route without secrets; --replace de
   const { port } = service.address() as AddressInfo
   const chat = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({ TMUX: "", TMUX_PANE: "", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "",
     OPENCODE_SESSION_ID: "", ANTIGRAVITY_CONVERSATION_ID: "", TTT_CHAT: "", XDG_STATE_HOME: state, CODEX_HOME: join(home, "codex"), ...env })
-  const joined = async(env: NodeJS.ProcessEnv, name: string, ...args: string[]): Promise<string> => {
-    const done = await tttEnv(home, chat(env), "join", "Demo", "--name", name, ...args)
-    assert.equal(done.code, 0, done.stderr)
-    return done.stdout
-  }
-  const routes = (): unknown => { const db = openReader(join(home, "ttt.sqlite")); try {
-    return db.read((tx) => tx.all(sql`select descriptor, route from runtime_bindings where active = 1 order by descriptor`))
-  } finally { db.close() } }
+  const joined = async(env: NodeJS.ProcessEnv, name: string, ...args: string[]): Promise<string> => ok(tttEnv(home, chat(env), "join", "Demo", "--name", name, ...args))
+  const routes = (): unknown => rowsOf(home, "select descriptor, route from runtime_bindings where active = 1 order by descriptor")
   try {
     await mkdir(join(state, "opencode"), { recursive: true })
     await writeFile(join(state, "opencode", "service.json"), JSON.stringify({ url: `http://127.0.0.1:${String(port)}`, pid: 1, password: secret }), { mode: 0o600 })
@@ -478,29 +463,21 @@ test("ACC-47 create registers the new pane at once; --standalone creates no team
   await writeFile(join(home, "config.jsonc"), JSON.stringify({ notifySeconds: 1, tmux: { inputSettleMs: 50, postPasteMs: 50, enterPresses: 1, postSendMs: 50 } }))
   const { socket } = await server("acc47")
   const pane = await paneOf(socket, "A:A")
-  const tmuxEnv = `${(await raw(socket, "display-message", "-p", "#{socket_path}")).trim()},0,0`
+  const tmuxEnv = await tmuxOf(socket)
   const as = (...args: string[]) => tttEnv(home, { TMUX: tmuxEnv, TMUX_PANE: pane }, ...args)
-  const rows = (query: string): Record<string, unknown>[] => {
-    const db = openReader(join(home, "ttt.sqlite"))
-    try { return db.read((tx) => tx.all(sql.raw(query))) } finally { db.close() }
-  }
+  const rows = (query: string): Record<string, unknown>[] => rowsOf(home, query)
   try {
-    const created = await as("tmux", "create", "--pane", "BAR", "--shell")
-    assert.equal(created.code, 0, created.stderr)
-    const bar = /created pane (%\d+)/.exec(created.stdout)?.[1]
-    assert.ok(bar !== undefined, created.stdout)
+    const created = await ok(as("tmux", "create", "--pane", "BAR", "--shell"))
+    const bar = /created pane (%\d+)/.exec(created)?.[1] ?? assert.fail(created)
     const [row] = rows("select t.id, b.descriptor, b.active from teammates t join runtime_bindings b on b.teammate_id = t.id where t.name = 'BAR'")
     assert.deepEqual([row?.["active"], JSON.parse(String(row?.["descriptor"])).pane.id], [1, bar], "BAR is bound to the new pane, not the caller")
-    const sent = await as("send", "BAR", "--no-reply", "--", "hello BAR")
-    assert.equal(sent.code, 0, sent.stderr)
+    await ok(as("send", "BAR", "--no-reply", "--", "hello BAR"))
     assert.deepEqual(rows("select recipient_id from receipts").map((receipt) => receipt["recipient_id"]), [row?.["id"]])
     for (let i = 0; i < 50 && !(await raw(socket, "capture-pane", "-p", "-t", bar)).includes("1 new from A"); i++) await sleep(100)
     assert.match(await raw(socket, "capture-pane", "-p", "-t", bar), /ttt: 1 new from A/)
 
-    const plain = await as("tmux", "create", "--pane", "W", "--standalone", "--", "sleep", "60")
-    assert.equal(plain.code, 0, plain.stderr)
-    const w = /created pane (%\d+)/.exec(plain.stdout)?.[1]
-    assert.ok(w !== undefined, plain.stdout)
+    const plain = await ok(as("tmux", "create", "--pane", "W", "--standalone", "--", "sleep", "60"))
+    const w = /created pane (%\d+)/.exec(plain)?.[1] ?? assert.fail(plain)
     assert.deepEqual([(await raw(socket, "show-options", "-pqv", "-t", w, "@ttt_agent")).trim(), rows("select id from teammates where name = 'W'").length], ["", 0])
     const lost = await as("send", "W", "--", "nobody")
     assert.deepEqual([lost.code, /unknown target: W/.test(lost.stderr)], [1, true])
@@ -511,21 +488,13 @@ test("ACC-47 create registers the new pane at once; --standalone creates no team
 test("ACC-45 renames keep mail, threads and replies on the ID and reserve one previous name", async() => {
   const { home } = await seededHome()
   const { socket } = await server("acc45", [], ["mike", "ann"])
-  const path = (await raw(socket, "display-message", "-p", "#{socket_path}")).trim()
+  const tmux = await tmuxOf(socket)
   const seats = { mike: await paneOf(socket, "A:mike"), ann: await paneOf(socket, "A:ann") }
-  const as = (seat: keyof typeof seats, ...args: string[]) => tttEnv(home, { TMUX: `${path},0,0`, TMUX_PANE: seats[seat] }, ...args)
-  const rows = (query: string): Record<string, unknown>[] => {
-    const db = openReader(join(home, "ttt.sqlite"))
-    try { return db.read((tx) => tx.all(sql.raw(query))) } finally { db.close() }
-  }
+  const as = (seat: keyof typeof seats, ...args: string[]) => tttEnv(home, { TMUX: tmux, TMUX_PANE: seats[seat] }, ...args)
+  const rows = (query: string): Record<string, unknown>[] => rowsOf(home, query)
   const names = (): string[] => rows("select name, previous_name from teammates where origin = 'tmux' and name not in ('Alice', 'Bob') order by created_at")
     .map((row) => `${String(row["name"])}/${String(row["previous_name"])}`)
   const windows = async(): Promise<string> => (await raw(socket, "list-windows", "-t", "A", "-F", "#{window_name}")).trim().replaceAll("\n", ",")
-  const ok = async(run: Promise<Awaited<ReturnType<typeof tttEnv>>>): Promise<string> => {
-    const done = await run
-    assert.equal(done.code, 0, done.stderr)
-    return done.stdout
-  }
   try {
     await ok(as("mike", "whoami"))
     await ok(as("ann", "send", "mike", "--subject", "plan", "--", "queued"))

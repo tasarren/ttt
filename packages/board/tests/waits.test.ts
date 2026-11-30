@@ -1,14 +1,12 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
-import { mkdir, mkdtemp, rm } from "node:fs/promises"
-import { join } from "node:path"
-import { fileURLToPath } from "node:url"
 import { sql } from "drizzle-orm"
 import { test } from "vitest"
 import type { TestContext } from "vitest"
 
-import { MailboxOperations, OperationError, openWriter } from "../src/index.ts"
-import type { ActorRef, BoardDatabase, OperationReply, WaitContext } from "../src/index.ts"
+import { MailboxOperations, OperationError } from "../src/index.ts"
+import { CONFIG, head, scratchStore, seed } from "./fixture.ts"
+import type { ActorRef, OperationReply, WaitContext } from "../src/index.ts"
 
 const NOW = "2026-11-10T12:00:00.000Z"
 const S = "00000000-0000-4000-8000-0000000000a1"
@@ -17,21 +15,12 @@ const POLICY = { seconds: 120, maxSeconds: 300, maxIdle: 5 }
 
 /** One store, three teammates, and a controllable daemon clock (seconds of uptime on boot "b"). */
 async function waits(t: TestContext) {
-  const scratch = fileURLToPath(new URL("../../../.orchestrator/tmp/", import.meta.url))
-  await mkdir(scratch, { recursive: true })
-  const home = await mkdtemp(join(scratch, "ttt-waits-"))
-  const db: BoardDatabase = openWriter(join(home, "ttt.sqlite"))
-  t.onTestFinished(async() => { db.close(); await rm(home, { recursive: true, force: true }) })
-  db.write((tx) => {
-    tx.run(sql`insert into sessions values (${S},'S','s',${NOW})`)
-    for (const [a, n] of [[ALICE, "Alice"], [BOB, "Bob"], [CAROL, "Carol"]] as const) tx.run(sql`insert into teammates (id, session_id, name, name_key, origin, created_at) values (${a.teammateId},${S},${n},${n.toLowerCase()},'tmux',${NOW})`)
-    return { value: undefined, changed: true }
-  })
-  const mail = new MailboxOperations(db, { configRevision: "a".repeat(64) })
+  const { db } = await scratchStore(t, "waits")
+  seed(db, NOW, { [S]: "S" }, [[ALICE, "Alice"], [BOB, "Bob"], [CAROL, "Carol"]])
+  const mail = new MailboxOperations(db, { configRevision: CONFIG })
   const clock = { s: 1000 }
   const ctx = (socket: string, live: string[] = [socket]): WaitContext => ({ clock: { bootId: "b", uptimeMs: clock.s * 1000, wallMs: clock.s * 1000 }, socket, live })
-  const head = () => ({ v: 1, inputVersion: 1, resultVersion: 1, requestId: randomUUID(), incarnation: db.incarnation, configRevision: "a".repeat(64), caller: { mode: "explicit" } })
-  const run = (op: string, input: object, c: WaitContext, request = { ...head(), op, input }): OperationReply => mail.execute(request, NOW, c)
+  const run = (op: string, input: object, c: WaitContext, request = { ...head(db), op, input }): OperationReply => mail.execute(request, NOW, c)
   const data = (reply: OperationReply): Record<string, unknown> => reply.result.data
   return {
     db, clock, ctx, run, data,
