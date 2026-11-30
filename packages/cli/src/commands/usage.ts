@@ -12,3 +12,10 @@ export const COMMAND_USAGE: Readonly<Record<string, string>> = {
   teammate: "usage: ttt teammate list [--session S | --all] [--offline] [--json]\n       ttt teammate rename NEWNAME",
   migrate: "usage: ttt migrate [--dry-run] [--force] [--cleanup] [--backup]",
 }
+
+/** The usage lines of one VERB (`ttt session create --help`); all lines when VERB has none. */
+export function verbUsage(usage: string, verb: string | undefined): string {
+  const lines = usage.split("\n").map((line) => line.replace(/^(?:usage:| {6}) /, ""))
+  const mine = lines.filter((line) => line.split(" ")[2] === verb)
+  return (mine.length > 0 ? mine : lines).map((line, at) => `${at === 0 ? "usage:" : "      "} ${line}`).join("\n")
+}

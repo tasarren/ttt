@@ -7,11 +7,12 @@ import { checkName, CliError, errorMessage, usageError } from "../cli-error.ts"
 import type { Context, Handler } from "../context.ts"
 import { actorInput, dispatch } from "./messages.ts"
 import { directoryOf, registrationOf, withBase } from "../context.ts"
+import { COMMAND_USAGE } from "./usage.ts"
 import { pickSession } from "../session-name.ts"
 import { resolveSettings } from "../settings.ts"
 import { chatSession } from "../tmux-context.ts"
 
-const USAGE = "usage: ttt teammate list [--session S | --all] [--offline] [--json]\n       ttt teammate rename NEWNAME"
+const USAGE = COMMAND_USAGE["teammate"] ?? ""
 const LIST_OPTIONS = { session: { type: "string" }, all: { type: "boolean", default: false }, offline: { type: "boolean", default: false },
   json: { type: "boolean", default: false } } as const
 

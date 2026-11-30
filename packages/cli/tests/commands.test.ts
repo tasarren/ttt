@@ -36,6 +36,7 @@ test("every root command and nested tmux verb answers --help locally without a r
     assert.match(out.stdout, new RegExp(`^usage: ttt ${args.join(" ")}(?: |\\n)`), args.join(" "))
     assert.equal(out.stderr, "", args.join(" "))
   }
+  for (const verb of [["teammate", "list"], ["teammate", "rename"], ["session", "create"], ["session", "list"]]) assert.match((await cli(home, {}, ...verb, "--help")).stdout, new RegExp(`^usage: ttt ${verb.join(" ")}[^\\n]*\\n$`))
   assert.equal((await cli(home, {}, "--version")).stdout, `${JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")).version}\n`, "--version needs no caller")
   // Trust boundaries kept from the dropped unit tests: a malformed config refuses with its offset; removed
   // commands are unknown; a caller with no pane or chat refuses before any store exists.

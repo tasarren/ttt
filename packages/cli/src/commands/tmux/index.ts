@@ -55,7 +55,7 @@ TARGET is NAME (a registered agent's pane), WINDOW.N (pane index N) or %id.
 Outside tmux, add --session NAME after the verb. "ttt tmux" verbs never touch the message board.`
 
 const VERB_HELP: Record<string, string> = {
-  create: "usage: ttt tmux create [--window NAME] [--shell|--harness [NAME]]",
+  create: "usage: ttt tmux create --window NAME|auto [--shell | --harness [NAME] | --standalone] [--ready REGEX|none] [--ready-timeout SECONDS] [--cwd DIR] [-- COMMAND]\n       ttt tmux create --pane [NAME] [--shell | --harness [NAME] | --standalone] [--ready REGEX|none] [--ready-timeout SECONDS] [--in WINDOW] [--horizontal] [--size PERCENT] [--cwd DIR] [-- COMMAND]",
   capture: "usage: ttt tmux capture TARGET [--lines COUNT] [--raw] [--grep PATTERN] [--around PATTERN] [--context COUNT]",
   save: "usage: ttt tmux save NAME [--force]",
   restore: "usage: ttt tmux restore NAME [--name SESSION] [--cwd DIR]",

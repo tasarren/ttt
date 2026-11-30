@@ -12,7 +12,7 @@ import { TMUX_USAGE, runTmuxVerb } from "./commands/tmux/index.ts"
 import { whoami } from "./commands/whoami.ts"
 import { createContext, closeContext } from "./context.ts"
 import type { Handler } from "./context.ts"
-import { COMMAND_USAGE } from "./commands/usage.ts"
+import { COMMAND_USAGE, verbUsage } from "./commands/usage.ts"
 import { TTT_VERSION } from "./version.ts"
 
 /** Commands that only read: no receipt changes, so no badge to refresh. */
@@ -25,7 +25,8 @@ const USAGE = `ttt — durable, batched messaging between teammates of one sessi
 agents:
   ttt join [SESSION] [--name NAME] [--replace]  bind this chat (claude|codex|opencode|antigravity|shell) to a teammate
   ttt leave [--handoff PATH]                    end this chat's and pane's binding; the next join prints PATH
-  ttt whoami                                    ttt teammate rename NEWNAME
+  ttt whoami                                    your session, name, window and pane
+  ttt teammate rename NEWNAME                   rename yourself; ID and mail stay
   ttt teammate list [--session S | --all] [--offline] [--json]   seated teammates (--offline: all names)
   ttt send TARGET... [options] -- 'MESSAGE'     ttt send --all [options] -- 'MESSAGE'
   ttt send TARGET [options] --file PATH         (or pipe the body on stdin)
@@ -98,6 +99,10 @@ export async function main(argv: string[], binPath: string): Promise<void> {
   // tmux verbs have their own composition root: no board or sender, works outside tmux.
   if (first === "tmux") { await runTmuxVerb(rest, binPath); return }
 
+  if (first === "teammate" && (rest.includes("--help") || rest.includes("-h"))) {
+    process.stdout.write(`${verbUsage(COMMAND_USAGE["teammate"] ?? "", rest[0])}\n`)
+    return
+  }
   if (first === "teammate" && rest[0] === "list") { await listTeammates(rest.slice(1), binPath); return }
   const handler = COMMANDS[first]
   if (handler === undefined) throw usageError(`unknown command: ${first}`)

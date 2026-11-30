@@ -48,7 +48,7 @@ export const create: TmuxVerb = async(argv, ctx) => {
     }
     await createPane(ctx, values, program)
   } catch(error) {
-    if (error instanceof CliError && error.exitCode === 2) throw new CliError(error.message.replace("(see: ttt --help)", "(see: ttt create --help)"), 2)
+    if (error instanceof CliError && error.exitCode === 2) throw new CliError(error.message.replace("(see: ttt --help)", "(see: ttt tmux create --help)"), 2)
     throw error
   }
 }

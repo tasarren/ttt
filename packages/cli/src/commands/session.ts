@@ -12,6 +12,7 @@ import { assertTmuxEnabled, chatSession } from "../tmux-context.ts"
 import { TTT_VERSION } from "../version.ts"
 import { dispatch } from "./messages.ts"
 import { createSession } from "./tmux/setup.ts"
+import { verbUsage } from "./usage.ts"
 
 const SESSION_USAGE = `usage: ttt session create [--name NAME] [--tmux [--layout L] [--profile P] [--cwd DIR]]
        ttt session rename [OLD] NEW
@@ -23,7 +24,7 @@ const CREATE_OPTIONS = { name: { type: "string" }, tmux: { type: "boolean", defa
 export async function session(argv: string[], binPath: string): Promise<void> {
   const [verb, ...rest] = argv
   if (verb === undefined || verb === "--help" || verb === "-h" || rest.includes("--help") || rest.includes("-h")) {
-    process.stdout.write(`${SESSION_USAGE}\n`)
+    process.stdout.write(`${verbUsage(SESSION_USAGE, verb)}\n`)
     return
   }
   const settings = await resolveSettings()

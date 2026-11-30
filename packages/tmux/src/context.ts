@@ -81,7 +81,7 @@ export class Identity {
 function soleMembership(hits: LivePane[]): LivePane {
   const sessions = new Set(hits.map((hit) => hit.session))
   if (sessions.size > 1) {
-    throw new Error(`ttt refuses to guess: pane ${hits[0]?.pane ?? "?"} is linked into several tmux sessions (${[...sessions].join(", ")}); pass --session SESSION --from NAME`)
+    throw new Error(`ttt refuses to guess: pane ${hits[0]?.pane ?? "?"} is linked into several tmux sessions (${[...sessions].join(", ")}); name the session: ttt join SESSION --name NAME, or --session SESSION after a tmux verb`)
   }
   const [hit] = hits
   if (hit === undefined) throw new Error("ttt refuses to guess: no tmux pane evidence")

@@ -11,8 +11,8 @@ export function checkWindowName(name: string): void {
 }
 
 /**
- * `STEM-N` with the lowest free N. "Free" means no live window or stamp has the name and no
- * mailbox directory exists for it: a reused name would silently inherit an old inbox.
+ * `STEM-N` with the lowest free N. "Free" means no live window or stamped agent pane has the name:
+ * a reused name would land in another teammate's mailbox.
  */
 export function generateWindowName(stem: string, taken: ReadonlySet<string>): string {
   return generateName(stem.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, MAX_WINDOW_NAME - 3) || "W", taken, 1)
