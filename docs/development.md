@@ -237,6 +237,8 @@ pasted; the wait returns the mail itself. No receipt changes on timeout.
 Vitest scenario tests, with test code at most 20% of each package group's code (`pnpm run check:code:density`).
 Tests are minimal: e2e, real validation (packed install, upgrade, container, daemon recovery, private tmux server) and
 workflow scenarios; no unit test that a scenario already proves.
+Both vitest configs and the lab scripts set `HISTFILE=/dev/null HISTSIZE=0`: test panes run interactive `sh` (bash),
+which would otherwise append typed commands and notices to the owner's `~/.bash_history`.
 Tests that need tmux start a private server socket: `packages/tmux/tests/tmux.test.ts` (the package
 adapter) and `packages/cli/tests/e2e.test.ts` (the real CLI from source with the environment tmux gives
 a process inside a pane (`TMUX`, `TMUX_PANE`, plus a temp `TTT_HOME` with `notifySeconds: 1`), asserting
