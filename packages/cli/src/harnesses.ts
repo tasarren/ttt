@@ -1,7 +1,7 @@
 import { HARNESS_PRESETS, harnessPreset } from "@ttt/tmux"
 import { assertName } from "@ttt/board"
 
-import { CliError } from "./cli-error.ts"
+import { checkName, CliError, errorMessage } from "./cli-error.ts"
 
 /** One harness the operator may start: the shipped preset merged with the settings entry. */
 export interface ResolvedHarness {
@@ -50,11 +50,7 @@ export function parseHarnesses(value: unknown, file: string): HarnessSettings {
   const defaults: string[] = []
   for (const [name, raw] of Object.entries(value)) {
     const path = `harnesses.${name}`
-    try {
-      assertName(name, "harness name")
-    } catch(error) {
-      throw new CliError(`${file}: ${error instanceof Error ? error.message : String(error)}`, 2)
-    }
+    checkName(() => { assertName(name, "harness name") }, file)
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new CliError(`${file}: ${path} must be an object`, 2)
     const entry = raw as Record<string, unknown>
     const unknown = Object.keys(entry).find((key) => !ENTRY_KEYS.includes(key))
@@ -68,7 +64,7 @@ export function parseHarnesses(value: unknown, file: string): HarnessSettings {
       try {
         ready = new RegExp(readyText)
       } catch(error) {
-        throw new CliError(`${file}: ${path}.ready is not a valid regular expression: ${error instanceof Error ? error.message : String(error)}`, 2)
+        throw new CliError(`${file}: ${path}.ready is not a valid regular expression: ${errorMessage(error)}`, 2)
       }
     }
     if (ready === undefined) throw new CliError(`${file}: ${path}.ready is required (no shipped preset for "${name}")`, 2)
@@ -78,7 +74,7 @@ export function parseHarnesses(value: unknown, file: string): HarnessSettings {
       try {
         limited = new RegExp(limitedText)
       } catch(error) {
-        throw new CliError(`${file}: ${path}.limited is not a valid regular expression: ${error instanceof Error ? error.message : String(error)}`, 2)
+        throw new CliError(`${file}: ${path}.limited is not a valid regular expression: ${errorMessage(error)}`, 2)
       }
     }
     const isDefault = entry["default"]

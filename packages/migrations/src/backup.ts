@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, unlinkSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
-import { SCHEMA_VERSION, canonicalJson, inspectStore, snapshotStore } from "@ttt/board"
+import { SCHEMA_VERSION, UUID_RE, canonicalJson, inspectStore, snapshotStore } from "@ttt/board"
 
 // Snapshot format: .orchestrator/plans/v0.2.1/SPEC.md#offline-import-and-db-restore (backup manifest).
 
@@ -9,7 +9,6 @@ const BACKUP_FORMAT = 1
 const BACKUP_DATABASE = "ttt.sqlite"
 const BACKUP_MANIFEST = "manifest.json"
 const MANIFEST_LIMIT = 4096
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 export type BackupManifest = {
   format: typeof BACKUP_FORMAT

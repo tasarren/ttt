@@ -8,6 +8,7 @@ import { LayoutOperations, MailboxOperations, OperationCode, OperationError, SCH
 import type { BoardDatabase, BodyReferenceV1, DeliveryJob, ResolvedRefsV1, WaitContext } from "@ttt/board"
 import { ControlCode, UnavailableCode, WorkerRole, isUuid, parseWorkerInput } from "../protocol.ts"
 import type { DeliveryCommand, JobDone, StreamHeader, StreamPlan, WorkerJob, WorkerMessage } from "../protocol.ts"
+import { errorMessage } from "../cli-error.ts"
 
 async function present(path: string): Promise<boolean> {
   try { await lstat(path); return true } catch(error) {
@@ -129,7 +130,7 @@ async function run(): Promise<void> {
   }
   const fatal = (error: unknown): void => {
     const code = error instanceof StoreError ? error.code : ControlCode.Internal
-    send({ kind: "fatal", code, message: error instanceof Error ? error.message : String(error) })
+    send({ kind: "fatal", code, message: errorMessage(error) })
     if (!(error instanceof StoreError)) process.exitCode = 1
     close()
   }

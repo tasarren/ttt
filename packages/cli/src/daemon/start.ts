@@ -7,16 +7,19 @@ import { join, resolve } from "node:path"
 import { performance } from "node:perf_hooks"
 import { setTimeout as delay } from "node:timers/promises"
 
-import { CliError } from "../cli-error.ts"
+import { isErrno } from "@ttt/board"
+
+import { CliError, errorMessage } from "../cli-error.ts"
 import { CONTROL_LIMIT, CONTROL_TIMEOUT_MS, START_TIMEOUT_MS, STOP_TIMEOUT_MS, ControlCode, ControlError, DaemonState, parseControlResponse } from "../protocol.ts"
 import type { ControlRequest, ControlResponse, StatusResponse } from "../protocol.ts"
+import { daemonSettings } from "../settings.ts"
 import { canonicalHome, probeOwnership, socketPath } from "./ownership.ts"
 
 export type StartOptions = { home: string; binPath: string; configRevision: string }
 export type DaemonStatus = StatusResponse | { state: "stopped" | "unreachable"; home: string }
 
 function missingEndpoint(error: unknown): boolean {
-  return error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ECONNREFUSED")
+  return isErrno(error, "ENOENT") || isErrno(error, "ECONNREFUSED")
 }
 
 function control(home: string, request: ControlRequest, timeout = CONTROL_TIMEOUT_MS): Promise<ControlResponse> {
@@ -89,7 +92,7 @@ export async function startDaemon(options: StartOptions): Promise<StatusResponse
     if (!stat.isFile() || stat.isSymbolicLink()) throw new CliError("daemon.log must be a regular file", 4)
     if (stat.size >= 5 * 1024 * 1024) await rename(path, `${path}.1`)
   } catch(error) {
-    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error
+    if (!isErrno(error, "ENOENT")) throw error
   }
   const fd = openSync(path, "a", 0o600)
   let launchError: Error | undefined
@@ -114,6 +117,16 @@ export async function startDaemon(options: StartOptions): Promise<StatusResponse
   throw new CliError(`daemon startup unresolved within ${START_TIMEOUT_MS} ms${last ? `: ${last.message}` : ""}`, 4)
 }
 
+/** Starts this home's daemon and returns it once its application store is ready; otherwise refuses with the reason (exit 4). */
+export async function readyDaemon(binPath: string): Promise<{ home: string; incarnation: string; configRevision: string }> {
+  const { home, configRevision } = await daemonSettings()
+  const status = await startDaemon({ home, configRevision, binPath })
+  if ("application" in status && status.application.kind === "ready") return { home: status.home, incarnation: status.application.incarnation, configRevision }
+  const code = "application" in status && status.application.kind === "unavailable" ? status.application.code : "STARTING"
+  if (code === "MIGRATION_REQUIRED") throw new CliError("this home has JSON history and no application store; run ttt migrate first (MIGRATION_REQUIRED)", 4)
+  throw new CliError(`daemon application store is not ready: ${code}`, 4)
+}
+
 export async function stopDaemon(input: string): Promise<{ state: "stopped"; instanceId: string | null }> {
   const deadline = performance.now() + STOP_TIMEOUT_MS
   const home = await canonicalHome(input, false)
@@ -123,7 +136,7 @@ export async function stopDaemon(input: string): Promise<{ state: "stopped"; ins
     if (!missingEndpoint(error)) throw error
     const lock = probeOwnership(home)
     if (lock === "available" || lock === "missing") return { state: "stopped", instanceId: null }
-    throw new CliError(`owner is held or unreachable: ${error instanceof Error ? error.message : String(error)}`, 4)
+    throw new CliError(`owner is held or unreachable: ${errorMessage(error)}`, 4)
   }
   let response: ControlResponse | undefined
   try {

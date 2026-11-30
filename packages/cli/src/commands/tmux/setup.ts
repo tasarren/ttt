@@ -2,7 +2,7 @@ import { NORMALIZE_HOOK, PROFILES } from "@ttt/tmux"
 import type { SetupReport } from "@ttt/tmux"
 import { assertName } from "@ttt/board"
 
-import { CliError, usageError } from "../../cli-error.ts"
+import { checkName, CliError, errorMessage, usageError } from "../../cli-error.ts"
 import { readLayout, saveSessionRecord, withRecords } from "../../client/records.ts"
 import { parseLayout } from "../../layout.ts"
 import { serializeSessionRecord, sessionRecordData } from "../../session-record.ts"
@@ -19,11 +19,7 @@ export interface CreateSessionInput {
 
 /** The one tmux session-creation flow, used by `tmux restore` and `session create --tmux`. Validates everything before touching tmux. */
 export async function createSession(ctx: TmuxVerbContext, input: CreateSessionInput): Promise<void> {
-  try {
-    assertName(input.name, "session name")
-  } catch(error) {
-    throw usageError(error instanceof Error ? error.message : String(error))
-  }
+  checkName(() => { assertName(input.name, "session name") })
   const layoutName = input.layout
   const stored = layoutName === undefined ? undefined : await withRecords(ctx.binPath, (call) => readLayout(call, layoutName))
   if (layoutName !== undefined && stored === undefined) throw usageError(`no layout named ${layoutName} (run: ttt tmux layout list)`)
@@ -69,9 +65,9 @@ export async function createSession(ctx: TmuxVerbContext, input: CreateSessionIn
       await ctx.tmux.sessions.kill(input.name)
       cleanup = "removed"
     } catch(cleanupError) {
-      cleanup = `cleanup failed: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`
+      cleanup = `cleanup failed: ${errorMessage(cleanupError)}`
     }
-    const reason = error instanceof Error ? error.message : String(error)
+    const reason = errorMessage(error)
     throw new CliError(`setup of ${input.name} failed (${objects}); session ${cleanup}: ${reason}`)
   }
   process.stdout.write(formatReport(report))

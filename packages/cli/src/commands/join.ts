@@ -3,23 +3,23 @@ import { existsSync } from "node:fs"
 import { readdir, readFile, rm } from "node:fs/promises"
 import { join as joinPath } from "node:path"
 
-import { CHAT_KINDS, assertNewName, canonicalJson } from "@ttt/board"
-import type { ChatKind, DirectoryDataV1, RetainedResultV1 } from "@ttt/board"
+import { CHAT_KINDS, NAME_RE, assertNewName, canonicalJson } from "@ttt/board"
+import type { ChatKind, RetainedResultV1 } from "@ttt/board"
 import { Tmux } from "@ttt/tmux"
 
 import { parseCommandArgs } from "../args.ts"
 import { saveAntigravityRoute } from "../antigravity-route.ts"
-import { CliError, usageError } from "../cli-error.ts"
-import { baseContext, closeContext, placeholder, query, seatClaim } from "../context.ts"
+import { checkName, CliError, usageError } from "../cli-error.ts"
+import { directoryOf, placeholder, seatClaim, withBase } from "../context.ts"
+import type { Context } from "../context.ts"
 import { opencodeFetch } from "../daemon/wake.ts"
 import { titleChat } from "../chat-title.ts"
 import { pickSession } from "../session-name.ts"
-import { resolveSettings } from "../settings.ts"
+import { resolveSettings, wakePath } from "../settings.ts"
 import type { Settings } from "../settings.ts"
 import { dispatch } from "./messages.ts"
 
 const USAGE = `usage: ttt join [SESSION] [--name NAME] [--replace] [--harness ${CHAT_KINDS.join("|")}]`
-const SAFE_FILE = /^[A-Za-z0-9_-]+$/
 const OPTIONS = { name: { type: "string" }, replace: { type: "boolean", default: false }, harness: { type: "string" } } as const
 
 /**
@@ -38,11 +38,10 @@ export async function join(argv: string[], binPath: string): Promise<void> {
   if (extra.length > 0 || given?.includes(":") === true) throw usageError(USAGE)
   const settings = await resolveSettings()
   const tmux = new Tmux(settings.tmux)
-  const ctx = baseContext(settings, tmux, binPath)
-  try {
+  return withBase(settings, tmux, binPath, async(ctx) => {
     const picked = pickChat(settings.chats, values.harness)
     const chat = picked ?? { harness: "shell" as const, chat: randomUUID() }
-    const found = picked === undefined ? undefined : await query<DirectoryDataV1>(ctx, { op: "directory", input: { session: null } })
+    const found = picked === undefined ? undefined : await directoryOf(ctx, null)
     const current = found?.teammates.find((item) => item.id === found.bindings.find((b) => b.kind === chat.harness && b.descriptor === chat.chat)?.teammateId)
     const joined = found?.sessions.find((item) => item.id === current?.sessionId)
     // Without a name, a chat that already joined reports its binding instead of creating a second teammate.
@@ -54,7 +53,7 @@ export async function join(argv: string[], binPath: string): Promise<void> {
     const here = settings.tmux.enabled ? await tmux.identity.detect(settings.currentPane).catch(() => null) : null
     const session = await pickSession(given, here ?? undefined, joined?.name)
     const teammate = values.name ?? defaultName(chat.harness, chat.chat)
-    try { assertNewName(session, "session name"); assertNewName(teammate, "teammate name") } catch(error) { throw usageError(error instanceof Error ? error.message : String(error)) }
+    checkName(() => { assertNewName(session, "session name"); assertNewName(teammate, "teammate name") })
     // A pane of that session binds its tmux session (A1); `--replace` also moves this pane to the teammate.
     const inSession = here !== null && here.session.toLowerCase() === session.toLowerCase()
     const pane = values.replace && inSession ? here.paneId : null
@@ -79,7 +78,7 @@ export async function join(argv: string[], binPath: string): Promise<void> {
       throw error
     }
     for (const id of data.changed ? replaced : []) {
-      for (const file of [id, `${id}.fired`, `claude-${id}.title`]) await rm(joinPath(settings.home, "wake", file), { force: true })
+      for (const file of [id, `${id}.fired`, `claude-${id}.title`]) await rm(wakePath(settings.home, file), { force: true })
     }
     const line = `${data.changed ? "joined" : "already joined"} as ${data.actor.session}:${data.actor.teammate}`
     // A new shell chat prints `eval`-able output: the export, then the result as a shell comment.
@@ -87,9 +86,7 @@ export async function join(argv: string[], binPath: string): Promise<void> {
     if (data.handoff !== null) process.stdout.write(`${picked === undefined ? "# " : ""}handoff: ${data.handoff}${existsSync(data.handoff) ? "" : " (missing)"}\n`)
     if (chat.harness === "opencode" && route === null) process.stdout.write("no OpenCode service registration serves this chat; it gets no native wake\n")
     if (picked !== undefined) await titleChat(settings, chat.harness, chat.chat, route, data.actor.teammate)
-  } finally {
-    closeContext(ctx)
-  }
+  })
 }
 
 /** `harness-xxxxxx` from the chat ID's last six letters or digits; UUIDv7 heads repeat across chats. */
@@ -116,7 +113,7 @@ function pickChat(chats: { harness: ChatKind; chat: string }[], harness: string 
 async function routeOf(settings: Settings, harness: ChatKind, chat: string): Promise<Record<string, string> | null> {
   if (harness === "codex") return { codexHome: settings.routeHomes.codexHome, cwd: process.cwd() }
   // The chat ID names a file; refuse anything that could leave the wake folder.
-  if (harness === "claude") return SAFE_FILE.test(chat) ? { trigger: joinPath(settings.home, "wake", chat) } : null
+  if (harness === "claude") return NAME_RE.test(chat) ? { trigger: wakePath(settings.home, chat) } : null
   if (harness === "antigravity") return saveAntigravityRoute(settings)
   if (harness !== "opencode") return null
   const folder = settings.routeHomes.opencodeState
@@ -135,8 +132,8 @@ async function routeOf(settings: Settings, harness: ChatKind, chat: string): Pro
 }
 
 /** The chat kind holding `session:teammate`, for the one-line conflict hint; undefined when no chat holds it. */
-async function holderKind(ctx: ReturnType<typeof baseContext>, session: string, teammate: string): Promise<string | undefined> {
-  const found = await query<DirectoryDataV1>(ctx, { op: "directory", input: { session } }).catch(() => undefined)
+async function holderKind(ctx: Context, session: string, teammate: string): Promise<string | undefined> {
+  const found = await directoryOf(ctx, session).catch(() => undefined)
   const target = found?.teammates.find((item) => item.key === teammate.toLowerCase())?.id
   return found?.bindings.find((b) => b.teammateId === target && b.kind !== "tmux")?.kind
 }
@@ -145,9 +142,9 @@ async function holderKind(ctx: ReturnType<typeof baseContext>, session: string, 
  * Claude chat IDs whose binding a `--replace` join of `session:teammate` deactivates. The joining chat keeps
  * its trigger path when it moves, so its own files stay.
  */
-async function claudeChats(ctx: ReturnType<typeof baseContext>, session: string, teammate: string, chat: { harness: ChatKind; chat: string }): Promise<string[]> {
-  const found = await query<DirectoryDataV1>(ctx, { op: "directory", input: { session } })
+async function claudeChats(ctx: Context, session: string, teammate: string, chat: { harness: ChatKind; chat: string }): Promise<string[]> {
+  const found = await directoryOf(ctx, session)
   const target = found.teammates.find((item) => item.key === teammate.toLowerCase())?.id
-  return found.bindings.filter((b) => b.kind === "claude" && SAFE_FILE.test(b.descriptor) && b.teammateId === target && !(chat.harness === "claude" && b.descriptor === chat.chat))
+  return found.bindings.filter((b) => b.kind === "claude" && NAME_RE.test(b.descriptor) && b.teammateId === target && !(chat.harness === "claude" && b.descriptor === chat.chat))
     .map((b) => b.descriptor)
 }

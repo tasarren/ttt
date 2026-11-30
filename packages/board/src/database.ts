@@ -8,7 +8,7 @@ import { drizzle } from "drizzle-orm/node-sqlite"
 import type { NodeSQLiteDatabase } from "drizzle-orm/node-sqlite"
 import { deliveries, idleStreaks, importLedger, layouts, mailboxSequences, messageRecipients, messages, operationResultBodies, operationResults, receipts, runtimeBindings, sessionRecords, sessions, storeMeta, teammates, threads, tmuxSessionBindings, waits } from "./schema.ts"
 import { array, canonicalJson, choice, digest, messageId, nullable, parseObject, sequence, stamp, text, unique, uuid } from "./operations/boundary.ts"
-import { NAME_RE } from "./model.ts"
+import { NAME_RE, UUID_RE } from "./model.ts"
 
 // Store initialization and version authority: .orchestrator/plans/v0.2.1/SPEC.md#exact-m01-declarations.
 
@@ -124,7 +124,6 @@ function classifyAny(db: Executor): { fresh: true } | { fresh: false; incarnatio
 }
 
 const META_COLUMNS = "created_at,id,incarnation,min_reader_version,schema_digest,schema_version,write_count"
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 function positive(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) > 0
@@ -152,6 +151,21 @@ function probe(path: string, upgradable = false): boolean {
   } finally {
     client.close()
   }
+}
+
+/** WAL journal and FULL sync, which every installed store keeps; refuses a store that stays in another mode. */
+function enableWal(orm: Orm): void {
+  const mode = orm.get<{ journal_mode: string }>(sql`pragma journal_mode = WAL`)
+  if (mode?.journal_mode !== "wal") throw new Error(`journal_mode stayed ${String(mode?.journal_mode)}`)
+  orm.run(sql`pragma synchronous = FULL`)
+}
+
+/** Closes CLIENT after CAUSE; a close failure joins the cause instead of hiding it. */
+function closeAfter(client: DatabaseSync | undefined, cause: unknown, what: string): unknown {
+  try { if (client?.isOpen) client.close() } catch(closeError) {
+    return new AggregateError([cause, closeError], `${what} and store close failed`)
+  }
+  return cause
 }
 
 function connect(path: string, readOnly: boolean): { client: DatabaseSync; orm: Orm } {
@@ -259,9 +273,7 @@ export function openWriter(path: string): BoardDatabase {
   const fresh = probe(path, true)
   const { client, orm } = connect(path, false)
   try {
-    const mode = orm.get<{ journal_mode: string }>(sql`pragma journal_mode = WAL`)
-    if (mode?.journal_mode !== "wal") throw new Error(`journal_mode stayed ${String(mode?.journal_mode)}`)
-    orm.run(sql`pragma synchronous = FULL`)
+    enableWal(orm)
     // A table rebuild drops a referenced table; SQLite allows that only with foreign keys off. The pragma is a
     // no-op inside a transaction, so it must stay here, before `orm.transaction` opens: the migration's own
     // `PRAGMA foreign_keys=OFF` lines run inside it and do nothing. `foreign_key_check` below proves the result.
@@ -362,9 +374,7 @@ export function createImportedStore(path: string, seed: ImportSeed): void {
     const connection = connect(path, false)
     client = connection.client
     const { orm } = connection
-    const mode = orm.get<{ journal_mode: string }>(sql`pragma journal_mode = WAL`)
-    if (mode?.journal_mode !== "wal") throw new Error("import store did not enter WAL mode")
-    orm.run(sql`pragma synchronous = FULL`)
+    enableWal(orm)
     orm.transaction((tx) => {
       if (!classify(tx).fresh) throw new Error("import destination changed after reservation")
       for (const statement of statements) tx.run(sql.raw(statement))
@@ -374,10 +384,7 @@ export function createImportedStore(path: string, seed: ImportSeed): void {
     committed = true
     client.close()
   } catch(cause) {
-    let failure = cause
-    try { if (client?.isOpen) client.close() } catch(closeError) {
-      failure = new AggregateError([cause, closeError], "import and store close failed")
-    }
+    const failure = closeAfter(client, cause, "import")
     if (!committed && !client?.isOpen) {
       const current = lstatSync(path, { throwIfNoEntry: false })
       // Leftover journals require explicit investigation; never unlink their main file or unknown sidecars.
@@ -560,9 +567,7 @@ export function replaceIncarnation(path: string, incarnation: string): void {
   const { client, orm } = connect(path, false)
   try {
     // `VACUUM INTO` copies are delete-journal; every installed store is WAL so readers may open it first.
-    const mode = orm.get<{ journal_mode: string }>(sql`pragma journal_mode = WAL`)
-    if (mode?.journal_mode !== "wal") throw new Error(`journal_mode stayed ${String(mode?.journal_mode)}`)
-    orm.run(sql`pragma synchronous = FULL`)
+    enableWal(orm)
     orm.transaction((tx) => {
       inspection(tx)
       tx.update(storeMeta).set({ incarnation }).run()
@@ -604,11 +609,8 @@ export function rebuildImportedStore(path: string, seed: ImportSeed): void {
     // A store without schema objects (zero bytes, or a rolled-back initialization in DELETE mode) holds no
     // data yet; give it WAL/FULL before the schema transaction, like `createImportedStore`. The read lets
     // SQLite recover any journal first. Unknown stores refuse here, before any TTT write.
-    if (classifyAny(orm).fresh) {
-      const mode = orm.get<{ journal_mode: string }>(sql`pragma journal_mode = WAL`)
-      if (mode?.journal_mode !== "wal") throw new Error("import store did not enter WAL mode")
-    }
-    orm.run(sql`pragma synchronous = FULL`)
+    if (classifyAny(orm).fresh) enableWal(orm)
+    else orm.run(sql`pragma synchronous = FULL`)
     // Foreign keys off for an older store's table rebuild, as in `openWriter`: outside the transaction, or the
     // pragma is ignored. Checked before commit.
     orm.run(sql`pragma foreign_keys = OFF`)
@@ -644,14 +646,10 @@ export function rebuildImportedStore(path: string, seed: ImportSeed): void {
       if (tx.all(sql`pragma foreign_key_check`).length > 0) throw new Error("import broke a foreign key")
     }, { behavior: "immediate" })
     committed = true
-    const mode = orm.get<{ journal_mode: string }>(sql`pragma journal_mode = WAL`)
-    if (mode?.journal_mode !== "wal") throw new Error(`journal_mode stayed ${String(mode?.journal_mode)}`)
+    enableWal(orm)
     client.close()
   } catch(cause) {
-    let failure = cause
-    try { if (client?.isOpen) client.close() } catch(closeError) {
-      failure = new AggregateError([cause, closeError], "rebuild and store close failed")
-    }
+    const failure = closeAfter(client, cause, "rebuild")
     // Before the guard passed nothing was written: an open or recovery failure is a refusal too.
     if (!guarded) throw cause instanceof ForceRefusedError ? cause : new ForceRefusedError("existing store could not be opened", failure)
     throw new ImportStoreError(committed, failure)

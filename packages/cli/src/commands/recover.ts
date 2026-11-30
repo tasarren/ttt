@@ -1,5 +1,5 @@
 import { parseCommandArgs } from "../args.ts"
-import { CliError, usageError } from "../cli-error.ts"
+import { CliError, errorMessage, usageError } from "../cli-error.ts"
 import { DaemonConnection } from "../client/connection.ts"
 import { retrySaved } from "../client/invoke.ts"
 import { RecoveryOutput } from "../client/output.ts"
@@ -69,19 +69,18 @@ type ServerView =
   | { kind: "unavailable"; reason: string }
   | { kind: "not-queried"; reason: string }
 
-const message = (error: unknown): string => error instanceof Error ? error.message : String(error)
 
 async function show(options: { store: RecoveryStore; output: RecoveryOutput; requestId: string; incarnation: string | undefined }): Promise<void> {
   const { store, output, requestId } = options
   let saved: SavedRequest | null = null
   let localError: string | null = null
-  try { saved = await store.select(requestId, options.incarnation) } catch(error) { localError = message(error) }
+  try { saved = await store.select(requestId, options.incarnation) } catch(error) { localError = errorMessage(error) }
   const local = localError !== null ? { kind: "invalid", reason: localError } : saved === null ? { kind: "absent" } : { kind: "pending", request: saved.request }
   let incarnation = options.incarnation ?? saved?.request.incarnation ?? null
   const server = await (async(): Promise<ServerView> => {
     if (localError !== null && incarnation === null) return { kind: "not-queried", reason: "invalid or ambiguous local record; specify --incarnation for result-only inspection" }
     let status: DaemonStatus
-    try { status = await daemonStatus(store.home) } catch(error) { return { kind: "unavailable", reason: message(error) } }
+    try { status = await daemonStatus(store.home) } catch(error) { return { kind: "unavailable", reason: errorMessage(error) } }
     if (!("application" in status) || status.state !== "ready" || status.application.kind !== "ready") {
       return { kind: "unavailable", reason: "application" in status && status.application.kind === "unavailable" ? status.application.code : `daemon ${status.state}` }
     }
@@ -89,7 +88,7 @@ async function show(options: { store: RecoveryStore; output: RecoveryOutput; req
     incarnation ??= status.application.incarnation
     if (status.application.incarnation !== incarnation) return { kind: "incarnation-mismatch", current: status.application.incarnation }
     let connection: DaemonConnection
-    try { connection = await DaemonConnection.open(status.home) } catch(error) { return { kind: "unavailable", reason: message(error) } }
+    try { connection = await DaemonConnection.open(status.home) } catch(error) { return { kind: "unavailable", reason: errorMessage(error) } }
     let outputError: Error | undefined
     try {
       const found = await connection.call({ type: "lookup", requestId, incarnation,
@@ -116,7 +115,7 @@ async function show(options: { store: RecoveryStore; output: RecoveryOutput; req
       // Failed stdout is not a server disposition: nothing more can be reported.
       if (outputError !== undefined) throw outputError
       // Exit 4 is a frame this client refused to accept; other failures leave the server outcome unknown.
-      return error instanceof CliError && error.exitCode === 4 ? { kind: "incompatible", reason: error.message } : { kind: "unavailable", reason: message(error) }
+      return error instanceof CliError && error.exitCode === 4 ? { kind: "incompatible", reason: error.message } : { kind: "unavailable", reason: errorMessage(error) }
     } finally { connection.close() }
   })()
   await output.write(`${JSON.stringify({ v: 1, requestId, incarnation, local, server })}\n`)

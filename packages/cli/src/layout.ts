@@ -6,7 +6,7 @@ import { assertName, canonicalJson, isErrno } from "@ttt/board"
 import { parse, printParseErrorCode } from "jsonc-parser"
 import type { ParseError } from "jsonc-parser"
 
-import { CliError } from "./cli-error.ts"
+import { checkName, CliError } from "./cli-error.ts"
 
 /** A stored session shape: `~/.ttt/layouts/<name>.jsonc`, hand-editable. */
 export interface Layout {
@@ -118,11 +118,7 @@ function parseWindow(raw: unknown, file: string, path: string): LayoutWindow {
   const window = record(raw, file, path, ["name", "layout", "panes"])
   const name = optionalText(window["name"], file, `${path}.name`)
   if (name === undefined) throw new CliError(`${file}: ${path}.name is required`, 2)
-  try {
-    assertName(name, `${path}.name`)
-  } catch(error) {
-    throw new CliError(`${file}: ${error instanceof Error ? error.message : String(error)}`, 2)
-  }
+  checkName(() => { assertName(name, `${path}.name`) }, file)
   const panesRaw = window["panes"]
   // `{ "name": "LEAD" }` is the one-agent shorthand: one shell pane with an agent named LEAD.
   // A window that lists panes and marks none is built with no agent.
@@ -153,11 +149,7 @@ function parsePane(raw: unknown, file: string, path: string): LayoutPane {
   const agent = pane["agent"]
   if (agent !== undefined && typeof agent !== "boolean" && (typeof agent !== "string" || agent === "")) throw new CliError(`${file}: ${path}.agent must be true, false, or an agent name`, 2)
   if (typeof agent === "string") {
-    try {
-      assertName(agent, `${path}.agent`)
-    } catch(error) {
-      throw new CliError(`${file}: ${error instanceof Error ? error.message : String(error)}`, 2)
-    }
+    checkName(() => { assertName(agent, `${path}.agent`) }, file)
   }
   const source = pane["source"]
   if (source !== undefined && source !== "process" && source !== "tree") throw new CliError(`${file}: ${path}.source may only be "process" or "tree"`, 2)

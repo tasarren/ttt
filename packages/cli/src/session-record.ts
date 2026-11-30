@@ -1,6 +1,6 @@
 import { canonicalJson } from "@ttt/board"
 
-import { CliError } from "./cli-error.ts"
+import { CliError, errorMessage } from "./cli-error.ts"
 
 /** What `ttt session create --tmux` or `ttt tmux restore` wrote for a session; read back by `doctor` and as `save` defaults. */
 export interface SessionRecord {
@@ -19,7 +19,7 @@ export function parseSessionRecordText(text: string, path: string): SessionRecor
   try {
     raw = JSON.parse(text)
   } catch(error) {
-    throw new CliError(`${path}: ${error instanceof Error ? error.message : String(error)}`, 2)
+    throw new CliError(`${path}: ${errorMessage(error)}`, 2)
   }
   return parseSessionRecord(raw, path)
 }

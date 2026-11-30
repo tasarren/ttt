@@ -1,10 +1,10 @@
 import { assertNewName } from "@ttt/board"
-import type { DirectoryDataV1, RetainedResultV1 } from "@ttt/board"
+import type { RetainedResultV1 } from "@ttt/board"
 import { Tmux, TmuxError, TmuxFailure, createRunner } from "@ttt/tmux"
 
 import { parseCommandArgs } from "../args.ts"
-import { CliError, usageError } from "../cli-error.ts"
-import { baseContext, closeContext, placeholder, query, seatClaim } from "../context.ts"
+import { checkName, CliError, errorMessage, usageError } from "../cli-error.ts"
+import { directoryOf, placeholder, seatClaim, withBase } from "../context.ts"
 import type { Context } from "../context.ts"
 import { pickSession, projectSession } from "../session-name.ts"
 import { resolveSettings } from "../settings.ts"
@@ -28,17 +28,14 @@ export async function session(argv: string[], binPath: string): Promise<void> {
   }
   const settings = await resolveSettings()
   const tmux = new Tmux(settings.tmux)
-  const ctx = baseContext(settings, tmux, binPath)
-  try {
+  return withBase(settings, tmux, binPath, async(ctx) => {
     switch (verb) {
       case "create": await create(ctx, rest); break
       case "rename": await rename(ctx, rest); break
       case "list": await list(ctx, rest); break
       default: throw usageError(SESSION_USAGE)
     }
-  } finally {
-    closeContext(ctx)
-  }
+  })
 }
 
 /**
@@ -49,7 +46,7 @@ async function create(ctx: Context, argv: string[]): Promise<void> {
   const { values, positionals } = parseCommandArgs(argv, CREATE_OPTIONS)
   if (positionals.length > 0 || !values.tmux && (values.layout ?? values.profile ?? values.cwd) !== undefined) throw usageError(SESSION_USAGE)
   const name = values.name ?? await projectSession()
-  try { assertNewName(name, "session name") } catch(error) { throw usageError(error instanceof Error ? error.message : String(error)) }
+  checkName(() => { assertNewName(name, "session name") })
   if (!values.tmux) {
     const data = await createBoard(ctx, name)
     process.stdout.write(data.changed ? `created session ${data.session.name}\n` : `session ${data.session.name} exists\n`)
@@ -68,7 +65,7 @@ async function create(ctx: Context, argv: string[]): Promise<void> {
     process.stdout.write(`session ${data.session.name} bound to tmux session ${name}\n`)
   } catch(error) {
     await ctx.tmux.sessions.kill(name).catch(() => undefined)
-    throw error instanceof CliError ? error : new CliError(`tmux session ${name} removed: ${error instanceof Error ? error.message : String(error)}`, 1)
+    throw error instanceof CliError ? error : new CliError(`tmux session ${name} removed: ${errorMessage(error)}`, 1)
   }
 }
 
@@ -86,7 +83,7 @@ async function rename(ctx: Context, argv: string[]): Promise<void> {
   const { positionals } = parseCommandArgs(argv, {} as const)
   if (positionals.length < 1 || positionals.length > 2) throw usageError(SESSION_USAGE)
   const to = positionals.at(-1)!
-  try { assertNewName(to, "session name") } catch(error) { throw usageError(error instanceof Error ? error.message : String(error)) }
+  checkName(() => { assertNewName(to, "session name") })
   const tmuxOn = ctx.settings.tmux.enabled
   const from = positionals.length === 2 ? positionals[0]! : await pickSession(undefined,
     tmuxOn ? await ctx.tmux.identity.detect(ctx.settings.currentPane).catch(() => undefined) : undefined,
@@ -102,7 +99,7 @@ async function rename(ctx: Context, argv: string[]): Promise<void> {
   } catch(error) {
     // A bound tmux server or session that is gone has nothing to rename.
     if (error instanceof TmuxError && (error.code === TmuxFailure.NoServer || error.code === TmuxFailure.NoSession)) return
-    throw new CliError(`session renamed, but tmux rename-session failed: ${error instanceof Error ? error.message : String(error)}`, 1)
+    throw new CliError(`session renamed, but tmux rename-session failed: ${errorMessage(error)}`, 1)
   }
 }
 
@@ -110,7 +107,7 @@ async function rename(ctx: Context, argv: string[]): Promise<void> {
 async function list(ctx: Context, argv: string[]): Promise<void> {
   const { positionals } = parseCommandArgs(argv, {} as const)
   if (positionals.length > 0) throw usageError(SESSION_USAGE)
-  const found = await query<DirectoryDataV1>(ctx, { op: "directory", input: { session: null } })
+  const found = await directoryOf(ctx, null)
   const live = ctx.settings.tmux.enabled ? new Set((await ctx.tmux.inventory.listSessions().catch(() => [])).map((item) => item.name)) : new Set<string>()
   const rows = [["NAME", "TEAMMATES", "TMUX"], ...found.sessions.map((item) => [item.name,
     String(found.teammates.filter((teammate) => teammate.sessionId === item.id).length), live.has(item.name) ? "yes" : "-"])]

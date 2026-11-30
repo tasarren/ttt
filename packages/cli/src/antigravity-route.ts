@@ -1,10 +1,10 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
-import type { Settings } from "./settings.ts"
+import { NAME_RE } from "@ttt/board"
 
-/** A chat ID that names a file in the wake folder. */
-const SAFE_FILE = /^[A-Za-z0-9_-]+$/
+import { wakePath } from "./settings.ts"
+import type { Settings } from "./settings.ts"
 
 /**
  * The Antigravity wake route of this process's agy chat: `{file, agentapi}`, or null without an agy chat. The file
@@ -14,8 +14,8 @@ const SAFE_FILE = /^[A-Za-z0-9_-]+$/
  */
 export async function saveAntigravityRoute(settings: Settings): Promise<Record<string, string> | null> {
   const chat = settings.chats.find((item) => item.harness === "antigravity")?.chat
-  if (chat === undefined || !SAFE_FILE.test(chat)) return null
-  const folder = join(settings.home, "wake")
+  if (chat === undefined || !NAME_RE.test(chat)) return null
+  const folder = wakePath(settings.home)
   const file = join(folder, `antigravity-${chat}.route`)
   const server = settings.antigravityServer
   if (server !== null) {

@@ -1,7 +1,8 @@
 import { OptionScope, UserOption } from "@ttt/tmux"
 
 import type { Context } from "./context.ts"
-import { readDirectory } from "./commands/directory.ts"
+import { directory } from "./context.ts"
+import { errorMessage } from "./cli-error.ts"
 
 /**
  * Copies unread counters into the `@ttt_unread` window option so the status line can
@@ -14,14 +15,14 @@ import { readDirectory } from "./commands/directory.ts"
 export async function syncBadges(ctx: Context): Promise<void> {
   if (!ctx.settings.tmux.badges) return
   try {
-    const [badges, live, directory] = await Promise.all([
+    const [badges, live, found] = await Promise.all([
       ctx.tmux.inventory.listBadges(ctx.session),
       ctx.tmux.inventory.listAllPanes(),
-      readDirectory(ctx.binPath, ctx.session),
+      directory(ctx, true),
     ])
     const counts = new Map<string, number>()
-    for (const item of directory.unread) {
-      const name = directory.teammates.find((teammate) => teammate.id === item.teammateId)?.name
+    for (const item of found.unread) {
+      const name = found.teammates.find((teammate) => teammate.id === item.teammateId)?.name
       if (name !== undefined) counts.set(name, item.count)
     }
     const writes: Promise<void>[] = []
@@ -40,6 +41,6 @@ export async function syncBadges(ctx: Context): Promise<void> {
   } catch(error) {
     // No tmux session for this board session (chat outside tmux): nothing to badge, nothing to report.
     if (!(await ctx.tmux.inventory.hasSession(ctx.session).catch(() => false))) return
-    process.stderr.write(`ttt: badge sync skipped: ${error instanceof Error ? error.message : String(error)}\n`)
+    process.stderr.write(`ttt: badge sync skipped: ${errorMessage(error)}\n`)
   }
 }

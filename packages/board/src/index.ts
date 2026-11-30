@@ -8,6 +8,7 @@ export {
   MessageKind,
   MessagePriority,
   NAME_RE,
+  UUID_RE,
   OWNER,
   ReceiptState,
   assertName,
@@ -16,7 +17,7 @@ export {
 export { MailboxOperations } from "./operations/mailbox.ts"
 export type { WaitContext } from "./operations/waits.ts"
 export type { ChatKind, WaitDeadlineV1, WaitPolicyV1 } from "./operations/boundary.ts"
-export { BODY_LIMIT, CHAT_KINDS, CHUNK_LIMIT, NATIVE_HARNESSES, OperationCode, OperationError, REQUEST_LIMIT, RESULT_LIMIT, canonicalJson, parseClaimedRequest, parseRequest, tmuxServerEvidence } from "./operations/boundary.ts"
+export { BODY_LIMIT, CHAT_KINDS, CHUNK_LIMIT, NATIVE_HARNESSES, OperationCode, OperationError, REQUEST_LIMIT, RESULT_LIMIT, canonicalJson, isBulk, parseClaimedRequest, parseRequest, tmuxServerEvidence } from "./operations/boundary.ts"
 export { IdentityOperations } from "./operations/identities.ts"
 export { LayoutOperations, SavedRecordError, SavedRecordErrorCode, decodeRecordsResult, parseRecordsRequest, recordsResult } from "./operations/layouts.ts"
 export type { RecordsRequestV1, SavedLayout, SavedSessionRecord } from "./operations/layouts.ts"

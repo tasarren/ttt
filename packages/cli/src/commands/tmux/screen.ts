@@ -1,7 +1,7 @@
 import { WaitOutcome } from "@ttt/tmux"
 
 import { boundedInt, parseCommandArgs } from "../../args.ts"
-import { CliError, usageError } from "../../cli-error.ts"
+import { CliError, errorMessage, usageError } from "../../cli-error.ts"
 import type { TmuxVerb } from "../../tmux-context.ts"
 import { resolvePaneTarget } from "./target.ts"
 
@@ -20,7 +20,7 @@ export const wait: TmuxVerb = async(argv, ctx) => {
   try {
     pattern = new RegExp(values.for)
   } catch(error) {
-    throw usageError(`--for is not a valid regular expression: ${error instanceof Error ? error.message : String(error)}`)
+    throw usageError(`--for is not a valid regular expression: ${errorMessage(error)}`)
   }
   const seconds = boundedInt(values.timeout, "--timeout", ctx.settings.wait.seconds, ctx.settings.wait.maxSeconds)
   const target = await resolvePaneTarget(ctx, name)

@@ -27,6 +27,8 @@ export const WAIT_RAMP_STEP_S = 60
 
 /** Window, agent, and session names double as directory names, so keep them to a safe charset. */
 export const NAME_RE = /^[A-Za-z0-9_-]+$/
+/** A canonical lowercase UUID (any version): store incarnations and request IDs. */
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 export function assertName(value: string, label: string): void {
   if (!NAME_RE.test(value)) {

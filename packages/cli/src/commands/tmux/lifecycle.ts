@@ -3,7 +3,7 @@ import type { LivePane } from "@ttt/tmux"
 
 import { boundedInt, parseCommandArgs, splitAtTerminator } from "../../args.ts"
 import type { Parsed } from "../../args.ts"
-import { CliError, usageError } from "../../cli-error.ts"
+import { CliError, errorMessage, usageError } from "../../cli-error.ts"
 import type { HarnessSettings, ResolvedHarness } from "../../harnesses.ts"
 import type { TmuxVerb, TmuxVerbContext } from "../../tmux-context.ts"
 import { closeContext, seatContext } from "../../context.ts"
@@ -107,7 +107,7 @@ function readinessOf(values: CreateValues, harness: ResolvedHarness | undefined,
     try {
       return new RegExp(values.ready)
     } catch(error) {
-      throw usageError(`--ready is not a valid regular expression: ${error instanceof Error ? error.message : String(error)}`)
+      throw usageError(`--ready is not a valid regular expression: ${errorMessage(error)}`)
     }
   }
   return harness?.ready
@@ -219,7 +219,7 @@ async function register(ctx: TmuxVerbContext, seat: { session: string; windowNam
     const seated = await seatContext(ctx.settings, ctx.tmux, ctx.binPath, { ...seat, via: DetectionSource.PaneEnv }, agent)
     try { await ensureRegistered(seated) } finally { closeContext(seated) }
   } catch(error) {
-    const reason = error instanceof Error ? error.message : String(error)
+    const reason = errorMessage(error)
     throw new CliError(`created ${created} but could not register ${agent}: ${reason}; the pane stays open, run ttt whoami in it`, error instanceof CliError ? error.exitCode : 1)
   }
 }

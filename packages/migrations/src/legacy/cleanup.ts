@@ -3,6 +3,8 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readdi
 import { join } from "node:path"
 import { crc32, deflateRawSync, inflateRawSync } from "node:zlib"
 
+import { isErrno } from "@ttt/board"
+
 import { legacySourceDigest } from "./digest.ts"
 import { SourceOutcome } from "./scan.ts"
 
@@ -273,7 +275,7 @@ function openRegular(path: string, name: string): { fd: number; size: number; in
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   } catch(error) {
-    if (isErrnoCode(error, "ELOOP")) throw new Error(`source refused: symbolic link: ${name}`, { cause: error })
+    if (isErrno(error, "ELOOP")) throw new Error(`source refused: symbolic link: ${name}`, { cause: error })
     throw error
   }
   try {
@@ -330,10 +332,6 @@ function readRegular(path: string, name: string, max = BACKUP_BYTES_LIMIT): Buff
     assertUnchanged(opened.fd, opened, length, name)
     return buffer.subarray(0, length)
   } finally { closeSync(opened.fd) }
-}
-
-function isErrnoCode(error: unknown, code: string): boolean {
-  return error instanceof Error && "code" in error && error.code === code
 }
 
 /** Reads an archive back: entry names, order, sizes, CRCs and inflated bytes must match. */

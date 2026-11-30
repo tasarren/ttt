@@ -5,9 +5,9 @@ import type { BoardDatabase, BoardTransaction } from "../database.ts"
 import { makeMessageId } from "../model.ts"
 import { deliveries, mailboxSequences, messageRecipients, messages, operationResultBodies, operationResults, receipts, storeMeta, threads } from "../schema.ts"
 import {
-  BULK_LIMIT, CHUNK_LIMIT, FRAME_UUID, RESULT_LIMIT, OperationCode, OperationError, canonicalJson, digest, fail, messageId, parseClaimedRequest, parseRequest, sequence, stamp, uuid,
+  BULK_LIMIT, CHUNK_LIMIT, FRAME_UUID, RESULT_LIMIT, OperationCode, OperationError, canonicalJson, digest, fail, isBulk, messageId, parseClaimedRequest, parseRequest, sequence, stamp, uuid,
 } from "./boundary.ts"
-import type { AuditV1, BodyReferenceV1, BulkCursorV1, OperationReply, ReceiptViewV1, RegistrationV1, RequestV1, ResultLookup, RetainedResultV1 } from "./boundary.ts"
+import type { AuditV1, BodyReferenceV1, BulkCursorV1, OperationReply, ReceiptViewV1, RegistrationV1, RequestV1, ResolvedRefsV1, ResultLookup, RetainedResultV1 } from "./boundary.ts"
 import { applyRegistration, bindJoinedSession, createSession, joinNative, joinPane, leaveTeammate, refsOf, renameBoardSession, renameTeammate, takeHandoff } from "./identities.ts"
 import { decodeResult } from "./results.ts"
 import { admitRead, admitSendWait, arrived, claimWait, finishWait, openWait, required, sendWait } from "./waits.ts"
@@ -28,6 +28,11 @@ type SendResult = Extract<RetainedResultV1, { op: "send" | "reply" | "broadcast"
 type ReadResult = Extract<RetainedResultV1, { op: "read" }>
 type AckAllResult = Extract<RetainedResultV1, { op: "ack-all" }>
 type CancelResult = Extract<RetainedResultV1, { op: "cancel" }>
+
+/** A never-retained snapshot reply and whether the transaction changed anything. */
+function committed(result: RetainedResultV1, resolved: ResolvedRefsV1 | null, changed: boolean): { value: OperationReply; changed: boolean } {
+  return { value: { outcome: "committed", result, resultText: canonicalJson(result), nextRequestId: null, resolved }, changed }
+}
 
 function idList(ids: readonly string[]): SQL {
   return sql`select value from json_each(${JSON.stringify(ids)})`
@@ -77,7 +82,7 @@ export class MailboxOperations {
         if (request.configRevision !== this.configRevision) fail(OperationCode.ConfigMismatch)
         const data = claimWait(tx, request.input.actor, request.input.waitId, required(context))
         const result: RetainedResultV1 = { resultVersion: 1, op: "wait-claim", kind: "snapshot", data }
-        return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null, resolved: null }, changed: true }
+        return committed(result, null, true)
       }
       if (request.op === "register") {
         // Binds the caller's pane and writes nothing else; never retained, so a retry just resolves again.
@@ -86,7 +91,7 @@ export class MailboxOperations {
         const applied = applyRegistration(tx, request, claimed.registration, time, true)
         if (applied === null) fail(OperationCode.StaleBinding)
         const result: RetainedResultV1 = { resultVersion: 1, op: "register", kind: "snapshot", data: { actor: identity(tx, applied.resolved.actor) } }
-        return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null, resolved: applied.resolved }, changed: applied.created }
+        return committed(result, applied.resolved, applied.created)
       }
       if (request.op === "join") {
         // Never retained: a lost response retries to the same binding (`changed: false`).
@@ -100,16 +105,14 @@ export class MailboxOperations {
         const handoff = joined.changed || moved ? takeHandoff(tx, joined.actor) : null
         const result: RetainedResultV1 = { resultVersion: 1, op: "join", kind: "snapshot",
           data: { actor: identity(tx, joined.actor), bindingId: joined.bindingId, changed: joined.changed || moved, handoff } }
-        return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null,
-          resolved: claimed.registration === null ? null : { actor: joined.actor, targets: [] } }, changed: joined.changed || joined.routed || moved }
+        return committed(result, claimed.registration === null ? null : { actor: joined.actor, targets: [] }, joined.changed || joined.routed || moved)
       }
       if (request.op === "leave") {
         // Never retained: a retry finds nothing left to release (`changed: false`).
         const { applied, actor } = this.registered(tx, request, claimed.registration, time)
         const left = leaveTeammate(tx, actor, request.input.handoff, request.input.chat)
         const result: RetainedResultV1 = { resultVersion: 1, op: "leave", kind: "snapshot", data: { actor: identity(tx, actor), ...left } }
-        return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null, resolved: applied?.resolved ?? null },
-          changed: left.changed }
+        return committed(result, applied?.resolved ?? null, left.changed)
       }
       if (request.op === "rename") {
         // Never retained (no operation_results vocabulary entry): a retry renames to the same name, a no-change success.
@@ -118,8 +121,7 @@ export class MailboxOperations {
         const changed = renameTeammate(tx, actor, request.input.name)
         const result: RetainedResultV1 = { resultVersion: 1, op: "rename", kind: "snapshot",
           data: { actor: identity(tx, actor), previousName: changed ? before.teammate : null, changed } }
-        return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null, resolved: applied?.resolved ?? null },
-          changed: changed || applied?.created === true }
+        return committed(result, applied?.resolved ?? null, changed || applied?.created === true)
       }
       if (request.op === "session-create" || request.op === "session-rename") {
         // Never retained: both are idempotent by name, so a lost response retries to `changed: false`.
@@ -128,24 +130,21 @@ export class MailboxOperations {
         const result: RetainedResultV1 = request.op === "session-create"
           ? { resultVersion: 1, op: "session-create", kind: "snapshot", data: createSession(tx, request.input.name, claimed.registration?.actor ?? null, time) }
           : { resultVersion: 1, op: "session-rename", kind: "snapshot", data: renameBoardSession(tx, request.input.from, request.input.to) }
-        return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null,
-          resolved: claimed.registration === null ? null : { actor: request.input.actor, targets: [] } }, changed: result.data.changed }
+        return committed(result, claimed.registration === null ? null : { actor: request.input.actor, targets: [] }, result.data.changed)
       }
       if (request.op === "warnings") {
         // Never retained: a lost response loses those lines; the warning is advice, and the message still waits.
         const { applied, actor } = this.registered(tx, request, claimed.registration, time)
         const warnings = wakeWarnings(tx, { ...request.input, actor }, time)
         const result: RetainedResultV1 = { resultVersion: 1, op: "warnings", kind: "snapshot", data: { actor: identity(tx, actor), warnings } }
-        return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null, resolved: applied?.resolved ?? null },
-          changed: warnings.length > 0 || applied?.created === true }
+        return committed(result, applied?.resolved ?? null, warnings.length > 0 || applied?.created === true)
       }
       if (request.op === "thread-update") {
         // Never retained: title/close/reopen are idempotent, so a lost response retries to the same state.
         const { applied, actor } = this.registered(tx, request, claimed.registration, time)
         const data = updateThread(tx, { ...request.input, actor }, time)
         const result: RetainedResultV1 = { resultVersion: 1, op: "thread-update", kind: "snapshot", data }
-        return { value: { outcome: "committed" as const, result, resultText: canonicalJson(result), nextRequestId: null, resolved: applied?.resolved ?? null },
-          changed: data.changed || applied?.created === true }
+        return committed(result, applied?.resolved ?? null, data.changed || applied?.created === true)
       }
       const saved = this.retained(tx, request.requestId, request.incarnation)
       if (saved !== null) {
@@ -182,14 +181,14 @@ export class MailboxOperations {
         case "wait-finish": result = { resultVersion: 1, op: "wait-finish", kind: "snapshot", data: finishWait(tx, effective, required(context)) }; break
         case "wait-claim": case "register": case "join": case "leave": case "rename": case "session-create": case "session-rename": case "warnings": case "thread-update": fail(OperationCode.InvalidRequest, "operation is never retained")
       }
-      fitResult(result, effective.incarnation, effective.requestId, effective.op === "ack-all" || effective.op === "cancel")
+      fitResult(result, effective.incarnation, effective.requestId, isBulk(effective))
       // Decode our own output too: no invalid result may become a durable replay obligation.
       decodeResult(result, effective, time)
       const resultText = canonicalJson(result)
       tx.insert(operationResults).values({ requestId: effective.requestId, incarnation: effective.incarnation,
         op: effective.op, actorId: effective.input.actor.teammateId, inputVersion: 1, resultVersion: 1,
         request: canonicalJson(effective), result: resultText, committedAt: time,
-        previousRequestId: effective.op === "ack-all" || effective.op === "cancel" ? effective.input.previousRequestId : null }).run()
+        previousRequestId: isBulk(effective) ? effective.input.previousRequestId : null }).run()
       for (const [position, ref] of bodyReferences(result).entries()) {
         verifyBody(tx, ref)
         tx.insert(operationResultBodies).values({ requestId: effective.requestId, position, messageId: ref.messageId }).run()
@@ -252,14 +251,14 @@ export class MailboxOperations {
       const request = parseRequest(row.request)
       if (row.incarnation !== incarnation || request.incarnation !== incarnation || request.requestId !== id || row.op !== request.op
         || row.actorId !== request.input.actor.teammateId || row.inputVersion !== 1 || row.resultVersion !== 1 || canonicalJson(request) !== row.request
-        || row.previousRequestId !== (request.op === "ack-all" || request.op === "cancel" ? request.input.previousRequestId : null)) fail(OperationCode.IncompatibleResult)
+        || row.previousRequestId !== (isBulk(request) ? request.input.previousRequestId : null)) fail(OperationCode.IncompatibleResult)
       const result = decodeResult(row.result, request, stamp(row.committedAt))
       if (canonicalJson(result) !== row.result) fail(OperationCode.IncompatibleResult)
       const references = bodyReferences(result)
       const pins = tx.select().from(operationResultBodies).where(eq(operationResultBodies.requestId, id)).orderBy(operationResultBodies.position).all()
       if (references.length !== pins.length || pins.some((pin, i) => pin.position !== i || pin.messageId !== references[i]?.messageId)) fail(OperationCode.IncompatibleResult, "body pins mismatch")
       for (const reference of references) verifyBody(tx, reference)
-      fitResult(result, incarnation, id, request.op === "ack-all" || request.op === "cancel")
+      fitResult(result, incarnation, id, isBulk(request))
       const next = tx.select({ id: operationResults.requestId }).from(operationResults).where(eq(operationResults.previousRequestId, id)).get()
       return { request, result, resultText: row.result, nextRequestId: next?.id ?? null, resolved: refsOf(request) }
     } catch(error) {

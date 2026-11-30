@@ -1,4 +1,4 @@
-import { MessageKind, MessagePriority, NAME_RE, OWNER, ReceiptState } from "../model.ts"
+import { MessageKind, MessagePriority, NAME_RE, OWNER, UUID_RE, ReceiptState } from "../model.ts"
 import { RuntimeBindingKind } from "../schema.ts"
 
 export const OperationCode = {
@@ -135,6 +135,11 @@ export type RetainedResultV1 = ResultData & { resultVersion: 1; kind: "snapshot"
 export type OperationReply = { outcome: "committed" | "replay"; result: RetainedResultV1; resultText: string; nextRequestId: string | null; resolved: ResolvedRefsV1 | null }
 export type ResultLookup = (Omit<OperationReply, "outcome"> & { resolved: ResolvedRefsV1 }) | null
 
+/** Paged bulk operations: each page names the previous one, and only they may return a next request ID. */
+export function isBulk<T extends { op: string }>(request: T): request is Extract<T, { op: "ack-all" | "cancel" }> {
+  return request.op === "ack-all" || request.op === "cancel"
+}
+
 export function fail(code: OperationCode, message?: string, detail?: unknown): never {
   throw new OperationError(code, message, detail === undefined ? undefined : { detail })
 }
@@ -163,7 +168,7 @@ export function text(value: unknown): string {
 }
 export function uuid(value: unknown): string {
   const result = text(value)
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(result)) fail(OperationCode.InvalidRequest, "invalid UUID")
+  if (!UUID_RE.test(result)) fail(OperationCode.InvalidRequest, "invalid UUID")
   return result
 }
 export function messageId(value: unknown): string {
@@ -400,7 +405,7 @@ function record(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 
-function nameText(value: unknown): string {
+export function nameText(value: unknown): string {
   const result = text(value)
   if (!NAME_RE.test(result)) fail(OperationCode.InvalidRequest, "invalid name")
   return result

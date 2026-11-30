@@ -6,8 +6,9 @@ import { promisify } from "node:util"
 import type { DeliveryJob, DeliveryResult } from "@ttt/board"
 import { Tmux, createRunner } from "@ttt/tmux"
 import type { IdentitySnapshot, TmuxOptions } from "@ttt/tmux"
-import { seatGone } from "./delivery.ts"
+import { seatGone, warn } from "./delivery.ts"
 import type { Descriptor } from "./delivery.ts"
+import { errorMessage } from "../cli-error.ts"
 
 const exec = promisify(execFile)
 
@@ -39,7 +40,7 @@ export class ClosedPaneSweep {
   start(): void {
     this.timer = setInterval(() => {
       this.running = this.running.then(() => this.tick()).catch((error: unknown) => {
-        process.stderr.write(`ttt: closed-pane sweep failed: ${error instanceof Error ? error.message : String(error)}\n`)
+        warn(`closed-pane sweep failed: ${errorMessage(error)}`)
       })
     }, this.intervalMs)
   }
@@ -57,7 +58,7 @@ export class ClosedPaneSweep {
       if (kind === "antigravity") {
         if (this.presence === null || !await this.chatClosed(descriptor)) continue
         await this.post({ op: "release", kind, descriptor })
-        process.stderr.write(`ttt: released ${name}'s closed agy chat; mail waits for its next join\n`)
+        warn(`released ${name}'s closed agy chat; mail waits for its next join`)
         continue
       }
       if (this.tmux === null) continue
@@ -70,7 +71,7 @@ export class ClosedPaneSweep {
       const held = server
       if (!await seatGone(held.tmux, seat, () => held.snapshot ??= held.tmux.inventory.identitySnapshot()).catch(() => false)) continue
       await this.post({ op: "release", kind, descriptor })
-      process.stderr.write(`ttt: released ${name}'s closed pane ${seat.pane.id}; mail waits for its next pane or chat\n`)
+      warn(`released ${name}'s closed pane ${seat.pane.id}; mail waits for its next pane or chat`)
     }
   }
 

@@ -5,7 +5,7 @@ import type { ParseArgsOptionsConfig } from "node:util"
 
 import { BODY_LIMIT, MessagePriority, REQUEST_LIMIT } from "@ttt/board"
 
-import { CliError, usageError } from "./cli-error.ts"
+import { CliError, errorMessage, usageError } from "./cli-error.ts"
 
 /** Everything after the first `--` is the message body; everything before is options and positionals. */
 export function splitAtTerminator(argv: string[]): { head: string[]; body: string[] | undefined } {
@@ -64,7 +64,7 @@ export async function readMessagePayload(
       body = await readStream(createReadStream(resolve(values.file)))
     } catch(error) {
       if (error instanceof CliError) throw error
-      throw new CliError(`cannot read message file ${values.file}: ${error instanceof Error ? error.message : String(error)}`, 2)
+      throw new CliError(`cannot read message file ${values.file}: ${errorMessage(error)}`, 2)
     }
   } else if (bodyWords && bodyWords.length > 0) {
     body = bodyWords.join(" ")

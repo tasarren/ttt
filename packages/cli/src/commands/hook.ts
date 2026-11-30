@@ -1,5 +1,5 @@
-import { NATIVE_HARNESSES } from "@ttt/board"
-import type { DirectoryDataV1, NoticesData } from "@ttt/board"
+import { NAME_RE, NATIVE_HARNESSES } from "@ttt/board"
+import type { NoticesData } from "@ttt/board"
 import { Tmux } from "@ttt/tmux"
 import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
@@ -8,10 +8,11 @@ import { join } from "node:path"
 import { text } from "node:stream/consumers"
 
 import { chatTitle, claudeTitleMarker } from "../chat-title.ts"
-import { baseContext, boundTeammate, closeContext, query, seatContext } from "../context.ts"
-import { daemonHome, resolveSettings } from "../settings.ts"
+import { boundTeammate, chatSeat, directoryOf, query, seatContext, withBase } from "../context.ts"
+import { daemonHome, resolveSettings, wakePath } from "../settings.ts"
 import { wakeWarnings } from "./inbox.ts"
 import { dispatch } from "./messages.ts"
+import { errorMessage } from "../cli-error.ts"
 
 /** Whole-run budget including autostart (FND-127); the installed hook timeout is 20 s. */
 const HOOK_DEADLINE_MS = 15_000
@@ -21,8 +22,6 @@ const NOTICE_BYTES = 8000
 const NOTICE_THREADS = 50
 /** Names are ASCII, so characters are bytes; this keeps the first line far below NOTICE_BYTES. */
 const LABEL_CHARS = 200
-/** A chat ID that names a file in the wake folder; the same rule `ttt join` applies to the trigger path. */
-const SAFE_FILE = /^[A-Za-z0-9_-]+$/
 
 /**
  * `ttt hook claude|codex|opencode|antigravity [SESSION_ID]`: one receipt-neutral notice of the caller's eligible unread mail
@@ -49,11 +48,11 @@ export async function hook(argv: string[], binPath: string): Promise<void> {
     const mode = harness === "claude" ? rest[0] : undefined
     const input = harness === "opencode" ? { chat: rest[0]?.trim() ?? "" } : hookInput(process.stdin.isTTY ? "" : await text(process.stdin))
     const { chat } = input
-    const trigger = SAFE_FILE.test(chat) ? join(daemonHome(), "wake", chat) : ""
+    const trigger = NAME_RE.test(chat) ? wakePath(daemonHome(), chat) : ""
     if (mode === "--watch") {
       if (trigger === "") return
       // A watcher on a missing folder may never see the trigger appear.
-      await mkdir(join(daemonHome(), "wake"), { recursive: true })
+      await mkdir(wakePath(daemonHome()), { recursive: true })
       process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", watchPaths: [trigger] } })}\n`)
       return
     }
@@ -70,16 +69,16 @@ export async function hook(argv: string[], binPath: string): Promise<void> {
     }
     if (harness === "antigravity") {
       // Antigravity reads JSON, so silence is `{}`.
-      process.stdout.write(`${JSON.stringify(SAFE_FILE.test(chat) ? await antigravity(input, chat, binPath) : {})}\n`)
+      process.stdout.write(`${JSON.stringify(NAME_RE.test(chat) ? await antigravity(input, chat, binPath) : {})}\n`)
       return
     }
     const found = await notice(String(harness), chat, binPath, true)
-    const title = harness === "claude" && SAFE_FILE.test(chat) ? await claudeTitle(chat, input.sessionTitle) : undefined
+    const title = harness === "claude" && NAME_RE.test(chat) ? await claudeTitle(chat, input.sessionTitle) : undefined
     // A title needs hook JSON; the notice then rides along as `additionalContext`, the same text plain stdout adds.
     if (title !== undefined) process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", sessionTitle: title, ...found === "" ? {} : { additionalContext: found } } })}\n`)
     else if (found !== "") process.stdout.write(found)
   } catch(error) {
-    process.stderr.write(`ttt hook: ${error instanceof Error ? error.message : String(error)}\n`)
+    process.stderr.write(`ttt hook: ${errorMessage(error)}\n`)
   }
 }
 
@@ -93,12 +92,11 @@ async function notice(harness: string, chat: string, binPath: string, remind: bo
   // A chat ID decides with no tmux call (DEC-144); only a hook without one looks at the pane.
   const seat = chat === "" && settings.tmux.enabled ? await tmux.identity.detect(settings.currentPane).catch(() => null) : null
   if (seat === null && chat === "") return ""
-  const ctx = baseContext(settings, tmux, binPath)
-  try {
-    const found = await query<DirectoryDataV1>(ctx, { op: "directory", input: { session: null } })
+  return withBase(settings, tmux, binPath, async(ctx) => {
+    const found = await directoryOf(ctx, null)
     const held = seat === null ? undefined : boundTeammate((await seatContext(settings, tmux, binPath, seat, seat.windowName)).claim!, found)
     const binding = seat === null
-      ? found.bindings.find((item) => item.kind === harness && item.descriptor === chat)
+      ? chatSeat(found, harness, chat)
       : found.bindings.find((item) => item.teammateId === held?.id && item.kind === "tmux")
     if (binding === undefined) return seat === null ? reminder : ""
     const { bindings: [result] } = await query<NoticesData>(ctx, { op: "notices", input: { bindings: [binding.id], max: NOTICE_THREADS } })
@@ -109,9 +107,7 @@ async function notice(harness: string, chat: string, binPath: string, remind: bo
     return remind && sessionId !== undefined
       ? mail + await wakeWarnings(ctx, { sessionId, teammateId: binding.teammateId }, binding.id, NOTICE_BYTES - Buffer.byteLength(mail))
       : mail
-  } finally {
-    closeContext(ctx)
-  }
+  })
 }
 
 /**
@@ -124,7 +120,7 @@ async function notice(harness: string, chat: string, binPath: string, remind: bo
  * one thread that keep both can stay silent until the next change.
  */
 async function antigravity(input: ReturnType<typeof hookInput>, chat: string, binPath: string): Promise<object> {
-  const folder = join(daemonHome(), "wake")
+  const folder = wakePath(daemonHome())
   const stop = input.hookEventName === "Stop"
   const idle = join(folder, `antigravity-${chat}.idle`)
   if (!stop) await rm(idle, { force: true })
@@ -146,17 +142,14 @@ async function antigravity(input: ReturnType<typeof hookInput>, chat: string, bi
 async function endChat(chat: string, binPath: string): Promise<void> {
   const settings = await resolveSettings()
   if (chat === "" || !existsSync(join(settings.home, "ttt.sqlite"))) return
-  const ctx = baseContext(settings, new Tmux(settings.tmux), binPath)
-  try {
-    const found = await query<DirectoryDataV1>(ctx, { op: "directory", input: { session: null } })
-    const binding = found.bindings.find((item) => item.kind === "claude" && item.descriptor === chat)
+  return withBase(settings, new Tmux(settings.tmux), binPath, async(ctx) => {
+    const found = await directoryOf(ctx, null)
+    const binding = chatSeat(found, "claude", chat)
     const teammate = found.teammates.find((item) => item.id === binding?.teammateId)
     if (teammate === undefined) return
     const { complete } = await dispatch(ctx, "leave", { actor: { sessionId: teammate.sessionId, teammateId: teammate.id }, handoff: null, chat })
     await complete()
-  } finally {
-    closeContext(ctx)
-  }
+  })
 }
 
 /**

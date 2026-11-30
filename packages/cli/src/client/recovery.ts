@@ -4,7 +4,7 @@ import { link, lstat, mkdir, open, opendir, realpath, unlink } from "node:fs/pro
 import { basename, dirname, join, resolve } from "node:path"
 import { REQUEST_LIMIT, canonicalJson, isErrno, parseClaimedRequest } from "@ttt/board"
 import type { ActorRef, RegistrationV1, RequestV1 } from "@ttt/board"
-import { CliError } from "../cli-error.ts"
+import { CliError, errorMessage } from "../cli-error.ts"
 import { canonicalHome } from "../daemon/ownership.ts"
 import { isUuid } from "../protocol.ts"
 
@@ -243,7 +243,7 @@ export class RecoveryStore {
 
   private path(requestId: string, incarnation: string): string { return join(this.root, id(incarnation), `${id(requestId)}.json`) }
   private parse(value: unknown): { request: RequestV1; registration: RegistrationV1 | null } {
-    try { return parseClaimedRequest(value) } catch(error) { return invalid(error instanceof Error ? error.message : String(error)) }
+    try { return parseClaimedRequest(value) } catch(error) { return invalid(errorMessage(error)) }
   }
   private same(a: SavedRequest, b: SavedRequest): void {
     if (a.text !== b.text || a.dev !== b.dev || a.ino !== b.ino) invalid("record changed since it was selected")
@@ -297,7 +297,7 @@ export class RecoveryStore {
         op: request.op, actor: request.input.actor, targets: targets.slice(0, 16), targetsRemaining: targets.length - Math.min(16, targets.length), reason: null }
     } catch(error) {
       if (isErrno(error, "EACCES") || isErrno(error, "EIO")) throw error
-      return { ...item, condition: isErrno(error, "ENOENT") ? "changed" : "invalid", reason: clip(error instanceof Error ? error.message : String(error)) }
+      return { ...item, condition: isErrno(error, "ENOENT") ? "changed" : "invalid", reason: clip(errorMessage(error)) }
     }
   }
 }

@@ -5,10 +5,10 @@ import type { ActorRef, MessageHeaderV1, MessageViewV1, ObservedResultV1, Receip
 import { OptionScope, UserOption } from "@ttt/tmux"
 
 import { boundedInt, parseCommandArgs, splitAtTerminator } from "../args.ts"
-import { CliError, usageError } from "../cli-error.ts"
+import { CliError, errorMessage, usageError } from "../cli-error.ts"
 import type { Context, Handler } from "../context.ts"
 import { actorOf, actorOfOptional, query, registrationOf } from "../context.ts"
-import { actorInput, auditOf, claimWait, dispatch, ensureRegistered, finishWait, labelOf, openWait, shown, waitForArrival } from "./messages.ts"
+import { actorInput, auditOf, awaitMail, dispatch, ensureRegistered, labelOf, openWait, shown } from "./messages.ts"
 import type { ShownMessage } from "./messages.ts"
 import { reply } from "./send.ts"
 
@@ -99,17 +99,12 @@ export const read: Handler = async(argv, ctx) => {
       return
     }
     if (opening.deadline !== null) {
-      const active = await claimWait(ctx, waitId)
-      if (active) {
-        const messages = await waitForArrival(ctx, waitId, opening.deadline, max, auditOf(ctx))
-        if (messages !== null) {
-          await opening.complete()
-          process.stdout.write(`${formatBatch(messages, messages.length, false)}\n`)
-          return
-        }
-        await finishWait(ctx, waitId).catch(() => undefined)
-      }
+      const messages = await awaitMail(ctx, waitId, opening.deadline, max)
       await opening.complete()
+      if (messages !== null) {
+        process.stdout.write(`${formatBatch(messages, messages.length, false)}\n`)
+        return
+      }
     }
     const inbox = await queryInbox(ctx)
     process.stdout.write(`ttt: nothing arrived within ${explicit ?? ctx.settings.wait.seconds}s; ${inbox?.eligibleUnread ?? 0} unread.\n`)
@@ -176,7 +171,7 @@ export const ack: Handler = async(argv, ctx) => {
   }
   await dispatch(ctx, "ack", { actor: actorInput(ctx), messageId, note, audit: auditOf(ctx) }, registrationOf(ctx)).catch((error: unknown) => {
     if (owed === null) throw error
-    const reason = error instanceof Error ? error.message : String(error)
+    const reason = errorMessage(error)
     const code = error instanceof CliError ? error.exitCode : 1
     // Exit 3: the ack may have committed; its retained envelope resolves through `ttt recover`.
     if (code === 3) throw new CliError(`your note was sent as the reply to ${messageId}; the ack outcome is unknown: ${reason}`, 3)

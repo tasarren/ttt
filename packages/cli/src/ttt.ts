@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto"
 import { resolve } from "node:path"
 
-import { CliError } from "./cli-error.ts"
+import { CliError, errorMessage } from "./cli-error.ts"
 import { config } from "./commands/config.ts"
 import { db } from "./commands/db.ts"
 import { hook } from "./commands/hook.ts"
@@ -70,6 +70,6 @@ async function run(argv: string[], binPath: string): Promise<void> {
 try {
   await run(process.argv.slice(2), resolve(process.argv[1]!))
 } catch(error) {
-  process.stderr.write(`ttt: ${error instanceof Error ? error.message : String(error)}\n`)
+  process.stderr.write(`ttt: ${errorMessage(error)}\n`)
   process.exitCode = error instanceof CliError ? error.exitCode : 1
 }

@@ -2,11 +2,12 @@ import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 
-import { codexControl, opencodeFetch } from "./daemon/wake.ts"
+import { NAME_RE } from "@ttt/board"
+
+import { codexControl, codexSocket, opencodeFetch } from "./daemon/wake.ts"
+import { wakePath } from "./settings.ts"
 import type { Settings } from "./settings.ts"
 
-/** A chat ID that names a file in the wake folder. */
-const SAFE_FILE = /^[A-Za-z0-9_-]+$/
 const TIMEOUT_MS = 2000
 
 /**
@@ -23,7 +24,7 @@ export function chatTitle(name: string, old: string, now: Date): string | undefi
 
 /** The Claude marker a join leaves; the next UserPromptSubmit hook sets the title, as only a hook can. */
 export function claudeTitleMarker(home: string, chat: string): string {
-  return join(home, "wake", `claude-${chat}.title`)
+  return wakePath(home, `claude-${chat}.title`)
 }
 
 /**
@@ -37,8 +38,8 @@ export async function titleChat(settings: Settings, harness: string, chat: strin
       case "codex": await codex(settings.routeHomes.codexHome, chat, name, now); return
       case "antigravity": await antigravity(settings, chat, name, now); return
       case "claude":
-        if (!SAFE_FILE.test(chat)) return
-        await mkdir(join(settings.home, "wake"), { recursive: true })
+        if (!NAME_RE.test(chat)) return
+        await mkdir(wakePath(settings.home), { recursive: true })
         await writeFile(claudeTitleMarker(settings.home, chat), `${JSON.stringify({ name, at: now.toISOString() })}\n`)
         return
       default: return
@@ -65,7 +66,7 @@ async function opencode(registration: string, chat: string, name: string, now: D
 
 /** `thread/read` then `thread/name/set` over the shared app-server's control socket; no daemon, no title. */
 async function codex(codexHome: string, chat: string, name: string, now: Date): Promise<void> {
-  const socket = join(codexHome, "app-server-control", "app-server-control.sock")
+  const socket = codexSocket(codexHome)
   await codexControl(socket, AbortSignal.timeout(TIMEOUT_MS), async(call) => {
     const read = await call("thread/read", { threadId: chat, includeTurns: false }) as { thread?: { name?: unknown } } | undefined
     const title = chatTitle(name, typeof read?.thread?.name === "string" ? read.thread.name : "", now)

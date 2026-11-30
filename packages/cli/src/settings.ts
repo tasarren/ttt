@@ -11,7 +11,7 @@ import type { TmuxOptions } from "@ttt/tmux"
 import { assertName, canonicalJson, isErrno } from "@ttt/board"
 import type { ChatKind } from "@ttt/board"
 
-import { CliError } from "./cli-error.ts"
+import { checkName, CliError, errorMessage } from "./cli-error.ts"
 import { parseHarnesses, shippedHarnesses } from "./harnesses.ts"
 import type { HarnessSettings } from "./harnesses.ts"
 
@@ -82,6 +82,11 @@ export function setupPaths(env: NodeJS.ProcessEnv = process.env, cwd = process.c
 const CONFIG_FILES = ["config.jsonc", "config.json"] as const
 
 /** Control/status can select a home without parsing configuration or discovering a teammate. */
+/** A file in the home's `wake` folder (the folder itself with no name): triggers, route, idle and title markers. */
+export function wakePath(home: string, file = ""): string {
+  return join(home, "wake", file)
+}
+
 export function daemonHome(env: NodeJS.ProcessEnv = process.env): string {
   return env["TTT_HOME"] ?? join(homedir(), ".ttt")
 }
@@ -244,11 +249,7 @@ function notifyOverrides(value: unknown, file: string): Record<string, number> {
   }
   const overrides: Record<string, number> = {}
   for (const [name, seconds] of Object.entries(value)) {
-    try {
-      assertName(name, "notifyOverrides window name")
-    } catch(error) {
-      throw new CliError(`${file}: ${error instanceof Error ? error.message : String(error)}`, 2)
-    }
+    checkName(() => { assertName(name, "notifyOverrides window name") }, file)
     overrides[name] = positiveInt(seconds, file, `notifyOverrides.${name}`, 0, MAX_SECONDS)
   }
   return overrides
@@ -309,7 +310,7 @@ export async function copyLegacySettings(home: string): Promise<LegacyConfigCopy
     raw = parse(text, errors, { allowTrailingComma: true })
     if (errors[0]) throw new CliError(`${file}: ${printParseErrorCode(errors[0].error)} at offset ${errors[0].offset}`, 2)
   } catch(error) {
-    return { published: null, copied: [], skipped: [{ key: "*", reason: `unreadable old settings: ${message(error)}` }], stagingCleanupFailure: null }
+    return { published: null, copied: [], skipped: [{ key: "*", reason: `unreadable old settings: ${errorMessage(error)}` }], stagingCleanupFailure: null }
   }
   const present = LEGACY_KEYS.filter((key) => readPath(raw, key.split(".")) !== undefined)
   const values: Record<string, unknown> = {}
@@ -324,7 +325,7 @@ export async function copyLegacySettings(home: string): Promise<LegacyConfigCopy
   neutral.tmux = { ...neutral.tmux, inputSettleMs: 0, postPasteMs: 0, enterPresses: 1, postSendMs: 0 }
   const scalars = present.filter((key) => {
     try { validate([key], neutral); return true } catch(error) {
-      skipped.push({ key, reason: `${message(error)}; not copied` })
+      skipped.push({ key, reason: `${errorMessage(error)}; not copied` })
       return false
     }
   })
@@ -336,9 +337,9 @@ export async function copyLegacySettings(home: string): Promise<LegacyConfigCopy
     const pacing = copied.filter((key) => key.startsWith("tmux.") && !["tmux.badges", "tmux.enabled"].includes(key))
     const remaining = copied.filter((key) => !pacing.includes(key))
     if (pacing.length === 0 || !safeValidate(validate, remaining)) {
-      return { published: null, copied: [], skipped: [...skipped, { key: "*", reason: `${message(error)}; config not published` }], stagingCleanupFailure: null }
+      return { published: null, copied: [], skipped: [...skipped, { key: "*", reason: `${errorMessage(error)}; config not published` }], stagingCleanupFailure: null }
     }
-    skipped.push({ key: "tmux", reason: `${message(error)}; coupled pacing group not copied` })
+    skipped.push({ key: "tmux", reason: `${errorMessage(error)}; coupled pacing group not copied` })
     copied = remaining
   }
   if (copied.length === 0) return { published: null, copied: [], skipped, stagingCleanupFailure: null }
@@ -423,11 +424,11 @@ async function publishConfig(home: string, values: Record<string, unknown>): Pro
     linked = true
     await flushDirectory(home)
   } catch(error) {
-    if (linked) throw new Error(`config published at ${target} but its directory flush failed: ${message(error)}`, { cause: error })
+    if (linked) throw new Error(`config published at ${target} but its directory flush failed: ${errorMessage(error)}`, { cause: error })
     throw error
   }
   let stagingCleanupFailure: string | null = null
-  try { await unlink(stage) } catch(error) { stagingCleanupFailure = message(error) }
+  try { await unlink(stage) } catch(error) { stagingCleanupFailure = errorMessage(error) }
   return { published: target, stagingCleanupFailure }
 }
 
@@ -437,4 +438,3 @@ async function flushDirectory(path: string): Promise<void> {
 }
 
 function json(value: unknown): string { return JSON.stringify(value, null, 2) }
-function message(error: unknown): string { return error instanceof Error ? error.message : String(error) }

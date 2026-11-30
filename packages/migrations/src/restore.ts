@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { constants, copyFileSync, linkSync, lstatSync, mkdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { canonicalJson, inspectStore, replaceIncarnation, settleStore } from "@ttt/board"
+import { UUID_RE, canonicalJson, inspectStore, replaceIncarnation, settleStore } from "@ttt/board"
 import { fileDigest, flushPath, readSmallFile, verifyBackup } from "./backup.ts"
 
 // Restore record and ordering: .orchestrator/plans/v0.2.1/SPEC.md#offline-import-and-db-restore.
@@ -30,7 +30,6 @@ type RestoreRecord = {
 export type RestoreResult = { outcome: "restored" | "rolled-back"; incarnation: string | null; original: string | null }
 
 const DATABASE = "ttt.sqlite"
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const RECORD_LIMIT = 8192
 
 export function restorePath(home: string): string { return join(home, "recovery", "restore.json") }

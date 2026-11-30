@@ -12,3 +12,13 @@ export class CliError extends Error {
 export function usageError(message: string): CliError {
   return new CliError(`${message} (see: ttt --help)`, 2)
 }
+
+/** The text of any thrown value. */
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** Runs a board name check: a refusal becomes a usage error, or a config error naming FILE (exit 2 both). */
+export function checkName(check: () => void, file?: string): void {
+  try { check() } catch(error) { throw file === undefined ? usageError(errorMessage(error)) : new CliError(`${file}: ${errorMessage(error)}`, 2) }
+}

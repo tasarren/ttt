@@ -2,9 +2,9 @@ import { createHash, randomUUID } from "node:crypto"
 import { createConnection } from "node:net"
 import type { Socket } from "node:net"
 import { join } from "node:path"
-import { CHUNK_LIMIT, OperationCode, REQUEST_LIMIT, RESULT_LIMIT, SavedRecordErrorCode, bodyReferences, canonicalJson, decodeObserved, decodeRecordsResult, decodeResult, decodeRetained, tmuxServerEvidence } from "@ttt/board"
+import { CHUNK_LIMIT, OperationCode, REQUEST_LIMIT, RESULT_LIMIT, SavedRecordErrorCode, bodyReferences, canonicalJson, decodeObserved, decodeRecordsResult, decodeResult, decodeRetained, isBulk, tmuxServerEvidence } from "@ttt/board"
 import type { BodyReferenceV1, QueryV1, RecordsRequestV1, RegistrationV1, RequestV1, ResolvedRefsV1, TmuxServerEvidenceV1 } from "@ttt/board"
-import { CliError } from "../cli-error.ts"
+import { CliError, errorMessage } from "../cli-error.ts"
 import { CHUNK_FRAME_LIMIT, CONNECTION_INPUT_LIMIT, CONNECTION_JOB_LIMIT, PROGRESS_TIMEOUT_MS, TransportCode, isUuid } from "../protocol.ts"
 
 /** A request may carry registration intent; the daemon returns the identities it resolved to. */
@@ -83,7 +83,6 @@ function bound(call: ApiCall): { requestId: string | null; incarnation: string |
     case "records": return { requestId: null, incarnation: "" }
   }
 }
-function bulk(op: string): boolean { return op === "ack-all" || op === "cancel" }
 
 /**
  * Validate a complete retained/observed result against the call before success is reported.
@@ -104,8 +103,8 @@ function decodeFor(call: ApiCall, result: unknown, nextRequestId: unknown, resol
     }
   }
   let op: string
-  try { op = decode() } catch(error) { invalid(`result: ${error instanceof Error ? error.message : String(error)}`) }
-  if (nextRequestId !== null && (call.type === "query" || !isUuid(nextRequestId) || !bulk(op))) invalid("nextRequestId")
+  try { op = decode() } catch(error) { invalid(`result: ${errorMessage(error)}`) }
+  if (nextRequestId !== null && (call.type === "query" || !isUuid(nextRequestId) || !isBulk({ op }))) invalid("nextRequestId")
 }
 const EMPTY_SHA256 = createHash("sha256").digest("hex")
 /** Padded base64 length of the largest raw chunk. */
@@ -215,7 +214,7 @@ export class DaemonConnection {
       this.buffer = []
       this.bytes = 0
       try { await this.deliver(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown, size) } catch(error) {
-        this.fail(error instanceof CliError ? error : new CliError(`invalid daemon frame: ${error instanceof Error ? error.message : String(error)}`, 4))
+        this.fail(error instanceof CliError ? error : new CliError(`invalid daemon frame: ${errorMessage(error)}`, 4))
         return
       }
       if (this.failure !== null) return
@@ -303,7 +302,7 @@ export class DaemonConnection {
         if (stream.offset === ref.bytes) this.nextBody(stream)
         try { await pending.sink?.(ref.messageId, bytes) } catch(error) {
           // Output failure is not a daemon frame fault; the committed outcome stays recoverable.
-          throw error instanceof CliError ? error : new CliError(`output failed: ${error instanceof Error ? error.message : String(error)}; recovery record retained`, 3)
+          throw error instanceof CliError ? error : new CliError(`output failed: ${errorMessage(error)}; recovery record retained`, 3)
         }
         // A timeout or connection loss during the sink already rejected this call; never revive it.
         if (this.failure !== null || this.pending.get(pending.callId) !== pending) return

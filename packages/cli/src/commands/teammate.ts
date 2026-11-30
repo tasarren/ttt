@@ -1,12 +1,12 @@
 import { assertNewName, canonicalJson } from "@ttt/board"
 import { Tmux } from "@ttt/tmux"
-import type { DirectoryDataV1, RetainedResultV1 } from "@ttt/board"
+import type { RetainedResultV1 } from "@ttt/board"
 
 import { parseCommandArgs } from "../args.ts"
-import { CliError, usageError } from "../cli-error.ts"
+import { checkName, CliError, errorMessage, usageError } from "../cli-error.ts"
 import type { Context, Handler } from "../context.ts"
 import { actorInput, dispatch } from "./messages.ts"
-import { baseContext, closeContext, query, registrationOf } from "../context.ts"
+import { directoryOf, registrationOf, withBase } from "../context.ts"
 import { pickSession } from "../session-name.ts"
 import { resolveSettings } from "../settings.ts"
 import { chatSession } from "../tmux-context.ts"
@@ -33,19 +33,16 @@ export async function listTeammates(argv: string[], binPath: string): Promise<vo
   if (positionals.length > 0 || values.all && values.session !== undefined) throw usageError(USAGE)
   // Needs no identity: an owner shell lists too. The default session follows the join/tmux order.
   const settings = await resolveSettings()
-  const ctx = baseContext(settings, new Tmux(settings.tmux), binPath)
-  try {
+  return withBase(settings, new Tmux(settings.tmux), binPath, async(ctx) => {
     const session = values.all ? null : values.session ?? await pickSession(undefined,
       settings.tmux.enabled ? await ctx.tmux.identity.detect(settings.currentPane).catch(() => undefined) : undefined,
       await chatSession(settings, ctx.tmux, binPath))
     await list(ctx, session, values)
-  } finally {
-    closeContext(ctx)
-  }
+  })
 }
 
 async function list(ctx: Context, session: string | null, values: { all: boolean; offline: boolean; json: boolean }): Promise<void> {
-  const found = await query<DirectoryDataV1>(ctx, { op: "directory", input: { session } })
+  const found = await directoryOf(ctx, session)
   const windows = await liveWindows(ctx)
   const sessionName = new Map(found.sessions.map((item) => [item.id, item.name]))
   // Default: teammates with an active binding; names kept only for history (no seat) need --offline.
@@ -82,7 +79,7 @@ async function liveWindows(ctx: Context): Promise<Map<string, string>> {
  * then the pane stamp; a tmux failure after the commit is reported, never rolled back.
  */
 async function renameSelf(ctx: Context, name: string): Promise<void> {
-  try { assertNewName(name, "teammate name") } catch(error) { throw usageError(error instanceof Error ? error.message : String(error)) }
+  checkName(() => { assertNewName(name, "teammate name") })
   const before = ctx.senderName
   const { outcome, complete } = await dispatch(ctx, "rename", { actor: actorInput(ctx), name }, registrationOf(ctx))
   await complete()
@@ -102,7 +99,7 @@ async function renameSelf(ctx: Context, name: string): Promise<void> {
     if (seat !== undefined && seat.window === (data.previousName ?? before)) await ctx.tmux.windows.rename(seat.windowId, data.actor.teammate)
     await ctx.tmux.panes.stamp(pane, live, { agent: data.actor.teammate })
   } catch(error) {
-    throw new CliError(`rename committed, but the tmux window or stamp update failed: ${error instanceof Error ? error.message : String(error)}`, 1)
+    throw new CliError(`rename committed, but the tmux window or stamp update failed: ${errorMessage(error)}`, 1)
   }
 }
 
@@ -113,7 +110,7 @@ async function renameSelf(ctx: Context, name: string): Promise<void> {
 async function livePane(ctx: Context, teammateId: string): Promise<string | undefined> {
   if (ctx.senderPane !== "") return ctx.senderPane
   if (!ctx.settings.tmux.enabled) return undefined
-  const found = await query<DirectoryDataV1>(ctx, { op: "directory", input: { session: null } })
+  const found = await directoryOf(ctx, null)
   const binding = found.bindings.find((item) => item.kind === "tmux" && item.teammateId === teammateId)
   if (binding === undefined) return undefined
   const seat = JSON.parse(binding.descriptor) as { pane: { id: string } }

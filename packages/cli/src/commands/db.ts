@@ -2,7 +2,7 @@ import { lstatSync } from "node:fs"
 import { join } from "node:path"
 import { backupStore, restorePath, restoreStore, resumeRestore } from "@ttt/migrations"
 import { parseCommandArgs } from "../args.ts"
-import { CliError, usageError } from "../cli-error.ts"
+import { CliError, errorMessage, usageError } from "../cli-error.ts"
 import { acquireOwnership, canonicalHome, isBusy } from "../daemon/ownership.ts"
 import { daemonHome } from "../settings.ts"
 
@@ -40,7 +40,7 @@ export async function db(argv: string[]): Promise<void> {
     process.stdout.write(`${JSON.stringify(result)}\n`)
   } catch(error) {
     if (command === "restore" && lstatSync(restorePath(home), { throwIfNoEntry: false }) !== undefined) {
-      throw new CliError(`${error instanceof Error ? error.message : String(error)}; restore record kept: run ttt db restore --resume`, 4)
+      throw new CliError(`${errorMessage(error)}; restore record kept: run ttt db restore --resume`, 4)
     }
     throw error
   } finally { release() }

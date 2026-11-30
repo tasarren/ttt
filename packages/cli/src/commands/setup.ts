@@ -10,8 +10,8 @@ import { findNodeAtLocation, getNodeValue, parseTree, printParseErrorCode } from
 import type { Node, ParseError } from "jsonc-parser"
 
 import { parseCommandArgs } from "../args.ts"
-import { CliError, usageError } from "../cli-error.ts"
-import { daemonHome, setupPaths } from "../settings.ts"
+import { CliError, errorMessage, usageError } from "../cli-error.ts"
+import { daemonHome, setupPaths, wakePath } from "../settings.ts"
 import type { SetupPaths } from "../settings.ts"
 
 const HARNESSES = ["claude", "codex", "opencode", "antigravity"] as const
@@ -86,7 +86,7 @@ async function apply(name: Harness, project: boolean, remove: boolean, paths: Se
   const changed = name === "opencode" ? await editOpenCode(target, remove, home)
     : name === "antigravity" ? await editAntigravity(target, remove)
       : await editHooks(target, name, remove)
-  if (name === "claude" && remove) await rm(join(home, "wake"), { recursive: true, force: true })
+  if (name === "claude" && remove) await rm(wakePath(home), { recursive: true, force: true })
   return { path: target.path, changed }
 }
 
@@ -173,7 +173,7 @@ async function editOpenCode(target: Target, remove: boolean, home: string): Prom
   const { text } = await read(target.path)
   let next = removePlugins(text, target, (entry) => entry === plugin ? remove : LEGACY_PLUGIN.test(entry), remove)
   if (!remove) {
-    await cp(pluginDirectory(), plugin, { recursive: true }).catch((error: unknown) => { throw new CliError(`cannot copy the OpenCode plugin to ${plugin}: ${message(error)}; not changed`, 2) })
+    await cp(pluginDirectory(), plugin, { recursive: true }).catch((error: unknown) => { throw new CliError(`cannot copy the OpenCode plugin to ${plugin}: ${errorMessage(error)}; not changed`, 2) })
     next = addPlugin(next, target, plugin)
   }
   if (next === text) return false
@@ -197,7 +197,7 @@ async function read(path: string): Promise<{ text: string }> {
     return { text: await readFile(path, "utf8") }
   } catch(error) {
     if (isErrno(error, "ENOENT")) return { text: "{}\n" }
-    throw new CliError(`cannot read ${path}: ${message(error)}`, 2)
+    throw new CliError(`cannot read ${path}: ${errorMessage(error)}`, 2)
   }
 }
 
@@ -206,20 +206,17 @@ async function write(path: string, text: string): Promise<void> {
     await mkdir(dirname(path), { recursive: true })
     await writeFile(path, text, "utf8")
   } catch(error) {
-    throw new CliError(`cannot write ${path}: ${message(error)}`, 2)
+    throw new CliError(`cannot write ${path}: ${errorMessage(error)}`, 2)
   }
 }
 
-function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
 
 function parseDocument(text: string, target: Target): Node {
   if (!target.jsonc) {
     try {
       JSON.parse(text)
     } catch(error) {
-      throw invalid(target, message(error))
+      throw invalid(target, errorMessage(error))
     }
   }
   const errors: ParseError[] = []

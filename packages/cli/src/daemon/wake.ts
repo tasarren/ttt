@@ -11,6 +11,7 @@ import type { DeliveryAttempt } from "@ttt/board"
 import { codexEnv } from "../settings.ts"
 import { TTT_VERSION } from "../version.ts"
 import { claudeWake } from "./claude-wake.ts"
+import { errorMessage } from "../cli-error.ts"
 
 const exec = promisify(execFile)
 type Wake = NonNullable<DeliveryAttempt["wake"]>
@@ -70,8 +71,13 @@ async function opencode(registration: string, path: string, method: string, body
  * Without the daemon's control socket `codex queue` starts an embedded server and reports a false success.
  * Urgent mail asks the daemon for `turn/start`, which steers a running turn; if that fails, it queues (DEC-156).
  */
+/** The shared Codex app-server control socket. */
+export function codexSocket(codexHome: string): string {
+  return join(codexHome, "app-server-control", "app-server-control.sock")
+}
+
 async function codex(codexHome: string, cwd: string, chat: string, text: string, urgent: boolean, signal: AbortSignal): Promise<void> {
-  const socket = join(codexHome, "app-server-control", "app-server-control.sock")
+  const socket = codexSocket(codexHome)
   if (!(await stat(socket).catch(() => null))?.isSocket()) throw new Error(`no Codex app-server control socket at ${socket}`)
   if (urgent) {
     try {
@@ -79,7 +85,7 @@ async function codex(codexHome: string, cwd: string, chat: string, text: string,
       return
     } catch(error) {
       if (signal.aborted) throw error
-      process.stderr.write(`ttt: codex turn/start failed (${error instanceof Error ? error.message : String(error)}); queueing the urgent wake\n`)
+      process.stderr.write(`ttt: codex turn/start failed (${errorMessage(error)}); queueing the urgent wake\n`)
     }
   }
   let stdout: string

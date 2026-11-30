@@ -1,10 +1,10 @@
 import { sql } from "drizzle-orm"
 import type { SQL } from "drizzle-orm"
 import type { BoardTransaction } from "../database.ts"
-import { NAME_RE, ReceiptState } from "../model.ts"
+import { ReceiptState } from "../model.ts"
 import {
   OperationCode, REQUEST_LIMIT, RESULT_LIMIT, actorRef, array, boolean, canonicalJson, choice, fail,
-  messageId, nullable, parseJson, parseObject, sequence, stamp, text, unique, uuid,
+  messageId, nameText, nullable, parseJson, parseObject, sequence, stamp, text, unique, uuid,
 } from "./boundary.ts"
 import type { ActorRef, IdentityViewV1, MessageHeaderV1, MessageViewV1, PageKeyV1, ReceiptViewV1 } from "./boundary.ts"
 import { before, chronological, decodeThreadSummary, identityView, key, message, messageHeader, receipt as receiptView } from "./results.ts"
@@ -92,15 +92,10 @@ export function parseQuery(value: unknown): QueryV1 {
     }
     case QueryName.Threads: {
       const i = parseObject(o["input"], ["actor", "session", "state", "participant", "poster", "max", "staleMinutes"])
-      const name = (value: unknown): string => {
-        const result = text(value)
-        if (!NAME_RE.test(result)) fail(OperationCode.InvalidRequest, "invalid name")
-        return result
-      }
       query = { ...common, op, input: {
-        actor: actorRef(i["actor"]), session: name(i["session"]),
+        actor: actorRef(i["actor"]), session: nameText(i["session"]),
         state: nullable(i["state"], (value) => choice(value, Object.values(ThreadFilterState))),
-        participant: nullable(i["participant"], name), poster: nullable(i["poster"], name),
+        participant: nullable(i["participant"], nameText), poster: nullable(i["poster"], nameText),
         max: sequence(i["max"], 1, 1000), staleMinutes: sequence(i["staleMinutes"], 0, 525_600),
       } }
       break
@@ -110,12 +105,7 @@ export function parseQuery(value: unknown): QueryV1 {
       break
     case QueryName.Directory: {
       const i = parseObject(o["input"], ["session"])
-      const session = nullable(i["session"], (value) => {
-        const name = text(value)
-        if (!NAME_RE.test(name)) fail(OperationCode.InvalidRequest, "invalid name")
-        return name
-      })
-      query = { ...common, op, input: { session } }
+      query = { ...common, op, input: { session: nullable(i["session"], nameText) } }
       break
     }
     case QueryName.AckCheck: {

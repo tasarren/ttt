@@ -4,6 +4,7 @@ import { SplitDirection } from "@ttt/tmux"
 import type { LivePane, Tmux } from "@ttt/tmux"
 
 import type { Layout, LayoutPane, LayoutWindow } from "../../layout.ts"
+import { errorMessage } from "../../cli-error.ts"
 
 export interface BuildReport {
   created: string[]
@@ -15,7 +16,7 @@ export class LayoutBuildError extends Error {
   readonly created: string[]
 
   constructor(created: string[], window: string, cause: unknown) {
-    super(`layout window ${JSON.stringify(window)} failed after creating ${created.length === 0 ? "no windows" : created.join(", ")}: ${cause instanceof Error ? cause.message : String(cause)}`)
+    super(`layout window ${JSON.stringify(window)} failed after creating ${created.length === 0 ? "no windows" : created.join(", ")}: ${errorMessage(cause)}`)
     this.name = "LayoutBuildError"
     this.created = created
   }

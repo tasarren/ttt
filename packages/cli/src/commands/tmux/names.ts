@@ -1,16 +1,12 @@
 import { assertName } from "@ttt/board"
 
-import { usageError } from "../../cli-error.ts"
+import { checkName, usageError } from "../../cli-error.ts"
 
 /** Long enough for `REVIEWER-12`, short enough that a bar of eight windows still reads. */
 const MAX_WINDOW_NAME = 12
 
 export function checkWindowName(name: string): void {
-  try {
-    assertName(name, "window name")
-  } catch(error) {
-    throw usageError(error instanceof Error ? error.message : String(error))
-  }
+  checkName(() => { assertName(name, "window name") })
   if (name.length > MAX_WINDOW_NAME) throw usageError(`window name ${JSON.stringify(name)} is longer than ${MAX_WINDOW_NAME} characters; it must fit the status bar`)
 }
 

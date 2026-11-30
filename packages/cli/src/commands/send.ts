@@ -9,7 +9,7 @@ import { CliError, usageError } from "../cli-error.ts"
 import type { Context, Handler } from "../context.ts"
 import { directory, registrationOf, resolveTargets } from "../context.ts"
 import { formatBatch, queryInbox, queryStatus, queryThread } from "./inbox.ts"
-import { actorInput, auditOf, claimWait, dispatch, finishWait, labelOf, shown, waitForArrival } from "./messages.ts"
+import { actorInput, auditOf, awaitMail, dispatch, labelOf, shown } from "./messages.ts"
 import { notifyOwner } from "./owner.ts"
 import { isScratchName } from "./tmux/normalize-window.ts"
 
@@ -130,14 +130,8 @@ async function deliver(
 }
 
 async function awaitReply(ctx: Context, waitId: string, deadline: WaitDeadlineV1, seconds: number): Promise<void> {
-  const active = await claimWait(ctx, waitId)
-  if (!active) {
-    process.stdout.write(`ttt: no reply within ${seconds}s; ${await unreadCount(ctx)} unread.\n`)
-    return
-  }
-  const messages = await waitForArrival(ctx, waitId, deadline, ctx.settings.readMax, auditOf(ctx))
+  const messages = await awaitMail(ctx, waitId, deadline, ctx.settings.readMax)
   if (messages === null) {
-    await finishWait(ctx, waitId).catch(() => undefined)
     process.stdout.write(`ttt: no reply within ${seconds}s; ${await unreadCount(ctx)} unread.\n`)
     return
   }

@@ -7,7 +7,7 @@ import { cleanupLegacy, importBoards, planImport, scanBoards } from "@ttt/migrat
 import type { CleanupConsent, ImportReport } from "@ttt/migrations"
 
 import { parseCommandArgs } from "../args.ts"
-import { CliError, usageError } from "../cli-error.ts"
+import { CliError, errorMessage, usageError } from "../cli-error.ts"
 import { daemonStatus } from "../daemon/start.ts"
 import { copyLegacySettings, resolveSettings } from "../settings.ts"
 
@@ -47,7 +47,7 @@ export const migrate = async(argv: string[]): Promise<void> => {
   try {
     report = importBoards({ boardsRoot, databasePath: join(home, "ttt.sqlite"), now, ...(values.force ? { force: true } : {}) })
   } catch(error) {
-    throw new CliError(error instanceof Error ? error.message : String(error), 1)
+    throw new CliError(errorMessage(error), 1)
   }
   const counts = report.counts
   process.stdout.write(`ttt: imported ${counts.sessions} session(s), ${counts.teammates} teammate(s), ${counts.messages} message(s) from ${report.sourceDigest}.\n`)
@@ -69,7 +69,7 @@ export const migrate = async(argv: string[]): Promise<void> => {
     if (outcome.removed.length > 0) process.stdout.write(`ttt: removed ${outcome.removed.join(", ")}.\n`)
     else process.stdout.write(`ttt: ${outcome.guidance}.\n`)
   } catch(error) {
-    throw new CliError(error instanceof Error ? error.message : String(error), 1)
+    throw new CliError(errorMessage(error), 1)
   }
 }
 

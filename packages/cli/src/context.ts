@@ -2,19 +2,19 @@ import { randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 
-import { canonicalJson } from "@ttt/board"
+import { NAME_RE, canonicalJson } from "@ttt/board"
 import type { ActorRef, DirectoryDataV1, QueryV1, RegistrationClaimV1, RegistrationV1, RequestV1 } from "@ttt/board"
 import { Tmux, UserOption, resolveAgent } from "@ttt/tmux"
 import type { AgentSeat, DetectionSource, LivePane, TmuxWindow } from "@ttt/tmux"
 
-import { CliError } from "./cli-error.ts"
+import { CliError, errorMessage } from "./cli-error.ts"
 import { generateSeatName } from "./commands/tmux/names.ts"
 import { DaemonConnection } from "./client/connection.ts"
 import type { ApiOutcome, BodySink } from "./client/connection.ts"
 import { RecoveryStore, recordRef } from "./client/recovery.ts"
 import type { SavedRequest } from "./client/recovery.ts"
-import { startDaemon } from "./daemon/start.ts"
-import { daemonSettings, resolveSettings } from "./settings.ts"
+import { readyDaemon } from "./daemon/start.ts"
+import { resolveSettings } from "./settings.ts"
 import type { Settings } from "./settings.ts"
 
 export interface Api {
@@ -72,7 +72,7 @@ export async function createContext(binPath: string): Promise<Context> {
   try {
     detected = await tmux.identity.detect(settings.currentPane)
   } catch(error) {
-    throw new CliError(`${none} (${error instanceof Error ? error.message : String(error)})`, 2)
+    throw new CliError(`${none} (${errorMessage(error)})`, 2)
   }
   const stamped = await tmux.options.get({ scope: "pane", target: detected.paneId, key: UserOption.Agent }).catch(() => undefined)
   return seatContext(settings, tmux, binPath, detected, stamped ?? await defaultName(tmux, detected.session, detected.windowName))
@@ -84,14 +84,20 @@ export function baseContext(settings: Settings, tmux: Tmux, binPath: string): Co
     senderPane: "", via: "base", claim: null, actor: null, api: null, directory: null, claimed: false }
 }
 
+/** Runs FN with a base context and always closes its daemon connection. */
+export async function withBase<T>(settings: Settings, tmux: Tmux, binPath: string, run: (ctx: Context) => Promise<T>): Promise<T> {
+  const ctx = baseContext(settings, tmux, binPath)
+  try { return await run(ctx) } finally { closeContext(ctx) }
+}
+
 /**
  * The teammate one of this process's chats joined, or null. `base` lends its daemon connection.
  * ponytail: nested harnesses export several chat IDs; the first joined one in CHAT_ENV order wins.
  */
 export async function nativeContext(base: Context): Promise<Context | null> {
-  const found = await query<DirectoryDataV1>(base, { op: "directory", input: { session: null } })
+  const found = await directoryOf(base, null)
   for (const { harness, chat } of base.settings.chats) {
-    const binding = found.bindings.find((item) => item.kind === harness && item.descriptor === chat)
+    const binding = chatSeat(found, harness, chat)
     const teammate = found.teammates.find((item) => item.id === binding?.teammateId)
     const session = found.sessions.find((item) => item.id === teammate?.sessionId)
     if (teammate === undefined || session === undefined) continue
@@ -146,28 +152,26 @@ async function defaultName(tmux: Tmux, session: string, windowName: string): Pro
 
 export async function openApi(ctx: Context): Promise<Api> {
   if (ctx.api !== null) return ctx.api
-  const settings = await daemonSettings()
-  const status = await startDaemon({ home: settings.home, configRevision: settings.configRevision, binPath: ctx.binPath })
-  if (!("application" in status) || status.application.kind !== "ready") {
-    const code = "application" in status && status.application.kind === "unavailable" ? status.application.code : "STARTING"
-    if (code === "MIGRATION_REQUIRED") throw new CliError("this home has JSON history and no application store; run ttt migrate first (MIGRATION_REQUIRED)", 4)
-    throw new CliError(`daemon application store is not ready: ${code}`, 4)
-  }
-  ctx.api = { connection: await DaemonConnection.open(status.home), store: await RecoveryStore.open(status.home),
-    incarnation: status.application.incarnation, configRevision: settings.configRevision }
+  const ready = await readyDaemon(ctx.binPath)
+  ctx.api = { connection: await DaemonConnection.open(ready.home), store: await RecoveryStore.open(ready.home), incarnation: ready.incarnation, configRevision: ready.configRevision }
   return ctx.api
 }
 
 /** One directory read per invocation, or a fresh read after a commit. */
 export async function directory(ctx: Context, refresh = false): Promise<DirectoryDataV1> {
   if (!refresh && ctx.directory !== null) return ctx.directory
-  const result = await query<DirectoryDataV1>(ctx, { op: "directory", input: { session: ctx.session } })
+  const result = await directoryOf(ctx, ctx.session)
   ctx.directory = result
   return result
 }
 
-/** One session's directory for a qualified target; never cached as the caller's own directory. */
-async function directoryOf(ctx: Context, session: string): Promise<DirectoryDataV1> {
+/** The active binding of one chat in a directory. */
+export function chatSeat(found: DirectoryDataV1, kind: string, chat: string): DirectoryDataV1["bindings"][number] | undefined {
+  return found.bindings.find((item) => item.kind === kind && item.descriptor === chat)
+}
+
+/** One session's directory (null: every session); never cached as the caller's own directory. */
+export async function directoryOf(ctx: Context, session: string | null): Promise<DirectoryDataV1> {
   return query<DirectoryDataV1>(ctx, { op: "directory", input: { session } })
 }
 
@@ -246,7 +250,7 @@ function splitTarget(name: string): { session: string | null; teammate: string }
   if (at < 0) return { session: null, teammate: name }
   const session = name.slice(0, at)
   const teammate = name.slice(at + 1)
-  if (!session || !teammate || teammate.includes(":") || !/^[A-Za-z0-9_-]+$/.test(session) || !/^[A-Za-z0-9_-]+$/.test(teammate)) {
+  if (!session || !teammate || teammate.includes(":") || !NAME_RE.test(session) || !NAME_RE.test(teammate)) {
     throw new CliError(`invalid target: ${name}`, 2)
   }
   return { session, teammate }
@@ -290,7 +294,7 @@ export async function execute(ctx: Context, request: RequestV1, registration?: R
   const complete = async(): Promise<void> => { await api.store.remove(recordRef(saved)) }
   const call = async(claimed: RequestV1 & { registration?: RegistrationV1 }): Promise<ApiOutcome> => {
     try { return await api.connection.call({ type: "execute", request: claimed }, sink) } catch(error) {
-      throw new CliError(`request ${request.requestId} outcome unknown; inspect with: ttt recover show ${request.requestId} (${error instanceof Error ? error.message : String(error)})`, 3)
+      throw new CliError(`request ${request.requestId} outcome unknown; inspect with: ttt recover show ${request.requestId} (${errorMessage(error)})`, 3)
     }
   }
   let outcome = await call(registration === undefined ? request : { ...request, registration })
@@ -315,7 +319,7 @@ export async function query<T>(ctx: Context, input: Omit<QueryV1, "v" | "queryVe
   try {
     outcome = await api.connection.call({ type: "query", query: { ...input, v: 1, queryVersion: 1, callId: crypto.randomUUID(), incarnation: api.incarnation } as QueryV1 })
   } catch(error) {
-    throw new CliError(`daemon query outcome unknown (${error instanceof Error ? error.message : String(error)})`, 3)
+    throw new CliError(`daemon query outcome unknown (${errorMessage(error)})`, 3)
   }
   if (outcome.kind !== "result") throw refusal(outcome)
   return (outcome.result as { data: unknown }).data as T

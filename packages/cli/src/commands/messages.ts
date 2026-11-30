@@ -77,7 +77,7 @@ export async function openWait(ctx: Context, waitId: string, options: {
 }
 
 /** Claim the wait on this connection. A wait that already closed is a normal terminal outcome. */
-export async function claimWait(ctx: Context, waitId: string): Promise<boolean> {
+async function claimWait(ctx: Context, waitId: string): Promise<boolean> {
   try {
     const executed = await dispatch(ctx, "wait-claim", { actor: await concreteActor(ctx), waitId })
     const state = (executed.outcome.result as { data: { state: string } }).data.state
@@ -90,7 +90,7 @@ export async function claimWait(ctx: Context, waitId: string): Promise<boolean> 
   }
 }
 
-export async function finishWait(ctx: Context, waitId: string): Promise<void> {
+async function finishWait(ctx: Context, waitId: string): Promise<void> {
   const executed = await dispatch(ctx, "wait-finish", { actor: await concreteActor(ctx), waitId, outcome: "timed-out" })
   await executed.complete()
 }
@@ -101,7 +101,15 @@ async function concreteActor(ctx: Context): Promise<ActorRef> {
 }
 
 /** Poll the linked read until mail arrives or the frozen deadline passes. */
-export async function waitForArrival(ctx: Context, waitId: string, deadline: WaitDeadlineV1, max: number, audit: AuditV1): Promise<ShownMessage[] | null> {
+/** Claims the wait and returns what arrived; null when another claimant holds it or the deadline passes (then finished). */
+export async function awaitMail(ctx: Context, waitId: string, deadline: WaitDeadlineV1, max: number): Promise<ShownMessage[] | null> {
+  if (!await claimWait(ctx, waitId)) return null
+  const messages = await waitForArrival(ctx, waitId, deadline, max, auditOf(ctx))
+  if (messages === null) await finishWait(ctx, waitId).catch(() => undefined)
+  return messages
+}
+
+async function waitForArrival(ctx: Context, waitId: string, deadline: WaitDeadlineV1, max: number, audit: AuditV1): Promise<ShownMessage[] | null> {
   for (;;) {
     let executed: Executed
     try {

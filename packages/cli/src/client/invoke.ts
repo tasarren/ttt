@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
-import { canonicalJson, parseClaimedRequest, parseRequest } from "@ttt/board"
+import { canonicalJson, isBulk, parseClaimedRequest, parseRequest } from "@ttt/board"
 import type { RequestV1 } from "@ttt/board"
-import { CliError } from "../cli-error.ts"
+import { CliError, errorMessage } from "../cli-error.ts"
 import type { ApiOutcome, DaemonConnection } from "./connection.ts"
 import type { RecoveryOutput } from "./output.ts"
 import { recordRef } from "./recovery.ts"
@@ -40,7 +40,7 @@ export async function retrySaved(options: Options & { saved: SavedRequest }): Pr
     } else if (observed !== null) {
       ({ request, result } = observed)
     } else break
-    if (request.op !== "ack-all" && request.op !== "cancel") break
+    if (!isBulk(request)) break
     if ((result.result as { data: { cursor: unknown } }).data.cursor === null) break
     current = null
     observed = null
@@ -73,7 +73,7 @@ async function call({ connection, output }: Options, saved: SavedRequest, reques
   try {
     return await connection.call({ type: "execute", request: claimed }, (messageId, bytes) => output.body(messageId, bytes))
   } catch(error) {
-    throw new CliError(`request ${request.requestId} in ${request.incarnation}: outcome/output unresolved; recovery record ${saved.request.requestId} retained (${error instanceof Error ? error.message : String(error)})`, 3)
+    throw new CliError(`request ${request.requestId} in ${request.incarnation}: outcome/output unresolved; recovery record ${saved.request.requestId} retained (${errorMessage(error)})`, 3)
   }
 }
 
@@ -95,7 +95,7 @@ async function earliest(store: RecoveryStore, saved: SavedRequest): Promise<Save
     const request = current.request
     if (seen.has(request.requestId)) throw new CliError(`local bulk records form a cycle at ${request.requestId}; nothing was sent`, 2)
     seen.add(request.requestId)
-    if ((request.op !== "ack-all" && request.op !== "cancel") || request.input.previousRequestId === null) return current
+    if (!isBulk(request) || request.input.previousRequestId === null) return current
     if (request.input.previousRequestId === request.requestId) throw new CliError(`local record ${request.requestId} names itself as its predecessor; nothing was sent`, 2)
     const parent = await store.select(request.input.previousRequestId, request.incarnation)
     if (parent === null) return current
@@ -107,7 +107,7 @@ async function earliest(store: RecoveryStore, saved: SavedRequest): Promise<Save
 /** A local successor must name this parent and repeat its semantic input exactly. */
 function successor(child: SavedRequest, parent: RequestV1): SavedRequest {
   const request = child.request
-  if ((parent.op !== "ack-all" && parent.op !== "cancel") || (request.op !== "ack-all" && request.op !== "cancel")
+  if (!isBulk(parent) || !isBulk(request)
     || request.input.previousRequestId !== parent.requestId
     || canonicalJson({ ...request, requestId: parent.requestId, input: { ...request.input, previousRequestId: parent.input.previousRequestId } }) !== canonicalJson(parent)) {
     throw new CliError(`local successor ${request.requestId} does not continue ${parent.requestId} with the same input`, 2)
@@ -124,7 +124,7 @@ async function children(store: RecoveryStore, parent: Bulk): Promise<SavedReques
       if (item.condition !== "pending" || item.incarnation !== parent.incarnation || item.op !== parent.op || item.requestId === null) continue
       const saved = await store.load(item.requestId, item.incarnation)
       const request = saved.request
-      if ((request.op !== "ack-all" && request.op !== "cancel") || request.input.previousRequestId !== parent.requestId) continue
+      if (!isBulk(request) || request.input.previousRequestId !== parent.requestId) continue
       found.push(successor(saved, parent))
       if (found.length > 1) return found
     }

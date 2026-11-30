@@ -4,6 +4,12 @@ import { OptionScope, Tmux, UserOption, createRunner } from "@ttt/tmux"
 import type { IdentitySnapshot, TmuxBindingEvidence, TmuxOptions } from "@ttt/tmux"
 import { WAKE_TIMEOUT_MS, wakeChat } from "./wake.ts"
 import type { WakeCancel } from "./wake.ts"
+import { errorMessage } from "../cli-error.ts"
+
+/** One daemon log line on stderr, prefixed `ttt: `. */
+export function warn(text: string): void {
+  process.stderr.write(`ttt: ${text}\n`)
+}
 
 const DeliveryKind = { Ready: "ready", Gui: "gui" } as const
 type DeliveryKind = (typeof DeliveryKind)[keyof typeof DeliveryKind]
@@ -141,7 +147,7 @@ export class DeliveryScheduler {
     if (this.stopping.signal.aborted) return
     if (this.claiming !== null) { this.again = true; return }
     this.claiming = this.claim().catch((error: unknown) => {
-      process.stderr.write(`ttt: delivery claim failed: ${error instanceof Error ? error.message : String(error)}\n`)
+      warn(`delivery claim failed: ${errorMessage(error)}`)
     }).finally(() => {
       this.claiming = null
       if (this.again) { this.again = false; this.kick() }
@@ -159,7 +165,7 @@ export class DeliveryScheduler {
   private async claim(): Promise<void> {
     // Withdrawal is best effort; it must never block new deliveries.
     await this.withdrawStale().catch((error: unknown) => {
-      process.stderr.write(`ttt: withdrawing read wakes failed: ${error instanceof Error ? error.message : String(error)}\n`)
+      warn(`withdrawing read wakes failed: ${errorMessage(error)}`)
     })
     const result = await this.options.post({ op: "claim", windows: this.options.windows, recipients: DELIVERY_RECIPIENT_LIMIT - this.attempts.size,
       panes: this.options.panes, wake: this.options.wake })
@@ -169,7 +175,7 @@ export class DeliveryScheduler {
     for (const attempt of result.attempts) {
       const running: Promise<void> = this.attempt(attempt).catch((error: unknown) => {
         // The finish itself failed (writer gone): the token stays until the next owner's reset.
-        process.stderr.write(`ttt: delivery attempt for ${attempt.recipient} unresolved: ${error instanceof Error ? error.message : String(error)}\n`)
+        warn(`delivery attempt for ${attempt.recipient} unresolved: ${errorMessage(error)}`)
       }).finally(() => { this.attempts.delete(running); this.kick() })
       this.attempts.add(running)
     }
@@ -189,7 +195,7 @@ export class DeliveryScheduler {
       if (result.unread[index]!.length > 0) return
       this.queued.delete(token)
       await cancel(AbortSignal.any([this.stopping.signal, AbortSignal.timeout(WAKE_TIMEOUT_MS)])).catch((error: unknown) => {
-        process.stderr.write(`ttt: withdrawing a read wake failed: ${error instanceof Error ? error.message : String(error)}\n`)
+        warn(`withdrawing a read wake failed: ${errorMessage(error)}`)
       })
     }))
   }
@@ -207,8 +213,8 @@ export class DeliveryScheduler {
         return
       } catch(error) {
         if (this.stopping.signal.aborted) { await finish([], "retry"); return }
-        const reason = error instanceof Error ? error.message : String(error)
-        if (this.failing.get(attempt.bindingId) !== reason) process.stderr.write(`ttt: wake for ${attempt.recipient} refused: ${reason}\n`)
+        const reason = errorMessage(error)
+        if (this.failing.get(attempt.bindingId) !== reason) warn(`wake for ${attempt.recipient} refused: ${reason}`)
         this.failing.set(attempt.bindingId, reason)
         // REQ-38: the mail stays unread for the hook notice. ponytail: no pane drops the work instead of
         // retrying a dead route every 2 s; the next arrival wakes again.
@@ -234,8 +240,8 @@ export class DeliveryScheduler {
       // A verified-gone seat ends its binding; the work retries and waits for the teammate's next pane or chat.
       if (await seatGone(tmux, seat).catch(() => false)) {
         await this.options.post({ op: "release", kind: "tmux", descriptor: attempt.descriptor! })
-        process.stderr.write(`ttt: released ${attempt.recipient}'s closed pane ${seat.pane.id}; mail waits for its next pane or chat\n`)
-      } else process.stderr.write(`ttt: delivery to ${attempt.recipient} failed: ${error instanceof Error ? error.message : String(error)}\n`)
+        warn(`released ${attempt.recipient}'s closed pane ${seat.pane.id}; mail waits for its next pane or chat`)
+      } else warn(`delivery to ${attempt.recipient} failed: ${errorMessage(error)}`)
       await finish([], "retry")
     }
   }

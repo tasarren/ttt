@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite"
 
 import { sql } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/node-sqlite"
+import { isErrno } from "@ttt/board"
 
 import { CliError } from "../cli-error.ts"
 
@@ -13,16 +14,13 @@ export function isBusy(error: unknown): boolean {
   return error instanceof Error && (("errcode" in error && error.errcode === 5)
     || (error.cause !== undefined && isBusy(error.cause)))
 }
-function errno(error: unknown, code: string): boolean {
-  return error instanceof Error && "code" in error && error.code === code
-}
 export function socketPath(home: string): string { return join(home, "run", "ttt.sock") }
 
 export async function canonicalHome(input: string, create: boolean): Promise<string | undefined> {
   if (create) await mkdir(input, { recursive: true, mode: 0o700 })
   let home: string
   try { home = await realpath(input) } catch(error) {
-    if (!create && errno(error, "ENOENT")) return undefined
+    if (!create && isErrno(error, "ENOENT")) return undefined
     throw error
   }
   if (!(await lstat(home)).isDirectory()) throw new CliError(`not a TTT home directory: ${home}`, 2)
@@ -40,7 +38,7 @@ export async function canonicalHome(input: string, create: boolean): Promise<str
 export function acquireOwnership(home: string): () => void {
   const path = join(home, "run", "owner.db")
   // File creation/close must finish before SQLite obtains POSIX locks on this inode.
-  try { closeSync(openSync(path, "wx", 0o600)) } catch(error) { if (!errno(error, "EEXIST")) throw error }
+  try { closeSync(openSync(path, "wx", 0o600)) } catch(error) { if (!isErrno(error, "EEXIST")) throw error }
   const stat = lstatSync(path)
   if (!stat.isFile() || stat.isSymbolicLink()) throw new CliError("owner.db must be a regular file", 4)
   const client = new DatabaseSync(path)
@@ -75,7 +73,7 @@ export function probeOwnership(home: string): "available" | "held" | "missing" |
     return rows.length === 1 && rows[0]?.id === 1 && Number.isSafeInteger(rows[0].value) ? "available" : "uncertain"
   } catch(error) {
     if (isBusy(error)) return "held"
-    return errno(error, "ENOENT") ? "missing" : "uncertain"
+    return isErrno(error, "ENOENT") ? "missing" : "uncertain"
   } finally { client?.close() }
 }
 
@@ -84,7 +82,7 @@ export async function recoverSocket(home: string): Promise<void> {
   const path = socketPath(home)
   try {
     if (!(await lstat(path)).isSocket()) throw new CliError(`socket path contains a non-socket: ${path}`, 4)
-  } catch(error) { if (errno(error, "ENOENT")) return; throw error }
+  } catch(error) { if (isErrno(error, "ENOENT")) return; throw error }
   await new Promise<void>((resolve, reject) => {
     const socket = createConnection(path)
     const timer = setTimeout(() => { socket.destroy(); reject(new CliError("socket status is uncertain", 4)) }, 500)
@@ -92,7 +90,7 @@ export async function recoverSocket(home: string): Promise<void> {
     socket.once("error", (error) => {
       clearTimeout(timer)
       socket.destroy()
-      if (errno(error, "ECONNREFUSED")) resolve()
+      if (isErrno(error, "ECONNREFUSED")) resolve()
       else reject(error)
     })
   })
