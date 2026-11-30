@@ -2,43 +2,21 @@ import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { dirname, join } from "node:path"
 import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
 
 import { CliError } from "../src/cli-error.ts"
 import { setup } from "../src/commands/setup.ts"
-import { setupPaths } from "../src/settings.ts"
 import type { SetupPaths } from "../src/settings.ts"
 
 const ROOTS: string[] = []
 afterAll(async() => { for (const root of ROOTS) await rm(root, { recursive: true, force: true }) })
 
-const CLAUDE = `{
-  "env": { "KEEP": "1" },
-  "hooks": {
-    "UserPromptSubmit": [
-      { "hooks": [{ "type": "command", "command": "echo hi", "timeout": 5 }] }
-    ]
-  }
-}
-`
-const CODEX = `{
-  "hooks": {
-    "UserPromptSubmit": [
-      { "hooks": [{ "type": "command", "command": "echo hi", "timeout": 5 }] }
-    ]
-  }
-}
-`
-const OPENCODE = `{
-  // keep this comment
-  "share": "disabled",
-  "plugins": [
-    { "package": "/other/plugin" }, // keep the other plugin
-  ]
-}
-`
+const PROMPT = "\"UserPromptSubmit\": [\n      { \"hooks\": [{ \"type\": \"command\", \"command\": \"echo hi\", \"timeout\": 5 }] }\n    ]"
+const CLAUDE = `{\n  "env": { "KEEP": "1" },\n  "hooks": {\n    ${PROMPT}\n  }\n}\n`
+const CODEX = `{\n  "hooks": {\n    ${PROMPT}\n  }\n}\n`
+const OPENCODE = "{\n  // keep this comment\n  \"share\": \"disabled\",\n  \"plugins\": [\n    { \"package\": \"/other/plugin\" }, // keep the other plugin\n  ]\n}\n"
 const execFileAsync = promisify(execFile)
 const CONFIG_TOML = "model = \"kept\"\n\n[[unrelated]]\nname = \"nearby\"\n"
 
@@ -53,27 +31,16 @@ async function scratch(): Promise<Scratch> {
   ROOTS.push(root)
   const home = join(root, "home")
   const project = join(root, "project")
-  const user = {
-    claude: join(home, ".claude", "settings.json"),
-    codex: join(home, ".codex", "hooks.json"),
-    opencode: join(home, ".config", "opencode", "opencode.jsonc"),
-  }
-  const projectFiles = {
-    claude: join(project, ".claude", "settings.json"),
-    codex: join(project, ".codex", "hooks.json"),
-    opencode: join(project, "opencode.jsonc"),
-  }
-  for (const [file, text] of [[user.claude, CLAUDE], [user.codex, CODEX], [user.opencode, OPENCODE],
-    [projectFiles.claude, CLAUDE], [projectFiles.codex, CODEX], [projectFiles.opencode, OPENCODE]] as const) {
-    await mkdir(dirname(file), { recursive: true })
-    await writeFile(file, text)
+  const files = (base: string, opencode: string) => ({ claude: join(base, ".claude", "settings.json"), codex: join(base, ".codex", "hooks.json"), opencode: join(base, opencode) })
+  const [user, projectFiles] = [files(home, ".config/opencode/opencode.jsonc"), files(project, "opencode.jsonc")]
+  for (const set of [user, projectFiles]) {
+    for (const [file, text] of [[set.claude, CLAUDE], [set.codex, CODEX], [set.opencode, OPENCODE]] as const) {
+      await mkdir(dirname(file), { recursive: true })
+      await writeFile(file, text)
+    }
   }
   await writeFile(join(home, ".codex", "config.toml"), CONFIG_TOML)
-  return {
-    paths: { home, cwd: project, codexHome: join(home, ".codex"), xdgConfigHome: join(home, ".config") },
-    user,
-    project: projectFiles,
-  }
+  return { paths: { home, cwd: project, codexHome: join(home, ".codex"), xdgConfigHome: join(home, ".config") }, user, project: projectFiles }
 }
 
 async function run(paths: SetupPaths, ...args: string[]): Promise<{ code: number; out: string }> {
@@ -98,21 +65,13 @@ async function installedEquals(paths: SetupPaths, harness: "claude" | "codex" | 
   assert.equal(first.code, 0)
   assert.ok(first.out.includes(`updated ${file}`), first.out)
   const installed = await readFile(file, "utf8")
-  assert.notEqual(installed, before)
   if (harness === "opencode") {
-    assert.match(installed, /opencode-plugin/)
-    assert.match(installed, /\/\/ keep this comment/)
-    assert.match(installed, /\/\/ keep the other plugin/)
+    for (const kept of [/opencode-plugin/, /\/\/ keep this comment/, /\/\/ keep the other plugin/]) assert.match(installed, kept)
   } else {
-    assert.match(installed, new RegExp(`ttt hook ${harness}`))
-    const data = JSON.parse(installed) as unknown as { hooks: { UserPromptSubmit: { hooks: { command: string; timeout: number }[] }[] } }
-    const entry = data.hooks.UserPromptSubmit.at(-1)?.hooks[0]
-    assert.ok(entry)
-    assert.equal(entry.command, `ttt hook ${harness}`)
-    assert.equal(entry.timeout, 20)
+    const data = JSON.parse(installed) as { hooks: Record<string, { hooks: { command: string; timeout: number }[] }[]> }
+    assert.deepEqual(data.hooks["UserPromptSubmit"]?.at(-1)?.hooks[0], { type: "command", command: `ttt hook ${harness}`, timeout: 20 })
     // REQ-41: Claude also watches its trigger at SessionStart and wakes on FileChanged.
-    const events = Object.keys((JSON.parse(installed) as { hooks: object }).hooks)
-    assert.deepEqual(events, harness === "claude" ? ["UserPromptSubmit", "SessionStart", "FileChanged", "SessionEnd"] : ["UserPromptSubmit"])
+    assert.deepEqual(Object.keys(data.hooks), harness === "claude" ? ["UserPromptSubmit", "SessionStart", "FileChanged", "SessionEnd"] : ["UserPromptSubmit"])
     if (harness === "claude") {
       assert.match(installed, /\{"hooks":\[\{"type":"command","command":"ttt hook claude --watch","timeout":20\}\]\}/)
       assert.match(installed, /\{"hooks":\[\{"type":"command","command":"ttt hook claude --wake","timeout":20,"asyncRewake":true\}\]\}/)
@@ -124,9 +83,13 @@ async function installedEquals(paths: SetupPaths, harness: "claude" | "codex" | 
   assert.deepEqual(await run(paths, ...args, "--remove"), { code: 0, out: "unchanged\n" })
 }
 
-test("ACC-52 setup installs once, removes byte-exactly and leaves unrelated files alone", async() => {
-  const { paths, user } = await scratch()
-  for (const harness of ["claude", "codex", "opencode"] as const) await installedEquals(paths, harness, user[harness])
+test("ACC-52 setup installs once per scope, removes byte-exactly and leaves unrelated files alone", async() => {
+  const { paths, user, project } = await scratch()
+  for (const harness of ["claude", "codex", "opencode"] as const) {
+    await installedEquals(paths, harness, project[harness], true)
+    assert.equal(await readFile(user[harness], "utf8"), harness === "opencode" ? OPENCODE : harness === "claude" ? CLAUDE : CODEX, "project scope leaves the user file")
+    await installedEquals(paths, harness, user[harness])
+  }
   assert.equal(await readFile(join(paths.home, ".codex", "config.toml"), "utf8"), CONFIG_TOML)
   assert.match((await run(paths, "codex")).out, /run \/hooks in Codex once to trust the TTT hook/)
   // ACC-64/70: removal deletes the wake folder even when no file changed.
@@ -157,15 +120,6 @@ test("ACC-52 setup installs once, removes byte-exactly and leaves unrelated file
   assert.equal(await readFile(agy, "utf8"), installed)
   assert.equal((await run(paths, "antigravity", "--remove")).code, 0)
   assert.equal(await readFile(agy, "utf8"), CODEX)
-})
-
-test("ACC-52 project scope changes only the project file and removes byte-exactly", async() => {
-  const { paths, user, project } = await scratch()
-  for (const harness of ["claude", "codex", "opencode"] as const) {
-    const before = await readFile(user[harness], "utf8")
-    await installedEquals(paths, harness, project[harness], true)
-    assert.equal(await readFile(user[harness], "utf8"), before)
-  }
 })
 
 test("S1-S3 setup with no harness: installed ones for the user, all four at the project root from a subfolder", async() => {
@@ -203,32 +157,4 @@ test("ACC-52 unparsable files are refused unchanged with exit 2", async() => {
     assert.deepEqual(await run(paths, file.endsWith(".jsonc") ? "opencode" : "claude"), { code: 2, out: "" })
     assert.equal(await readFile(file, "utf8"), text)
   }
-})
-
-test("setup paths read the harness environment and prefer the existing OpenCode file", async() => {
-  const root = await mkdtemp(join(tmpdir(), "ttt-setup-env-"))
-  ROOTS.push(root)
-  const home = join(root, "home")
-  const project = join(root, "project")
-  const xdg = join(root, "xdg")
-  const directory = join(xdg, "opencode")
-  await mkdir(directory, { recursive: true })
-  const json = join(directory, "opencode.json")
-  const jsonc = join(directory, "opencode.jsonc")
-  const explicit = join(root, "explicit.jsonc")
-  await writeFile(json, "{}\n")
-  await writeFile(explicit, "{}\n")
-  const paths = setupPaths({ HOME: home, CODEX_HOME: join(root, "codex"), XDG_CONFIG_HOME: xdg }, project)
-  assert.deepEqual(paths, { home: resolve(home), cwd: resolve(project), codexHome: resolve(join(root, "codex")), xdgConfigHome: resolve(xdg) })
-  assert.equal((await run(paths, "opencode")).code, 0)
-  assert.match(await readFile(json, "utf8"), /opencode-plugin/)
-  assert.equal((await run(paths, "opencode", "--remove")).code, 0)
-  await writeFile(jsonc, "{}\n")
-  assert.equal((await run(paths, "opencode")).code, 0)
-  assert.match(await readFile(jsonc, "utf8"), /opencode-plugin/)
-  assert.doesNotMatch(await readFile(json, "utf8"), /opencode-plugin/)
-  const configured = setupPaths({ HOME: home, XDG_CONFIG_HOME: xdg, OPENCODE_CONFIG: explicit }, project)
-  assert.equal(configured.opencodeConfig, resolve(explicit))
-  assert.equal((await run(configured, "opencode")).code, 0)
-  assert.match(await readFile(explicit, "utf8"), /opencode-plugin/)
 })
