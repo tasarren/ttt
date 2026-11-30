@@ -119,6 +119,10 @@ test("identity follows TMUX_PANE, never ancestry; a second pane is its own seat;
     return tmux("capture-pane", "-p", "-J", "-t", panes["B"]!)
   }, (text) => /ttt needs a registered tmux pane/.test(text))
   const second = await tmux("split-window", "-t", "work:A", "-P", "-F", "#{pane_id}", "sh")
+  // A refused send from the fresh pane never stamps it; only its first committed send does.
+  await tmux("send-keys", "-t", second, `TTT_HOME=${home} "${process.execPath}" "${BIN}" send ZZZ -- x; echo refused-done`, "Enter")
+  await until(async() => tmux("capture-pane", "-p", "-J", "-t", second), (text) => /^refused-done/m.test(text))
+  assert.equal(await option(second, "@ttt_agent"), "", "a refused command never stamps the seat")
   await tmux("send-keys", "-t", second, `TTT_HOME=${home} "${process.execPath}" "${BIN}" send B --no-reply -- pane probe`, "Enter")
   await until(async() => option(second, "@ttt_agent"), (name) => name === "A-2")
   assert.equal(await option(panes["A"]!, "@ttt_agent"), "A")

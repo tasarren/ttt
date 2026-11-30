@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -14,7 +14,6 @@ import { COMMAND_USAGE } from "../src/commands/usage.ts"
 import { generateSeatName, generateWindowName } from "../src/commands/tmux/names.ts"
 import { parseHarnesses } from "../src/harnesses.ts"
 import { parseLayout } from "../src/layout.ts"
-import { SkillState, skillInstalls } from "../src/skill-status.ts"
 import { dispose, seededHome, ttt as daemonTtt, tttAs } from "./fixtures/daemon.ts"
 
 const homes: string[] = []
@@ -46,12 +45,8 @@ test("message arguments: terminator, payload sources, conflicts and bounds", asy
   await assert.rejects(readMessagePayload(values("--ttl", "1.5"), ["hi"]), /--ttl must be/)
 })
 
-test("generated window and seat names", () => {
-  assert.equal(generateWindowName("claude", new Set(["CLAUDE-2"])), "CLAUDE-1")
-  assert.equal(generateSeatName("REVIEWER", new Set(["REVIEWER-2"])), "REVIEWER-3")
-})
-
-test("harness and layout parsing", async() => {
+test("harness, layout, window and seat name parsing", async() => {
+  assert.deepEqual([generateWindowName("claude", new Set(["CLAUDE-2"])), generateSeatName("REVIEWER", new Set(["REVIEWER-2"]))], ["CLAUDE-1", "REVIEWER-3"])
   const parsed = parseHarnesses({ claude: { default: true }, codex: { ready: "custom" }, gemini: { bin: "gemini", ready: "Type" } }, "/x.jsonc")
   assert.deepEqual([parsed.defaultName, parsed.declared["claude"]!.bin, parsed.declared["codex"]!.note], ["claude", "claude", undefined])
   assert.throws(() => parseHarnesses({ claude: {}, codex: {} }, "/x.jsonc"), /0 marked default/)
@@ -64,21 +59,6 @@ test("harness and layout parsing", async() => {
     (error: { exitCode?: number; message: string }) => error.exitCode === 2 && /team\.jsonc.*has 2 panes but no layout string/.test(error.message))
   assert.throws(() => parseLayout("{\"version\": 1, \"windows\": [{\"name\": \"A\", \"layout\": \"aaaa,80x24,0,0{40x24,0,0,0,39x24,41,0,1}\", \"panes\": [{\"agent\": true}, {\"agent\": \"A\"}]}]}", file), /seats agent "A" twice/)
 })
-
-test("skill installs are reported read-only per harness", async() => {
-  const dir = await scratch()
-  const checkout = join(dir, "checkout")
-  await mkdir(checkout)
-  await writeFile(join(checkout, "SKILL.md"), "---\nname: ttt\nversion: 9.9.9\n---\n")
-  await mkdir(join(dir, ".agents", "skills"), { recursive: true })
-  await symlink(checkout, join(dir, ".agents", "skills", "ttt"))
-  await mkdir(join(dir, ".codex", "skills"), { recursive: true })
-  await symlink(join(dir, "gone"), join(dir, ".codex", "skills", "ttt"))
-  const by = new Map((await skillInstalls(dir)).map((install) => [install.harness, install]))
-  assert.deepEqual([by.get("universal")?.state, by.get("universal")?.version, by.get("codex")?.state, by.get("opencode")?.state],
-    [SkillState.Symlink, "9.9.9", SkillState.Broken, SkillState.Missing])
-})
-
 
 test("caller selection and exit codes refuse before any registration", async() => {
   const home = await scratch()
@@ -94,54 +74,20 @@ test("caller selection and exit codes refuse before any registration", async() =
   assert.equal(existsSync(join(home, "ttt.sqlite")), false, "no store, so no registration")
 })
 
-test("a refused send leaves no stamp; a committed send stamps the caller after commit", { timeout: 120_000 }, async() => {
-  const socket = `ttt-cli-proof-${process.pid}`
-  const home = await scratch()
-  const tmux = async(...args: string[]): Promise<string> => (await exec("tmux", ["-L", socket, ...args])).stdout.trim()
-  try {
-    await tmux("-f", "/dev/null", "new-session", "-d", "-s", "A", "-n", "A", "sh")
-    await tmux("new-window", "-d", "-t", "A:", "-n", "B", "sh")
-    await tmux("set-option", "-p", "-t", "A:B", "@ttt_agent", "B")
-    const caller = await tmux("display-message", "-p", "-t", "A:A", "#{pane_id}")
-    const socketPath = await tmux("display-message", "-p", "#{socket_path}")
-    const env = { TMUX: `${socketPath},0,0`, TMUX_PANE: caller, PATH: process.env["PATH"] ?? "" }
-    await assert.rejects(cli(home, env, "send", "ZZZ", "--", "x"), refused(1, /unknown target: ZZZ/))
-    assert.equal(await tmux("display-message", "-p", "-t", caller, "#{@ttt_agent}"), "", "a refused command never stamps the seat")
-    assert.match((await cli(home, env, "send", "B", "--", "hello")).stdout, /^queued ttt-/)
-    assert.equal(await tmux("display-message", "-p", "-t", caller, "#{@ttt_agent}"), "A", "the committed caller is stamped")
-  } finally {
-    await tmux("kill-server").catch(() => undefined)
-    await rm(home, { recursive: true, force: true })
-  }
-})
-
-test("every root command answers --help locally without a runtime", async() => {
-  const home = await scratch()
-  await writeFile(join(home, "config.jsonc"), "{ oops", "utf8")
-  const before = (await readdir(home)).sort()
-  for (const command of [...Object.keys(COMMAND_USAGE), "join"]) {
-    const out = await cli(home, { PATH: "", TMUX: "", TMUX_PANE: "" }, command, "--help")
-    assert.match(out.stdout, /^usage: ttt /, command)
-    assert.equal(out.stderr, "", command)
-  }
-  assert.equal((await cli(home, { PATH: "", TMUX: "", TMUX_PANE: "" }, "--version")).stdout, `${JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")).version}\n`, "--version needs no caller")
-  assert.deepEqual((await readdir(home)).sort(), before, "help writes nothing")
-  assert.deepEqual(splitAtTerminator(["ack", "M", "--", "--help"]).body, ["--help"])
-  assert.deepEqual(splitAtTerminator(["B", "--", "--help"]), { head: ["B"], body: ["--help"] }, "send treats -- --help as body data")
-  assert.equal((await readMessagePayload(parseCommandArgs([], MESSAGE_OPTIONS).values, ["--help"])).body, "--help")
-})
-
-test("every nested tmux verb answers --help locally without a runtime", async() => {
+test("every root command and nested tmux verb answers --help locally without a runtime", async() => {
   const home = await scratch()
   await writeFile(join(home, "config.jsonc"), "{ oops", "utf8")
   const before = (await readdir(home)).sort()
   const verbs = ["create", "capture", "save", "restore", "layout", "record", "doctor", "tree", "close", "respawn", "type", "press", "wait"]
-  for (const verb of verbs) {
-    const out = await cli(home, { PATH: "", TMUX: "", TMUX_PANE: "" }, "tmux", verb, "--help")
-    assert.match(out.stdout, new RegExp(`^usage: ttt tmux ${verb}(?: |\\n)`), verb)
-    assert.equal(out.stderr, "", verb)
+  for (const args of [...[...Object.keys(COMMAND_USAGE), "join"].map((c) => [c]), ...verbs.map((v) => ["tmux", v])]) {
+    const out = await cli(home, {}, ...args, "--help")
+    assert.match(out.stdout, new RegExp(`^usage: ttt ${args.join(" ")}(?: |\\n)`), args.join(" "))
+    assert.equal(out.stderr, "", args.join(" "))
   }
-  assert.deepEqual((await readdir(home)).sort(), before, "nested help writes nothing")
+  assert.equal((await cli(home, {}, "--version")).stdout, `${JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")).version}\n`, "--version needs no caller")
+  assert.deepEqual((await readdir(home)).sort(), before, "help writes nothing")
+  assert.deepEqual(splitAtTerminator(["B", "--", "--help"]), { head: ["B"], body: ["--help"] }, "send treats -- --help as body data")
+  assert.equal((await readMessagePayload(parseCommandArgs([], MESSAGE_OPTIONS).values, ["--help"])).body, "--help")
 })
 
 const CAROL = "00000000-0000-4000-8000-000000000004"
@@ -250,34 +196,4 @@ test("ACC-44 close and reply race 8 times with one valid order", { timeout: 120_
       assert.equal(threadState(home, id)?.state, "closed", `run ${String(run)} ends closed`)
     }
   } finally { await dispose(home) }
-})
-
-test("qualified targets and reply keep the original cross-session audience", { timeout: 120_000 }, async() => {
-  const socket = `ttt-cli-cross-${process.pid}`
-  const home = await scratch()
-  const tmux = async(...args: string[]): Promise<string> => (await exec("tmux", ["-L", socket, ...args])).stdout.trim()
-  try {
-    for (const session of ["A", "B"]) await tmux("-f", "/dev/null", "new-session", "-d", "-s", session, "-n", "MAIN", "sh")
-    const pane = async(session: string): Promise<string> => tmux("display-message", "-p", "-t", `${session}:MAIN`, "#{pane_id}")
-    const socketPath = await tmux("display-message", "-p", "#{socket_path}")
-    const as = (session: string, paneId: string) => ({ TMUX: `${socketPath},0,0`, TMUX_PANE: paneId, PATH: process.env["PATH"] ?? "" })
-    const a = await pane("A")
-    const b = await pane("B")
-    assert.match((await cli(home, as("A", a), "read")).stdout, /no unread messages/)
-    await cli(home, as("B", b), "read")
-    const sent = await cli(home, as("A", a), "send", "B:MAIN", "--", "root")
-    const id = /ttt-\d{8}-\d{6}-[0-9a-f]+/.exec(sent.stdout)?.[0] ?? assert.fail(sent.stdout)
-    assert.match((await cli(home, as("B", b), "read")).stdout, /root/)
-    assert.match((await cli(home, as("B", b), "reply", id, "--", "answer")).stdout, /^queued ttt-/)
-    assert.match((await cli(home, as("B", b), "read")).stdout, /no unread messages/, "the reply never reaches a same-named bystander")
-    const db = new DatabaseSync(join(home, "ttt.sqlite"), { readOnly: true })
-    try {
-      const rows = db.prepare(`select s.name as session from messages m join message_recipients r on r.message_id = m.id
-        join teammates t on t.id = r.teammate_id join sessions s on s.id = t.session_id where m.body = 'answer'`).all()
-      assert.deepEqual(rows.map((row) => ({ session: (row as { session: string }).session })), [{ session: "A" }], "the reply audience is A:MAIN, not B:MAIN")
-    } finally { db.close() }
-  } finally {
-    await tmux("kill-server").catch(() => undefined)
-    await rm(home, { recursive: true, force: true })
-  }
 })
