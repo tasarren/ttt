@@ -110,8 +110,8 @@ const QUEUED_WAKE_MAX_ATTEMPTS = 5
 /** Batch windows from the daemon's validated settings; a teammate name override wins over the default. */
 export type DeliveryWindows = { seconds: number; overrides: Record<string, number> }
 export type DeliveryJob =
-  /** `panes`: tmux delivery is on; `wake`: chats with a stored route are woken (REQ-34, REQ-40). */
-  | { op: "claim"; windows: DeliveryWindows; recipients: number; panes: boolean; wake: boolean }
+  /** `panes`: tmux delivery is on; `wake`: chats with a stored route are woken (REQ-34, REQ-40). `cooldowns` maps recipientId to normal cooldown end epoch ms. */
+  | { op: "claim"; windows: DeliveryWindows; cooldowns?: Record<string, number>; recipients: number; panes: boolean; wake: boolean }
   /** Recheck a claimed attempt against `targetBindingId` before wake or paste: drop terminal rows, release wait-covered rows without retry penalty, rebuild eligible summary and fresh route. */
   | { op: "recheck"; token: string; bindingId: string; targetBindingId?: string }
   | { op: "finish"; token: string; bindingId: string; targetBindingId?: string; accepted: string[]; rest: "retry" | "drop"; queued?: { externalId: string; registration: string } }
@@ -136,7 +136,7 @@ type StaleWake = { token: string; bindingId: string; externalId: string; registr
  * `bindingId` is the chat binding when `wake` is set, else the pane binding; `paneBindingId` always carries the pane binding when present.
  */
 export type DeliveryAttempt = {
-  token: string; bindingId: string; paneBindingId: string | null; descriptor: string | null; wake: DeliveryWake | null; recipient: string; urgent: boolean
+  token: string; bindingId: string; paneBindingId: string | null; descriptor: string | null; wake: DeliveryWake | null; recipientId: string; recipient: string; urgent: boolean
   refs: string[]; senders: { name: string; count: number }[]; unreadTotal: number
 }
 export type DeliveryResult =
@@ -217,9 +217,11 @@ function claim(tx: BoardTransaction, job: Extract<DeliveryJob, { op: "claim" }>,
   const attempts: DeliveryAttempt[] = []
   let nextMs: number | null = expiry
   for (const c of candidates) {
-    const windowMs = (job.windows.overrides[c.name] ?? job.windows.seconds) * 1000
-    // Due = original batch (+ window for normal work); a pending retry time also has to pass.
-    const ready = sql`max(d.batch_ms + case d.priority when 'urgent' then 0 else ${windowMs} end, coalesce(d.retry_ms, 0))`
+    const windowSeconds = Object.hasOwn(job.windows.overrides, c.name) ? job.windows.overrides[c.name]! : job.windows.seconds
+    const windowMs = windowSeconds * 1000
+    const cooldownUntil = job.cooldowns !== undefined && Object.hasOwn(job.cooldowns, c.recipient_id) ? job.cooldowns[c.recipient_id]! : 0
+    // Due = max(original batch + window, retry due, cooldown end) for normal work; urgent bypasses batch and cooldown.
+    const ready = sql`max(d.batch_ms + case d.priority when 'urgent' then 0 else ${windowMs} end, coalesce(d.retry_ms, 0), case d.priority when 'urgent' then 0 else ${cooldownUntil} end)`
     const rows = tx.all<{ id: string; urgent: number; sender: string; ready: number; covered: number }>(sql`select m.id,
       d.priority='urgent' as urgent, s.name as sender, ${ready} as ready, ${coverage(tx, c.recipient_id, context)} as covered
       from deliveries d join receipts r on r.message_id=d.message_id and r.recipient_id=d.recipient_id
@@ -240,7 +242,7 @@ function claim(tx: BoardTransaction, job: Extract<DeliveryJob, { op: "claim" }>,
     tx.run(sql`update deliveries set token=${token}, binding_id=${bindingId} where recipient_id=${c.recipient_id}
       and message_id in (select value from json_each(${JSON.stringify(due.map((row) => row.id))}))`)
     const wake = c.chat_id === null ? null : { kind: c.kind!, chat: c.chat!, route: c.route! }
-    attempts.push({ token, bindingId, paneBindingId: c.pane_id, descriptor: c.descriptor, wake, recipient: c.name, ...attemptSummary(tx, c.recipient_id, due, now) })
+    attempts.push({ token, bindingId, paneBindingId: c.pane_id, descriptor: c.descriptor, wake, recipientId: c.recipient_id, recipient: c.name, ...attemptSummary(tx, c.recipient_id, due, now) })
   }
   return { result: { op: "claim", attempts, nextMs }, changed: settled > 0 || removed > 0 || attempts.length > 0 }
 }

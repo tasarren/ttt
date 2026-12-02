@@ -22,6 +22,11 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 - Antigravity busy skips now clear pending delivery work without marking `notified_at`, and the Antigravity
   hook clears its `.last` dedup hash when no eligible mail remains so unread mail hidden by a temporary wait
   becomes visible again once the wait ends.
+- Added independent `notifyCooldownSeconds` (default `20`) and `notifyCooldownOverrides` (default `{}`)
+  beside `notifySeconds`/`notifyOverrides`: normal delivery schedules at the latest of batch delay, retry
+  due time, and per-recipient-ID cooldown end; `0` disables only cooldown; urgent mail, refusals, retries,
+  GUI drops, and Antigravity busy skips never advance cooldown; rebinding preserves the clock and daemon
+  restart clears it.
 
 ## [0.2.4] - 2026-11-24
 

@@ -104,6 +104,8 @@ type SchedulerOptions = {
   /** Runs one delivery job on the writer with daemon-stamped live sockets and clock. */
   post: (job: DeliveryJob) => Promise<DeliveryResult>
   windows: DeliveryWindows
+  /** Per-recipient-ID cooldown after an accepted normal notice (DEC-172); cleared on daemon restart. */
+  cooldown: DeliveryWindows
   /** `tmux.enabled`: paste into pane seats. */
   panes: boolean
   /** `wake.enabled`: wake routed chats first (REQ-34, REQ-40). */
@@ -135,6 +137,8 @@ export class DeliveryScheduler {
   private again = false
   /** Last wake failure per chat binding: REQ-38 logs a repeated failure once until a wake accepts again. */
   private readonly failing = new Map<string, string>()
+  /** In-memory cooldown end epoch ms per recipient ID (DEC-172); cleared only on daemon restart. */
+  private readonly cooldownUntil = new Map<string, number>()
 
   constructor(options: SchedulerOptions) {
     this.options = options
@@ -172,7 +176,13 @@ export class DeliveryScheduler {
       warn(`withdrawing read wakes failed: ${errorMessage(error)}`)
       return null
     })
-    const result = await this.options.post({ op: "claim", windows: this.options.windows, recipients: DELIVERY_RECIPIENT_LIMIT - this.attempts.size,
+    const nowMs = Date.now()
+    const cooldowns = Object.create(null) as Record<string, number>
+    for (const [id, until] of this.cooldownUntil) {
+      if (until <= nowMs) this.cooldownUntil.delete(id)
+      else cooldowns[id] = until
+    }
+    const result = await this.options.post({ op: "claim", windows: this.options.windows, cooldowns, recipients: DELIVERY_RECIPIENT_LIMIT - this.attempts.size,
       panes: this.options.panes, wake: this.options.wake })
     if (result.op !== "claim" || this.stopping.signal.aborted) return
     clearTimeout(this.timer)
@@ -223,6 +233,15 @@ export class DeliveryScheduler {
     return { ...attempt, ...checked.attempt }
   }
 
+  /** Record an accepted normal notice's cooldown clock by recipient ID synchronously before finish; urgent never sets or resets it. */
+  private recordNormalCooldown(attempt: DeliveryAttempt): void {
+    if (attempt.urgent) return
+    const seconds = Object.hasOwn(this.options.cooldown.overrides, attempt.recipient)
+      ? this.options.cooldown.overrides[attempt.recipient]!
+      : this.options.cooldown.seconds
+    if (seconds > 0) this.cooldownUntil.set(attempt.recipientId, Date.now() + seconds * 1000)
+  }
+
   private async attempt(initial: DeliveryAttempt): Promise<void> {
     let current = initial
     const finish = async(accepted: string[], rest: "retry" | "drop", queued?: { externalId: string; registration: string }, targetBindingId?: string): Promise<void> => {
@@ -237,8 +256,9 @@ export class DeliveryScheduler {
       try {
         const outcome = await wakeChat(wake, noticeText(current), current.urgent, current.token, AbortSignal.any([this.stopping.signal, AbortSignal.timeout(WAKE_TIMEOUT_MS)]))
         this.failing.delete(current.bindingId)
-        // Antigravity busy skip is not acceptance: drop pending work without marking notified_at.
+        // Antigravity busy skip is not acceptance: drop pending work without marking notified_at or starting cooldown.
         if (outcome.kind === "skipped") { await finish([], "drop"); return }
+        this.recordNormalCooldown(current)
         await finish(current.refs, "drop", outcome.queued)
         return
       } catch(error) {
@@ -270,6 +290,7 @@ export class DeliveryScheduler {
       if (fresh === null) return
       current = fresh
       await delivery.paste(prepared.evidence.pane.id, noticeText(current), deliverSignal)
+      this.recordNormalCooldown(current)
       await finish(current.refs, "drop", undefined, paneBindingId)
     } catch(error) {
       // An aborted or failed paste may still have landed: retry keeps the original batch time.

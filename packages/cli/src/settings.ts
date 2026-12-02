@@ -4,8 +4,8 @@ import { link, open, readFile, unlink } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 
-import { parse, printParseErrorCode } from "jsonc-parser"
-import type { ParseError } from "jsonc-parser"
+import { parseTree, printParseErrorCode } from "jsonc-parser"
+import type { Node, ParseError } from "jsonc-parser"
 import { DEFAULT_TMUX_OPTIONS } from "@ttt/tmux"
 import type { TmuxOptions } from "@ttt/tmux"
 import { assertName, canonicalJson, isErrno } from "@ttt/board"
@@ -19,8 +19,12 @@ import { CONTROL_LIMIT } from "./protocol.ts"
 /** Daemon-owned runtime settings loaded once at startup from `config.jsonc` or `config.json`. */
 export interface RuntimeSettings {
   notifySeconds: number
-  /** Per-window batching windows; a missing name falls back to `notifySeconds`. */
+  /** Per-teammate batching windows (exact case-sensitive name); a missing name falls back to `notifySeconds`. */
   notifyOverrides: Record<string, number>
+  /** Minimum gap in seconds after an accepted normal delivery to a recipient; 0 disables only cooldown. */
+  notifyCooldownSeconds: number
+  /** Per-teammate cooldown gaps (exact case-sensitive name); a missing name falls back to `notifyCooldownSeconds`. */
+  notifyCooldownOverrides: Record<string, number>
   readMax: number
   /** `ttt threads --state stale` threshold in minutes; 0 disables the stale filter and mark. */
   staleMinutes: number
@@ -113,10 +117,16 @@ export function daemonHome(env: NodeJS.ProcessEnv = process.env): string {
   return env["TTT_HOME"] ?? join(homedir(), ".ttt")
 }
 
+function copyOverrides(source: Record<string, number>): Record<string, number> {
+  return Object.assign(Object.create(null) as Record<string, number>, source)
+}
+
 function defaultRuntimeSettings(): RuntimeSettings {
   return {
     notifySeconds: 20,
-    notifyOverrides: {},
+    notifyOverrides: copyOverrides({}),
+    notifyCooldownSeconds: 20,
+    notifyCooldownOverrides: copyOverrides({}),
     readMax: 10,
     staleMinutes: 15,
     wait: { seconds: 120, maxSeconds: 300, maxIdle: 5 },
@@ -140,7 +150,9 @@ export function serializeRuntimeSettings(settings: RuntimeSettings): SerializedR
   }
   return {
     notifySeconds: settings.notifySeconds,
-    notifyOverrides: { ...settings.notifyOverrides },
+    notifyOverrides: copyOverrides(settings.notifyOverrides),
+    notifyCooldownSeconds: settings.notifyCooldownSeconds,
+    notifyCooldownOverrides: copyOverrides(settings.notifyCooldownOverrides),
     readMax: settings.readMax,
     staleMinutes: settings.staleMinutes,
     wait: { ...settings.wait },
@@ -155,7 +167,7 @@ function settingsSections(raw: unknown, file: string): {
   root: Record<string, unknown>; wait: Record<string, unknown>; capture: Record<string, unknown>
   tmux: Record<string, unknown>; wake: Record<string, unknown>
 } {
-  const root = section(raw, file, "settings", ["notifySeconds", "notifyOverrides", "readMax", "staleMinutes", "wait", "capture", "tmux", "harnesses", "wake"])
+  const root = section(raw, file, "settings", ["notifySeconds", "notifyOverrides", "notifyCooldownSeconds", "notifyCooldownOverrides", "readMax", "staleMinutes", "wait", "capture", "tmux", "harnesses", "wake"])
   const wait = section(root["wait"], file, "wait", ["seconds", "maxSeconds", "maxIdle"])
   const capture = section(root["capture"], file, "capture", ["lines", "maxLines"])
   const tmux = section(root["tmux"], file, "tmux", ["enabled", "inputSettleMs", "postPasteMs", "enterPresses", "postSendMs", "badges"])
@@ -207,7 +219,9 @@ export function parseSerializedRuntimeSettings(raw: unknown): SerializedRuntimeS
   if (typeof harnesses["source"] !== "string") throw new CliError(`${file}: invalid harnesses.source`, 4)
   return {
     notifySeconds: reqInt(root["notifySeconds"], "notifySeconds", 0, MAX_SECONDS),
-    notifyOverrides: notifyOverrides(root["notifyOverrides"], file),
+    notifyOverrides: timingOverrides(root["notifyOverrides"], file, "notifyOverrides"),
+    notifyCooldownSeconds: reqInt(root["notifyCooldownSeconds"], "notifyCooldownSeconds", 0, MAX_SECONDS),
+    notifyCooldownOverrides: timingOverrides(root["notifyCooldownOverrides"], file, "notifyCooldownOverrides"),
     readMax: reqInt(root["readMax"], "readMax", 1, 1000),
     staleMinutes: reqInt(root["staleMinutes"], "staleMinutes", 0, MAX_SECONDS),
     wait: {
@@ -245,7 +259,9 @@ export function deserializeRuntimeSettings(raw: SerializedRuntimeSettings): Runt
   }
   return {
     notifySeconds: raw.notifySeconds,
-    notifyOverrides: { ...raw.notifyOverrides },
+    notifyOverrides: copyOverrides(raw.notifyOverrides),
+    notifyCooldownSeconds: raw.notifyCooldownSeconds,
+    notifyCooldownOverrides: copyOverrides(raw.notifyCooldownOverrides),
     readMax: raw.readMax,
     staleMinutes: raw.staleMinutes,
     wait: { ...raw.wait },
@@ -260,6 +276,7 @@ function configRevisionOf(serialized: SerializedRuntimeSettings): string {
   const declared = Object.fromEntries(Object.entries(serialized.harnesses.declared).map(([name, preset]) => [name,
     { bin: preset.bin, ready: preset.ready, limited: preset.limited ?? null }]))
   const effective = { notifySeconds: serialized.notifySeconds, notifyOverrides: serialized.notifyOverrides,
+    notifyCooldownSeconds: serialized.notifyCooldownSeconds, notifyCooldownOverrides: serialized.notifyCooldownOverrides,
     readMax: serialized.readMax, staleMinutes: serialized.staleMinutes, wait: serialized.wait, capture: serialized.capture,
     tmux: serialized.tmux, wake: serialized.wake, harnesses: { declared, defaultName: serialized.harnesses.defaultName } }
   return createHash("sha256").update(canonicalJson(effective)).digest("hex")
@@ -315,9 +332,23 @@ async function readConfigFile(home: string): Promise<{ file: string; text: strin
   return undefined
 }
 
+/** Materialize a jsonc-parser AST into null-prototype objects so legal keys like `__proto__` and `constructor` stay own properties. */
+function jsoncValue(node: Node | undefined): unknown {
+  if (node === undefined) return undefined
+  if (node.type === "array") return (node.children ?? []).map(jsoncValue)
+  if (node.type !== "object") return node.value
+  const out = Object.create(null) as Record<string, unknown>
+  for (const prop of node.children ?? []) {
+    if (prop.children?.[0] !== undefined && prop.children[1] !== undefined) {
+      out[String(prop.children[0].value)] = jsoncValue(prop.children[1])
+    }
+  }
+  return out
+}
+
 function applySettings(defaults: RuntimeSettings, file: string, text: string): RuntimeSettings {
   const errors: ParseError[] = []
-  const raw: unknown = parse(text, errors, { allowTrailingComma: true })
+  const raw: unknown = jsoncValue(parseTree(text, errors, { allowTrailingComma: true }))
   if (errors[0]) {
     throw new CliError(`${file}: ${printParseErrorCode(errors[0].error)} at offset ${errors[0].offset}`, 2)
   }
@@ -345,7 +376,9 @@ function applySettings(defaults: RuntimeSettings, file: string, text: string): R
 
   return {
     notifySeconds: int(root["notifySeconds"], "notifySeconds", defaults.notifySeconds, MAX_SECONDS),
-    notifyOverrides: notifyOverrides(root["notifyOverrides"], file),
+    notifyOverrides: timingOverrides(root["notifyOverrides"], file, "notifyOverrides"),
+    notifyCooldownSeconds: int(root["notifyCooldownSeconds"], "notifyCooldownSeconds", defaults.notifyCooldownSeconds, MAX_SECONDS),
+    notifyCooldownOverrides: timingOverrides(root["notifyCooldownOverrides"], file, "notifyCooldownOverrides"),
     readMax: atLeastOne(root["readMax"], "readMax", defaults.readMax, 1000),
     staleMinutes: positiveInt(root["staleMinutes"], file, "staleMinutes", defaults.staleMinutes, MAX_SECONDS),
     wait: {
@@ -386,16 +419,16 @@ function positiveInt(value: unknown, file: string, path: string, fallback: numbe
   return value
 }
 
-/** Per-window batching windows. Keys are window names, values are non-negative seconds. */
-function notifyOverrides(value: unknown, file: string): Record<string, number> {
-  if (value === undefined) return {}
+/** Per-teammate timing overrides. Keys are exact case-sensitive teammate names, values are non-negative seconds. */
+function timingOverrides(value: unknown, file: string, path: string): Record<string, number> {
+  if (value === undefined) return copyOverrides({})
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new CliError(`${file}: notifyOverrides must be an object`, 2)
+    throw new CliError(`${file}: ${path} must be an object`, 2)
   }
-  const overrides: Record<string, number> = {}
+  const overrides = Object.create(null) as Record<string, number>
   for (const [name, seconds] of Object.entries(value)) {
-    checkName(() => { assertName(name, "notifyOverrides window name") }, file)
-    overrides[name] = positiveInt(seconds, file, `notifyOverrides.${name}`, 0, MAX_SECONDS)
+    checkName(() => { assertName(name, `${path} teammate name`) }, file)
+    overrides[name] = positiveInt(seconds, file, `${path}.${name}`, 0, MAX_SECONDS)
   }
   return overrides
 }
@@ -452,7 +485,7 @@ export async function copyLegacySettings(home: string): Promise<LegacyConfigCopy
   let raw: unknown
   try {
     const errors: ParseError[] = []
-    raw = parse(text, errors, { allowTrailingComma: true })
+    raw = jsoncValue(parseTree(text, errors, { allowTrailingComma: true }))
     if (errors[0]) throw new CliError(`${file}: ${printParseErrorCode(errors[0].error)} at offset ${errors[0].offset}`, 2)
   } catch(error) {
     return { published: null, copied: [], skipped: [{ key: "*", reason: `unreadable old settings: ${errorMessage(error)}` }], stagingCleanupFailure: null }

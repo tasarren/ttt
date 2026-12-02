@@ -567,7 +567,9 @@ vocabulary (agent, seat, scratch name) is stated in
 {
   // seconds a normal message waits for company before the recipient is notified
   "notifySeconds": 20,
-  "notifyOverrides": {},                  // per-window batching windows, e.g. { "WATCHER": 10 }
+  "notifyOverrides": {},                  // per-teammate batching windows, e.g. { "WATCHER": 10 }
+  "notifyCooldownSeconds": 20,            // minimum gap after an accepted normal notice; 0 disables cooldown
+  "notifyCooldownOverrides": {},          // per-teammate cooldown gaps, e.g. { "Bob": 0 }
   "readMax": 10,
   "staleMinutes": 15,     // ttt threads marks a thread stale after this quiet time; 0 disables
   "capture": { "lines": 40, "maxLines": 500 },
@@ -596,8 +598,10 @@ vocabulary (agent, seat, scratch name) is stated in
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `notifySeconds` | integer | `20` | Batching window for normal messages. |
-| `notifyOverrides` | object | `{}` | Per-window batching windows (`{ NAME: seconds }`), else `notifySeconds`. |
+| `notifySeconds` | integer >= 0 | `20` | Batching delay for normal messages from the first pending normal message in a batch. |
+| `notifyOverrides` | object | `{}` | Per-teammate batching delays (`{ NAME: seconds }`, exact case-sensitive name), else `notifySeconds`. |
+| `notifyCooldownSeconds` | integer >= 0 | `20` | Minimum gap after an accepted normal notice per recipient ID (cleared on daemon restart); `0` disables only cooldown. |
+| `notifyCooldownOverrides` | object | `{}` | Per-teammate cooldown gaps (`{ NAME: seconds }`, exact case-sensitive name), else `notifyCooldownSeconds`. |
 | `readMax` | integer 1–1,000 | `10` | Default `--max` for `ttt read` and `ttt threads`. |
 | `staleMinutes` | integer >= 0 | `15` | `ttt threads` marks a thread stale after this many minutes without a message; `0` disables. Delivery never reads it. |
 | `capture.lines` | integer >= 1 | `40` | Default `--lines` for `ttt tmux capture`. |

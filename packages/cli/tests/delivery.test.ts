@@ -66,7 +66,7 @@ function bind(db: DatabaseSync, teammate: string, kind: string, descriptor: stri
 
 /** Fast pacing config plus Alice bound to `pane`; returns a DB handle the caller closes. */
 async function bindAlice(home: string, tmux: Tmux, paneId: string): Promise<DatabaseSync> {
-  await writeFile(join(home, "config.json"), JSON.stringify({ notifySeconds: 1, tmux: PACING }))
+  await writeFile(join(home, "config.json"), JSON.stringify({ notifySeconds: 1, notifyCooldownSeconds: 0, tmux: PACING }))
   const db = new DatabaseSync(join(home, "ttt.sqlite"))
   bind(db, ALICE.teammateId, "tmux", await seatOf(tmux, paneId))
   return db
@@ -270,14 +270,14 @@ test("ACC-27 busy seat: urgent skips quiet, normal waits out the 15 s quiet cap,
 test("ACC-62/63/66 a routed chat is woken instead of pasted; a refusal logs once and falls back to the pane; wake.enabled false pastes", async() => {
   const { home, incarnation } = await seededHome()
   const { socket, tmux, a, b } = await twinServer("wake")
-  const requests: { method?: string | undefined; url: string; auth: string; body: { id: string; text: string; delivery: string } }[] = []
+  const requests: { method?: string | undefined; url: string; auth: string; at: number; body: { id: string; text: string; delivery: string } }[] = []
   let answer = 200
   const held = { hold: "" as "" | "POST" | "DELETE", release: null as (() => void) | null }
   const service = createServer((req, res) => {
     let text = ""
     req.on("data", (chunk: Buffer) => { text += chunk.toString() })
     req.on("end", () => {
-      requests.push({ ...(req.method === "POST" ? {} : { method: req.method }), url: req.url ?? "", auth: req.headers.authorization ?? "", body: JSON.parse(text || "{}") as never })
+      requests.push({ ...(req.method === "POST" ? {} : { method: req.method }), url: req.url ?? "", auth: req.headers.authorization ?? "", at: Date.now(), body: JSON.parse(text || "{}") as never })
       if (req.method === held.hold) { held.release = () => { res.statusCode = answer; res.end() }; return }
       res.statusCode = answer; res.end()
     })
@@ -418,12 +418,44 @@ test("ACC-62/63/66 a routed chat is woken instead of pasted; a refusal logs once
     // ACC-66: wake off; the routed chat is never called and the pane gets the v0.2.3 paste.
     await rm(join(fake, "fail"))
     await ttt(home, "daemon", "stop")
-    await writeFile(join(home, "config.json"), JSON.stringify({ notifySeconds: 1, wake: { enabled: false }, tmux: PACING }))
+    await writeFile(join(home, "config.json"), JSON.stringify({ notifySeconds: 1, notifyCooldownSeconds: 0, wake: { enabled: false }, tmux: PACING }))
     store = await start(home, incarnation)
     const calls = await readFile(join(fake, "calls"), "utf8")
     await notified(await postTo(ALICE))
     assert.equal(await readFile(join(fake, "calls"), "utf8"), calls)
     assert.equal((await screenOf(socket, a)).match(/ttt: 1 new from Bob/g)?.length, 6, "five refusals and the wake-off send pasted")
+
+    // ACC-73: independent batch delay & per-ID cooldown across same-named sessions, zero cooldown, urgent bypass, rebind and restart.
+    await writeFile(join(home, "config.json"), JSON.stringify({ notifySeconds: 2, notifyOverrides: { Alice: 1 }, notifyCooldownSeconds: 4, notifyCooldownOverrides: { Alice: 4, Bob: 0 }, tmux: PACING }))
+    const s2 = randomUUID(), alice2 = { sessionId: s2, teammateId: randomUUID() }, reg = join(fake, "service.json")
+    db.prepare("insert into sessions (id,name,name_key,created_at) values (?,'S2','s2',?)").run(s2, AT)
+    db.prepare("insert into teammates (id,session_id,name,name_key,origin,created_at) values (?,?,'Alice','alice','native',?)").run(alice2.teammateId, s2, AT)
+    db.exec("update runtime_bindings set active=0 where kind<>'tmux'")
+    for (const [id, c] of [[ALICE.teammateId, "c1"], [alice2.teammateId, "c2"], [BOB.teammateId, "cb"]] as const) bind(db, id, "opencode", c, { registration: reg })
+    answer = 200
+    store = { incarnation, configRevision: status(await ttt(home, "daemon", "restart")).configRevision }
+    const hit = async(c: string, d = "queue", after = 0): Promise<number> => {
+      for (const end = Date.now() + 12_000; Date.now() < end;) {
+        const p = requests.find((r) => r.method === undefined && r.url === `/api/session/${c}/synthetic` && r.body.delivery === d && r.at > after)
+        if (p) return p.at; await sleep(50)
+      }
+      throw new Error(`no ${d} for ${c}`)
+    }
+    await post(home, store, {}, BOB, ALICE); const tA1 = await hit("c1"), follow = await post(home, store, {}, BOB, ALICE)
+    assert.equal((db.prepare("select state from receipts where message_id=?").get(follow) as { state: string }).state, "unread")
+    const tSent = Date.now(); await Promise.all([post(home, store, {}, BOB, alice2), post(home, store, {}, ALICE, BOB)])
+    assert.ok(await hit("c2") - tSent < 2500, "second Alice has an independent clock")
+    const tUrg = Date.now(); await post(home, store, { priority: "urgent" }, BOB, ALICE)
+    assert.ok(await hit("c1", "steer") - tUrg < 1500, "urgent bypasses cooldown without resetting it")
+    chat("opencode", "c1b", { registration: reg }); const tA2 = await hit("c1b")
+    assert.ok(tA2 - tA1 >= 3500 && tA2 - tUrg < 3500, "rebind preserves recipient-ID cooldown without urgent reset")
+    const tB1 = await hit("cb"), tB2 = Date.now(); await post(home, store, {}, ALICE, BOB); const dtB2 = await hit("cb", "queue", tB1) - tB2
+    assert.ok(dtB2 >= 1500 && dtB2 < 3200, "Bob zero cooldown still waits for batch delay")
+    store = { incarnation, configRevision: status(await ttt(home, "daemon", "restart")).configRevision }
+    held.hold = "POST"; const tR = Date.now(); await post(home, store, {}, BOB, ALICE); const releaseRep = await waitHeld()
+    assert.ok(Date.now() - tR < 2500, "restart clears cooldown")
+    chat("opencode", "c1c", { registration: reg }); const tRel = Date.now(); releaseRep()
+    assert.ok(await hit("c1c", "queue", tRel) - tRel >= 3500, "accepted POST before binding replacement still starts cooldown")
     db.close()
   } finally {
     process.env["PATH"] = path

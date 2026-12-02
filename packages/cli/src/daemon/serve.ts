@@ -27,7 +27,8 @@ type WorkerHandle = { worker: Worker; ready: Promise<ApplicationState>; exit: Pr
 function deliveryScheduler(settings: RuntimeSettings, post: (job: DeliveryJob) => Promise<DeliveryResult>): DeliveryScheduler | null {
   if (!settings.tmux.enabled && !settings.wake.enabled) return null
   return new DeliveryScheduler({ post, tmux: settings.tmux, panes: settings.tmux.enabled, wake: settings.wake.enabled,
-    windows: { seconds: settings.notifySeconds, overrides: settings.notifyOverrides } })
+    windows: { seconds: settings.notifySeconds, overrides: settings.notifyOverrides },
+    cooldown: { seconds: settings.notifyCooldownSeconds, overrides: settings.notifyCooldownOverrides } })
 }
 
 /** Owns sockets and worker lifetimes; bootstrap's ownership connection outlives every resource here. */

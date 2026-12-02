@@ -272,8 +272,8 @@ test("ACC-71: daemon owns runtime config, invalid restart preserves owner, valid
     assert.equal(status(await ttt(home, "daemon", "status")).state, "stopped", "show and validate leave daemon stopped")
 
     const initial = status(await ttt(home, "daemon", "start"))
-    const activeShow = JSON.parse((await ttt(home, "config", "show")).stdout) as { source: string; notifySeconds: number; configRevision: string }
-    assert.deepEqual([activeShow.source, activeShow.notifySeconds, activeShow.configRevision], ["active", 20, initial.configRevision])
+    const activeShow = JSON.parse((await ttt(home, "config", "show")).stdout) as { source: string; notifySeconds: number; notifyCooldownSeconds: number; notifyCooldownOverrides: Record<string, number>; configRevision: string }
+    assert.deepEqual([activeShow.source, activeShow.notifySeconds, activeShow.notifyCooldownSeconds, activeShow.notifyCooldownOverrides, activeShow.configRevision], ["active", 20, 20, {}, initial.configRevision])
     const cliBin = new URL("../src/ttt.ts", import.meta.url).pathname
     const staleClient = await loadClientSettings(callerEnv({ ...process.env, TTT_HOME: home }), cliBin)
 
@@ -313,12 +313,13 @@ test("ACC-71: daemon owns runtime config, invalid restart preserves owner, valid
     assert.match(overRestart.stderr, /daemon control limit/)
     assert.equal(status(await ttt(home, "daemon", "status")).instanceId, initial.instanceId)
 
-    await writeFile(join(home, "config.jsonc"), "{ \"notifySeconds\": 45 }\n")
+    await writeFile(join(home, "config.jsonc"), "{ \"notifySeconds\": 45, \"notifyCooldownOverrides\": { \"__proto__\": 7, \"constructor\": 3 } }\n")
     const restarted = status(await ttt(home, "daemon", "restart"))
     assert.notEqual(restarted.instanceId, initial.instanceId)
     assert.notEqual(restarted.configRevision, initial.configRevision)
-    const afterShow = JSON.parse((await ttt(home, "config", "show")).stdout) as { source: string; notifySeconds: number; configRevision: string }
-    assert.deepEqual([afterShow.source, afterShow.notifySeconds, afterShow.configRevision], ["active", 45, restarted.configRevision])
+    const afterShow = JSON.parse((await ttt(home, "config", "show")).stdout) as { source: string; notifySeconds: number; notifyCooldownOverrides: Record<string, number>; configRevision: string }
+    assert.deepEqual([afterShow.source, afterShow.notifySeconds, Object.entries(afterShow.notifyCooldownOverrides), afterShow.configRevision],
+      ["active", 45, [["__proto__", 7], ["constructor", 3]], restarted.configRevision])
 
     // Mid-command owner change: same-socket status verifies the active owner, and stale snapshots refuse before API/records calls.
     const direct = await DaemonConnection.open(home)
