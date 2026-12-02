@@ -381,6 +381,32 @@ export const deliveries = sqliteTable("deliveries", {
   index("deliveries_token").on(t.token),
 ])
 
+/**
+ * Minimal restart-safe metadata for accepted normal wakes the route can withdraw (OpenCode).
+ * Never stores secrets: `registration` is only the original service registration file path used by the POST.
+ * Bounded by TTL, row cap and withdrawal retry cap.
+ */
+export const queuedWakes = sqliteTable("queued_wakes", {
+  token: text("token").primaryKey(),
+  bindingId: text("binding_id").notNull().references(() => runtimeBindings.id),
+  externalId: text("external_id").notNull(),
+  /** Original OpenCode registration file path used by the accepted POST; never URL credentials or password. */
+  registration: text("registration").notNull(),
+  /** Canonical JSON array of referenced message IDs. */
+  refs: text("refs").notNull(),
+  createdAt: text("created_at").notNull(),
+  attempts: integer("attempts").notNull(),
+  retryMs: integer("retry_ms"),
+}, (t) => [
+  check("queued_wakes_key", present(t.token)),
+  check("queued_wakes_external_id", sql`${t.externalId} <> ''`),
+  check("queued_wakes_registration", sql`${t.registration} <> ''`),
+  check("queued_wakes_refs", sql`${t.refs} <> ''`),
+  check("queued_wakes_created_at", stamp(t.createdAt)),
+  check("queued_wakes_numbers", sql`${t.attempts} >= 0 and (${t.retryMs} is null or ${t.retryMs} >= 0)`),
+  index("queued_wakes_created").on(t.createdAt),
+])
+
 /** One completed offline import; exact source evidence remains alongside normalized domain rows. */
 export const importLedger = sqliteTable("import_ledger", {
   id: integer("id").primaryKey(),

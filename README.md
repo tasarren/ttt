@@ -82,7 +82,7 @@ unreachable or incompatible owner is reported, never replaced or killed from a P
 shutdown timeout does not prove the owner stopped. The daemon log lives at `TTT_HOME/logs/daemon.log`.
 
 The internal daemon transport serves versioned mailbox operations and observations with bounded queues,
-exact replay and validated body streams. Its SQLite schema (version 8) has eighteen tables, including an
+exact replay and validated body streams. Its SQLite schema (version 9) has nineteen tables, including an
 offline-import provenance ledger. The `@ttt/migrations` library creates an imported store atomically from
 validated JSON history while preserving source files; `ttt migrate` runs it. See
 [development](docs/development.md) for the library boundaries.
@@ -311,8 +311,8 @@ The [Docker harness lab](.orchestrator/findings/harness-lab.md) verified two idl
 
 | Tested CLI | What wake needs | While the chat is busy |
 |---|---|---|
-| OpenCode 2.2.7 | A registered shared background service that serves the chat. Native wake does not support `--standalone`, `--server`, or a disabled service. | Normal notices queue for the next turn; once that mail is read, the daemon withdraws a notice OpenCode has not delivered yet. Urgent notices steer the running turn. |
-| Codex 0.167.2 | A loaded thread on the shared app-server daemon, with a control socket at `<CODEX_HOME>/app-server-control/app-server-control.sock`. `--no-daemon` is not supported. | Normal notices queue for the next turn. Urgent notices steer the running turn. If `turn/start` fails while the wake attempt is still active, TTT tries to queue the urgent notice. |
+| OpenCode 2.2.7 | A registered shared background service that serves the chat. Native wake does not support `--standalone`, `--server`, or a disabled service. | Normal notices queue for the next turn; once all referenced mail is read, cancelled, superseded or expired, the daemon makes a best-effort, bounded attempt to withdraw a notice OpenCode has not delivered yet (including across daemon restart, with no stored secrets). Urgent notices steer the running turn. |
+| Codex 0.167.2 | A loaded thread on the shared app-server daemon, with a control socket at `<CODEX_HOME>/app-server-control/app-server-control.sock`. `--no-daemon` is not supported. | Normal notices queue for the next turn; TTT cannot withdraw accepted Codex queue entries, so a queued notice can still carry stale text if mail is read before that turn runs. Urgent notices steer the running turn. If `turn/start` fails while the wake attempt is still active, TTT tries to queue the urgent notice. |
 | Antigravity CLI (`agy`), host lab only, not the Docker lab | `ttt setup antigravity` (the `Stop` hook marks an idle chat) and a `ttt join` or any later `ttt` command run by the agent, which saves the agy server address. The daemon runs `~/.gemini/antigravity-cli/bin/agentapi send-message`. | Normal notices go only to an idle chat; a busy chat gets them from its hooks. Urgent notices always go and steer the running turn at its next model call. |
 | Claude Code 2.1.322 | Run `ttt setup claude` to install the wake hooks. If you ran setup before, rerun it in the same scope. Use a trusted workspace with hooks enabled. The chat's `SessionStart` hook must register its wake file. | TTT uses the same hook for normal and urgent notices. In one lab run, both reached a chat during a tool call. TTT does not request steering. |
 
@@ -359,7 +359,7 @@ sequenceDiagram
   end
 ```
 
-On start, the daemon upgrades older stores to schema 8. It keeps chat bindings but does not fill their
+On start, the daemon upgrades older stores to schema 9. It keeps chat bindings but does not fill their
 wake routes. From each existing supported chat, run `ttt join SESSION --name NAME` with its current
 session and teammate name. Use the explicit command again if the route address changes.
 

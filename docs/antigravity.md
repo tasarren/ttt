@@ -28,7 +28,7 @@ flowchart TD
   W --> S[steers a busy chat at its next model call, or starts a turn in an idle one]
   U -- no --> I{antigravity-CHAT.idle exists?}
   I -- yes --> W
-  I -- no --> B[busy chat: daemon accepts, no call]
+  I -- no --> B[busy chat: daemon skips, no call — not accepted]
   B --> P[PreInvocation: notice once as a system message, mid-turn too]
   B --> T[Stop: unseen notice continues the turn once]
   T -- nothing unseen --> D[write antigravity-CHAT.idle]
@@ -38,7 +38,8 @@ flowchart TD
 ```
 
 The hook compares a hash of the notice text with `<TTT_HOME>/wake/antigravity-CHAT.last`. It sends a
-notice only when the text changed. A successful wake removes the idle mark.
+notice only when the text changed, and removes `.last` when no eligible mail remains (read or wait-covered)
+so unread mail becomes visible again once a temporary wait ends. A successful wake removes the idle mark.
 
 ## Route file and secrets
 

@@ -13,6 +13,15 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
   daemon so invalid edits leave the current daemon running. `ttt config show` reports active settings when
   running (`source: "active"`) and disk values when stopped (`source: "disk"`); `ttt config validate` checks
   the disk file without applying it or leaving a daemon running.
+- Delivery now rechecks each claimed batch right before external wake and after tmux quiet wait, dropping
+  read/cancelled/superseded/expired work, releasing live-wait-covered work without retry penalty, and
+  rebuilding partial summaries from still-eligible mail.
+- OpenCode queued normal-wake withdrawal now checks expiry directly (without waiting for settlement) and
+  persists minimal, secret-free withdrawal metadata in SQLite (schema 9, bounded by 24 h TTL, 128-row cap,
+  and 5 withdrawal retries) so queued wakes can still be withdrawn after a daemon restart.
+- Antigravity busy skips now clear pending delivery work without marking `notified_at`, and the Antigravity
+  hook clears its `.last` dedup hash when no eligible mail remains so unread mail hidden by a temporary wait
+  becomes visible again once the wait ends.
 
 ## [0.2.4] - 2026-11-24
 

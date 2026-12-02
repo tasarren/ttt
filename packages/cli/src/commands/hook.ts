@@ -130,6 +130,7 @@ async function antigravity(input: ReturnType<typeof hookInput>, chat: string, bi
   if (!stop) await rm(idle, { force: true })
   const found = await notice("antigravity", chat, binPath, !stop && input.lastUserInput !== "")
   const last = join(folder, `antigravity-${chat}.last`)
+  if (found === "") await rm(last, { force: true })
   const hash = createHash("sha256").update(found).digest("hex")
   const fresh = found !== "" && await readFile(last, "utf8").catch(() => "") !== hash
   if (fresh || stop) await mkdir(folder, { recursive: true })

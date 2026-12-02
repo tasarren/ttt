@@ -6,16 +6,16 @@ import { count, getTableName, sql } from "drizzle-orm"
 import { readMigrationFiles } from "drizzle-orm/migrator"
 import { drizzle } from "drizzle-orm/node-sqlite"
 import type { NodeSQLiteDatabase } from "drizzle-orm/node-sqlite"
-import { deliveries, idleStreaks, importLedger, layouts, mailboxSequences, messageRecipients, messages, operationResultBodies, operationResults, receipts, runtimeBindings, sessionRecords, sessions, storeMeta, teammates, threads, tmuxSessionBindings, waits } from "./schema.ts"
+import { deliveries, idleStreaks, importLedger, layouts, mailboxSequences, messageRecipients, messages, operationResultBodies, operationResults, queuedWakes, receipts, runtimeBindings, sessionRecords, sessions, storeMeta, teammates, threads, tmuxSessionBindings, waits } from "./schema.ts"
 import { array, canonicalJson, choice, digest, messageId, nullable, parseObject, sequence, stamp, text, unique, uuid } from "./operations/boundary.ts"
 import { NAME_RE, UUID_RE } from "./model.ts"
 
 // Store initialization and version authority: .orchestrator/plans/v0.2.1/SPEC.md#exact-m01-declarations.
 
-export const SCHEMA_VERSION = 8
-export const READER_VERSION = 8
+export const SCHEMA_VERSION = 9
+export const READER_VERSION = 9
 /** SHA-256 of the newest packaged migration.sql. Schema version N has applied migrations 1..N in order. */
-export const SCHEMA_DIGEST = "25ae286513000b98b98e95827f9115858a45af9fb158bf8d3cbb43454f581571"
+export const SCHEMA_DIGEST = "bddb2f5b65e7bee956f42bda334eb70c772daa0ffbb1161a99d1c47a96f0a945"
 /** Per schema version, the SHA-256 of the migration that produced it. Never edit a released migration. */
 const MIGRATION_DIGESTS = [
   "2af4615e859cce8422fcd6bd228543f1f0e670042f500660705c2a7d086683c7",
@@ -25,6 +25,7 @@ const MIGRATION_DIGESTS = [
   "2c7c45c1d13112bc2944de65927eb8634fb606ab4ba74a7e7c72985aeeab1e61",
   "3fc20a83c6b5ddc6bb92b1dfe75e6e00ad2136c1972a69e6cbfdc87c10102176",
   "08718e012ae2868b87abec9442ba10b360791ce5130529ff41120f601bf4fac5",
+  "25ae286513000b98b98e95827f9115858a45af9fb158bf8d3cbb43454f581571",
   SCHEMA_DIGEST,
 ] as const
 const BUSY_TIMEOUT_MS = 5000
@@ -624,7 +625,7 @@ export function rebuildImportedStore(path: string, seed: ImportSeed): void {
           // The seed has the current shape: bring an older imported store up first, inside this transaction.
           for (const statement of migrationSteps().slice(found.schemaVersion).flat()) tx.run(sql.raw(statement))
           // Runtime facts the sources cannot recreate. Under `write_count = 0` these stay empty; check anyway.
-          for (const table of [runtimeBindings, tmuxSessionBindings, waits, idleStreaks, deliveries, layouts, sessionRecords]) {
+          for (const table of [runtimeBindings, tmuxSessionBindings, waits, idleStreaks, deliveries, queuedWakes, layouts, sessionRecords]) {
             const rows = tx.select({ n: count() }).from(table).get()?.n ?? 0
             if (rows > 0) throw new ForceRefusedError(`${String(rows)} ${getTableName(table)} row${rows === 1 ? "" : "s"} after the import`)
           }
@@ -636,7 +637,7 @@ export function rebuildImportedStore(path: string, seed: ImportSeed): void {
       if (fresh) {
         for (const statement of statements) tx.run(sql.raw(statement))
       } else {
-        for (const table of [deliveries, operationResultBodies, operationResults, receipts, messageRecipients, mailboxSequences, messages, threads, teammates, sessions, importLedger, storeMeta]) {
+        for (const table of [queuedWakes, deliveries, operationResultBodies, operationResults, receipts, messageRecipients, mailboxSequences, messages, threads, teammates, sessions, importLedger, storeMeta]) {
           tx.delete(table).run()
         }
         // A rebuild assigns the same `store_seq` values as a fresh import of the same sources.

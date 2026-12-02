@@ -7,6 +7,7 @@ import { dirname, join } from "node:path"
 import type { Duplex } from "node:stream"
 import { promisify } from "node:util"
 
+import { isErrno } from "@ttt/board"
 import type { DeliveryAttempt } from "@ttt/board"
 import { codexEnv } from "../settings.ts"
 import { TTT_VERSION } from "../version.ts"
@@ -19,27 +20,50 @@ type Wake = NonNullable<DeliveryAttempt["wake"]>
 /** SPEC errors and limits: each route call gets 10 s. */
 export const WAKE_TIMEOUT_MS = 10_000
 
-/** Withdraws an accepted wake the chat has not consumed yet; a consumed one is left alone. */
-export type WakeCancel = (signal: AbortSignal) => Promise<void>
+/**
+ * Outcome of one route wake attempt:
+ * - `accepted`: the route accepted the wake (`queued` carries the route's withdrawable ID for normal OpenCode wakes).
+ * - `skipped`: Antigravity busy skip — clears pending delivery work without marking `notified_at` or starting cooldown.
+ */
+export type WakeOutcome =
+  | { kind: "accepted"; queued?: { externalId: string; registration: string } }
+  | { kind: "skipped" }
 
 /**
  * Asks the chat's route to start or steer a turn with `text` (REQ-34, REQ-35). Resolves when the route
- * accepted, with a cancel when the route can withdraw it; throws a message without password, token or body
- * when it refused or was unavailable.
+ * accepted or busy-skipped; throws a message without password, token or body when it refused or was unavailable.
  */
-export async function wakeChat(wake: Wake, text: string, urgent: boolean, token: string, signal: AbortSignal): Promise<WakeCancel | null> {
+export async function wakeChat(wake: Wake, text: string, urgent: boolean, token: string, signal: AbortSignal): Promise<WakeOutcome> {
   const route = JSON.parse(wake.route) as Record<string, string>
   switch (wake.kind) {
     case "opencode": {
       const id = opencodeId(token)
-      await opencode(route["registration"]!, `/api/session/${encodeURIComponent(wake.chat)}/synthetic`, "POST", { id, text, delivery: urgent ? "steer" : "queue" }, signal)
-      // OpenCode holds the wake in the chat's inbox until the running turn ends; this DELETE answers 204 also for a delivered item.
-      return (cancel) => opencode(route["registration"]!, `/api/session/${encodeURIComponent(wake.chat)}/inbox/${id}`, "DELETE", null, cancel)
+      const registration = route["registration"]!
+      await opencode(registration, `/api/session/${encodeURIComponent(wake.chat)}/synthetic`, "POST", { id, text, delivery: urgent ? "steer" : "queue" }, signal)
+      // OpenCode holds normal wakes in the chat's inbox until the running turn ends; persist the ID and original registration path so restart/refresh can withdraw them.
+      return urgent ? { kind: "accepted" } : { kind: "accepted", queued: { externalId: id, registration } }
     }
-    case "codex": return codex(route["codexHome"]!, route["cwd"]!, wake.chat, text, urgent, signal).then(() => null)
-    case "claude": return claudeWake(wake, text, signal).then(() => null)
-    case "antigravity": return antigravity(route["file"]!, route["agentapi"]!, wake.chat, text, urgent, signal).then(() => null)
+    case "codex": await codex(route["codexHome"]!, route["cwd"]!, wake.chat, text, urgent, signal); return { kind: "accepted" }
+    case "claude": await claudeWake(wake, text, signal); return { kind: "accepted" }
+    case "antigravity": return antigravity(route["file"]!, route["agentapi"]!, wake.chat, text, urgent, signal)
     default: throw new Error(`no wake route for ${wake.kind}`)
+  }
+}
+
+/**
+ * Withdraws a persisted queued wake (OpenCode) using the original registration file path from the accepted POST.
+ * Returns `"done"` when the service accepted the delete (2xx/204), answered 404, or the registration file is gone.
+ */
+export async function cancelWake(kind: string, chat: string, registration: string, externalId: string, signal: AbortSignal): Promise<"done"> {
+  if (kind !== "opencode") return "done"
+  try {
+    const response = await opencodeFetch(registration, `/api/session/${encodeURIComponent(chat)}/inbox/${encodeURIComponent(externalId)}`, "DELETE", null, signal)
+    await response.body?.cancel()
+    if (response.ok || response.status === 404) return "done"
+    throw new Error(`OpenCode service answered HTTP ${response.status}`)
+  } catch(error) {
+    if (isErrno(error, "ENOENT")) return "done"
+    throw error
   }
 }
 
@@ -104,9 +128,9 @@ async function codex(codexHome: string, cwd: string, chat: string, text: string,
  * mail goes only when the chat's Stop hook marked it idle: a busy chat sees the notice from its own hooks, so the
  * wake is accepted without a call. An unknown chat ID also answers OK (agy does not check it).
  */
-async function antigravity(file: string, agentapi: string, chat: string, text: string, urgent: boolean, signal: AbortSignal): Promise<void> {
+async function antigravity(file: string, agentapi: string, chat: string, text: string, urgent: boolean, signal: AbortSignal): Promise<WakeOutcome> {
   const idle = join(dirname(file), `antigravity-${chat}.idle`)
-  if (!urgent && !existsSync(idle)) return
+  if (!urgent && !existsSync(idle)) return { kind: "skipped" }
   const { address, token } = JSON.parse(await readFile(file, "utf8").catch(() => { throw new Error(`no agy server route at ${file}; run ttt join in the chat`) })) as { address?: unknown; token?: unknown }
   if (typeof address !== "string" || typeof token !== "string") throw new Error(`no agy server route at ${file}; run ttt join in the chat`)
   let stdout: string
@@ -119,6 +143,7 @@ async function antigravity(file: string, agentapi: string, chat: string, text: s
   const refused = agentapiError(stdout)
   if (refused !== "") throw new Error(`agentapi failed: ${refused}`)
   await rm(idle, { force: true })
+  return { kind: "accepted" }
 }
 
 /** The `error` text of an agentapi JSON answer, cut short, or ""; agentapi never echoes the token. */

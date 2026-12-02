@@ -247,12 +247,22 @@ test("ACC-27 busy seat: urgent skips quiet, normal waits out the 15 s quiet cap,
     }
     const urgent = await postP("urgent")
     assert.ok(await until(() => fact(urgent).notified !== null, 5000) < 5000, "urgent pastes into a busy seat without the quiet gate")
-    const normal = await postP("normal")
-    assert.ok(await until(() => fact(normal).notified !== null, 25_000) >= 15_000, "1 s batch window + the 15 s quiet cap")
-    const late = await postP("normal")
-    await until(() => fact(late).token !== null, 5000)
+    // ACC-72: three-way recheck after quiet wait (read dropped, wait-covered released without retry penalty, remaining summary rebuilt).
+    const [m1, m2, m3] = await Promise.all([postP("normal"), postP("normal"), postP("normal")])
+    await until(() => fact(m1).token !== null && fact(m2).token !== null && fact(m3).token !== null, 5000)
+    db.prepare("update receipts set state='read', read_at='2026-11-11T00:00:00.000Z' where message_id=?").run(m1)
+    const waiter = connect(home)
+    const { subject: _, ...replyIn } = send(store, "wait").input
+    waiter.send({ ...send(store, ""), op: "reply", input: { ...replyIn, targets: [BOB], inReplyTo: m2, audience: "sender", wait: { waitId: randomUUID(), seconds: 60 } }, callId: randomUUID() })
+    assert.equal((await waiter.next())["outcome"], "committed")
+    assert.ok(await until(() => fact(m3).notified !== null, 25_000) >= 15_000, "1 s batch window + the 15 s quiet cap")
+    assert.deepEqual([fact(m1).notified, fact(m1).attempts], [null, null], "read mail dropped before paste")
+    assert.deepEqual(fact(m2), { notified: null, token: null, attempts: 0, retry: null }, "wait-covered mail released without retry penalty")
+    assert.match(await screenOf(socket, a), /ttt: 1 new from Bob\(1\); 3 unread\. Run: ttt read/, "summary rebuilt from eligible refs only")
+    waiter.end()
+    await until(() => fact(m2).token !== null, 5000)
     assert.equal((await ttt(home, "daemon", "stop")).code, 0)
-    assert.deepEqual([fact(late).notified, fact(late).token, fact(late).attempts, fact(late).retry !== null], [null, null, 1, true], "drain aborts the attempt and records its retry")
+    assert.deepEqual([fact(m2).notified, fact(m2).token, fact(m2).attempts, fact(m2).retry !== null], [null, null, 1, true], "drain aborts resumed attempt and records its retry")
     db.close()
   } finally { await dispose(home) }
 }, 60_000)
@@ -262,10 +272,15 @@ test("ACC-62/63/66 a routed chat is woken instead of pasted; a refusal logs once
   const { socket, tmux, a, b } = await twinServer("wake")
   const requests: { method?: string | undefined; url: string; auth: string; body: { id: string; text: string; delivery: string } }[] = []
   let answer = 200
+  const held = { hold: "" as "" | "POST" | "DELETE", release: null as (() => void) | null }
   const service = createServer((req, res) => {
     let text = ""
     req.on("data", (chunk: Buffer) => { text += chunk.toString() })
-    req.on("end", () => { requests.push({ ...(req.method === "POST" ? {} : { method: req.method }), url: req.url ?? "", auth: req.headers.authorization ?? "", body: JSON.parse(text || "{}") as never }); res.statusCode = answer; res.end() })
+    req.on("end", () => {
+      requests.push({ ...(req.method === "POST" ? {} : { method: req.method }), url: req.url ?? "", auth: req.headers.authorization ?? "", body: JSON.parse(text || "{}") as never })
+      if (req.method === held.hold) { held.release = () => { res.statusCode = answer; res.end() }; return }
+      res.statusCode = answer; res.end()
+    })
   })
   await new Promise<void>((resolve) => service.listen(0, "127.0.0.1", resolve))
   const fake = join(home, "fake")
@@ -315,6 +330,46 @@ test("ACC-62/63/66 a routed chat is woken instead of pasted; a refusal logs once
     await notified(await postTo(BOB))
     for (const deadline = Date.now() + 5000; requests.length < 3 && Date.now() < deadline;) await sleep(50)
     assert.deepEqual(requests.slice(2).map((r) => [r.method, r.url]), [["DELETE", `/api/session/o1/inbox/${requests[0]!.body.id}`]], "only the queued wake is withdrawn")
+    // ACC-72: OpenCode queued wake stays queued on partial read, survives daemon restart without secrets, and withdraws on expiry without prior settlement.
+    const [o1, o2] = await Promise.all([postTo(ALICE), postTo(ALICE)])
+    await notified(o1)
+    await notified(o2)
+    const wakeRow = db.prepare("select external_id, refs from queued_wakes").get() as { external_id: string; refs: string } | undefined
+    assert.ok(wakeRow !== undefined && !wakeRow.refs.includes("pw-secret") && !wakeRow.external_id.includes("pw-secret"))
+    db.prepare("update receipts set state='read', read_at='2026-11-11T00:00:00.000Z' where message_id=?").run(o1)
+    await notified(await postTo(BOB))
+    assert.equal(requests.filter((r) => r.method === "DELETE").length, 1, "partial read keeps queued wake active")
+    store = { incarnation, configRevision: status(await ttt(home, "daemon", "restart")).configRevision }
+    const waitHeld = async(): Promise<() => void> => {
+      for (const deadline = Date.now() + 5000; held.release === null && Date.now() < deadline;) await sleep(50)
+      assert.ok(held.release !== null)
+      const release = held.release
+      held.hold = ""; held.release = null
+      return release
+    }
+    held.hold = "DELETE"
+    db.prepare("update messages set expires_at='2020-01-01T00:00:00.000Z' where id=?").run(o2)
+    await notified(await postTo(BOB))
+    const releaseDel = await waitHeld()
+    const urgentStart = Date.now()
+    await notified(await postTo(BOB, "urgent"))
+    assert.ok(Date.now() - urgentStart < 3000, "held DELETE never stalls an unrelated urgent wake")
+    releaseDel()
+    for (const deadline = Date.now() + 5000; (db.prepare("select count(*) as n from queued_wakes").get() as { n: number }).n > 0 && Date.now() < deadline;) await sleep(50)
+    assert.deepEqual(requests.filter((r) => r.method === "DELETE").at(-1)?.url, `/api/session/o1/inbox/${wakeRow.external_id}`, "expired wake withdrawn after restart without prior settlement")
+    // Held POST followed by route clear + binding replacement before finish: old wake still withdraws from original registration even while mail stays unread.
+    held.hold = "POST"
+    const o3 = await postTo(ALICE)
+    const releasePost = await waitHeld()
+    const heldId = requests.at(-1)!.body.id
+    db.exec(`update runtime_bindings set active=0, route=null where teammate_id='${ALICE.teammateId}' and kind='opencode'`)
+    bind(db, ALICE.teammateId, "opencode", "o2", { registration: join(fake, "service.json") })
+    releasePost()
+    for (const deadline = Date.now() + 5000; !requests.some((r) => r.method === "DELETE" && r.url === `/api/session/o1/inbox/${heldId}`) && Date.now() < deadline;) await sleep(50)
+    assert.ok(requests.some((r) => r.method === "DELETE" && r.url === `/api/session/o1/inbox/${heldId}`), "replaced binding withdraws old wake from original registration")
+    await notified(o3)
+    assert.equal((db.prepare("select count(*) as n from queued_wakes where external_id=?").get(heldId) as { n: number }).n, 0, "withdrawn wake row removed")
+    chat("opencode", "o1", { registration: join(fake, "service.json") })
     answer = 500
     await notified(await postTo(ALICE))
     await notified(await postTo(ALICE))
@@ -347,8 +402,10 @@ test("ACC-62/63/66 a routed chat is woken instead of pasted; a refusal logs once
     await writeFile(join(fake, "agentapi"), `#!/bin/sh\necho "$ANTIGRAVITY_LS_ADDRESS $ANTIGRAVITY_CSRF_TOKEN $1 $2" >> ${fake}/agy\n[ -f ${fake}/fail ] && { echo '{"error":"Unauthenticated: missing CSRF token"}'; exit 1; }\necho '{"response":{}}'\n`, { mode: 0o755 })
     chat("antigravity", "g1", { file: route, agentapi: join(fake, "agentapi") })
     const agyCalls = async() => (await readFile(join(fake, "agy"), "utf8").catch(() => "")).split("\n").filter(Boolean).map((line) => line.replace(/ ttt: .*/, ""))
-    await notified(await postTo(ALICE))
-    assert.deepEqual(await agyCalls(), [], "a busy chat gets the notice from its hooks")
+    const busyMsg = await postTo(ALICE)
+    for (const deadline = Date.now() + 10_000; (db.prepare("select count(*) as n from deliveries where message_id=?").get(busyMsg) as { n: number }).n > 0 && Date.now() < deadline;) await sleep(100)
+    const skipped = db.prepare("select notified_at as n, state from receipts where message_id=?").get(busyMsg) as { n: string | null; state: string }
+    assert.deepEqual([skipped.n, skipped.state, await agyCalls()], [null, "unread", []], "busy skip clears delivery without acceptance")
     await writeFile(join(fake, "antigravity-g1.idle"), "")
     await notified(await postTo(ALICE))
     await notified(await postTo(ALICE, "urgent"))

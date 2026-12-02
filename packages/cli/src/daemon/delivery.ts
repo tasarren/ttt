@@ -2,8 +2,7 @@ import { DELIVERY_RECIPIENT_LIMIT, canonicalJson } from "@ttt/board"
 import type { DeliveryAttempt, DeliveryJob, DeliveryResult, DeliveryWindows } from "@ttt/board"
 import { OptionScope, Tmux, UserOption, createRunner } from "@ttt/tmux"
 import type { IdentitySnapshot, TmuxBindingEvidence, TmuxOptions } from "@ttt/tmux"
-import { WAKE_TIMEOUT_MS, wakeChat } from "./wake.ts"
-import type { WakeCancel } from "./wake.ts"
+import { WAKE_TIMEOUT_MS, cancelWake, wakeChat } from "./wake.ts"
 import { errorMessage } from "../cli-error.ts"
 
 /** One daemon log line on stderr, prefixed `ttt: `. */
@@ -53,13 +52,18 @@ class Delivery {
     return { kind: DeliveryKind.Ready, evidence }
   }
 
-  /** Revalidates the prepared seat and pastes. A GUI preparation never pastes; a moved seat refuses. */
-  async deliver(prepared: DeliveryPreparation, text: string, signal?: AbortSignal): Promise<void> {
+  /** Revalidates the prepared seat immediately before the final eligibility check and paste. */
+  async revalidate(prepared: DeliveryPreparation, signal?: AbortSignal): Promise<void> {
     if (prepared.kind === DeliveryKind.Gui) return
     signal?.throwIfAborted()
     const paneId = prepared.evidence.pane.id
     const current = await this.tmux.identity.evidence(paneId)
     if (!sameSeat(prepared.evidence, current)) throw new DeliveryStaleError(paneId)
+  }
+
+  /** Pastes into an already-revalidated seat. */
+  async paste(paneId: string, text: string, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted()
     await this.tmux.input.sendText(paneId, text, { quiet: false, ...(signal === undefined ? {} : { signal }) })
   }
 
@@ -124,13 +128,13 @@ export class DeliveryScheduler {
   private readonly options: SchedulerOptions
   private readonly stopping = new AbortController()
   private readonly attempts = new Set<Promise<void>>()
+  private readonly withdrawing = new Set<string>()
+  private readonly withdrawals = new Set<Promise<void>>()
   private timer: NodeJS.Timeout | undefined
   private claiming: Promise<void> | null = null
   private again = false
   /** Last wake failure per chat binding: REQ-38 logs a repeated failure once until a wake accepts again. */
   private readonly failing = new Map<string, string>()
-  /** Accepted wakes the route can still withdraw, by token; each claim cancels those whose mail is all read. */
-  private readonly queued = new Map<string, { bindingId: string; refs: string[]; cancel: WakeCancel }>()
 
   constructor(options: SchedulerOptions) {
     this.options = options
@@ -154,24 +158,26 @@ export class DeliveryScheduler {
     })
   }
 
-  /** Stops claiming and aborts attempts; each aborted attempt still records its retry before this resolves. */
+  /** Stops claiming and aborts attempts and in-flight withdrawals; each aborted attempt still records its retry before this resolves. */
   async stop(): Promise<void> {
     this.stopping.abort()
     clearTimeout(this.timer)
     await this.claiming
-    await Promise.all(this.attempts)
+    await Promise.all([...this.attempts, ...this.withdrawals])
   }
 
   private async claim(): Promise<void> {
-    // Withdrawal is best effort; it must never block new deliveries.
-    await this.withdrawStale().catch((error: unknown) => {
+    // Query stale wakes on the writer and dispatch DELETEs off the claim path so slow HTTP never stalls urgent/normal claims.
+    const staleNext = await this.scheduleWithdrawals().catch((error: unknown) => {
       warn(`withdrawing read wakes failed: ${errorMessage(error)}`)
+      return null
     })
     const result = await this.options.post({ op: "claim", windows: this.options.windows, recipients: DELIVERY_RECIPIENT_LIMIT - this.attempts.size,
       panes: this.options.panes, wake: this.options.wake })
     if (result.op !== "claim" || this.stopping.signal.aborted) return
     clearTimeout(this.timer)
-    if (result.nextMs !== null) this.timer = setTimeout(() => { this.kick() }, Math.max(0, result.nextMs - Date.now()))
+    const nextMs = result.nextMs === null ? staleNext : staleNext === null ? result.nextMs : Math.min(result.nextMs, staleNext)
+    if (nextMs !== null) this.timer = setTimeout(() => { this.kick() }, Math.max(0, nextMs - Date.now()))
     for (const attempt of result.attempts) {
       const running: Promise<void> = this.attempt(attempt).catch((error: unknown) => {
         // The finish itself failed (writer gone): the token stays until the next owner's reset.
@@ -182,66 +188,97 @@ export class DeliveryScheduler {
   }
 
   /**
-   * A queued wake whose mail was all read (or expired) would wake the chat for nothing: withdraw it. Read marks
-   * kick a claim, so this runs right after the read. ponytail: entries live in memory; a daemon restart forgets
-   * them and those wakes still arrive late.
+   * Dispatch bounded background withdrawals for persisted queued wakes whose referenced mail all left unread or
+   * expired, including after daemon restart. Returns the next TTL/retry deadline without awaiting HTTP I/O.
    */
-  private async withdrawStale(): Promise<void> {
-    if (this.queued.size === 0) return
-    const entries = [...this.queued]
-    const result = await this.options.post({ op: "unread", wakes: entries.map(([, { bindingId, refs }]) => ({ bindingId, refs })) })
-    if (result.op !== "unread") return
-    await Promise.all(entries.map(async([token, { cancel }], index) => {
-      if (result.unread[index]!.length > 0) return
-      this.queued.delete(token)
-      await cancel(AbortSignal.any([this.stopping.signal, AbortSignal.timeout(WAKE_TIMEOUT_MS)])).catch((error: unknown) => {
-        warn(`withdrawing a read wake failed: ${errorMessage(error)}`)
+  private async scheduleWithdrawals(): Promise<number | null> {
+    const result = await this.options.post({ op: "staleWakes" })
+    if (result.op !== "staleWakes" || this.stopping.signal.aborted) return null
+    for (const item of result.wakes) {
+      if (this.withdrawing.has(item.token) || this.withdrawing.size >= DELIVERY_RECIPIENT_LIMIT) continue
+      this.withdrawing.add(item.token)
+      const running: Promise<void> = (async() => {
+        try {
+          const outcome = await cancelWake(item.kind, item.chat, item.registration, item.externalId, AbortSignal.any([this.stopping.signal, AbortSignal.timeout(WAKE_TIMEOUT_MS)]))
+          await this.options.post({ op: "wakeWithdrawn", token: item.token, outcome })
+        } catch(error) {
+          if (this.stopping.signal.aborted) return
+          warn(`withdrawing a read wake failed: ${errorMessage(error)}`)
+          await this.options.post({ op: "wakeWithdrawn", token: item.token, outcome: "retry" }).catch(() => {})
+        }
+      })().finally(() => {
+        this.withdrawing.delete(item.token)
+        this.withdrawals.delete(running)
+        this.kick()
       })
-    }))
+      this.withdrawals.add(running)
+    }
+    return result.nextMs
   }
 
-  private async attempt(attempt: DeliveryAttempt): Promise<void> {
-    const finish = async(accepted: string[], rest: "retry" | "drop"): Promise<void> => {
-      await this.options.post({ op: "finish", token: attempt.token, bindingId: attempt.bindingId, accepted, rest })
+  /** Recheck the exact claim against `targetBindingId` on the writer and return the rebuilt eligible attempt (with fresh route), or null. */
+  private async recheck(attempt: DeliveryAttempt, targetBindingId: string): Promise<DeliveryAttempt | null> {
+    const checked = await this.options.post({ op: "recheck", token: attempt.token, bindingId: attempt.bindingId, targetBindingId })
+    if (checked.op !== "recheck" || checked.attempt === null) return null
+    return { ...attempt, ...checked.attempt }
+  }
+
+  private async attempt(initial: DeliveryAttempt): Promise<void> {
+    let current = initial
+    const finish = async(accepted: string[], rest: "retry" | "drop", queued?: { externalId: string; registration: string }, targetBindingId?: string): Promise<void> => {
+      await this.options.post({ op: "finish", token: current.token, bindingId: current.bindingId,
+        ...(targetBindingId === undefined ? {} : { targetBindingId }), accepted, rest, ...(queued === undefined ? {} : { queued }) })
     }
-    if (attempt.wake !== null) {
+    if (current.wake !== null) {
+      const fresh = await this.recheck(current, current.bindingId)
+      if (fresh === null || fresh.wake === null) return
+      const { wake } = fresh
+      current = fresh
       try {
-        const cancel = await wakeChat(attempt.wake, noticeText(attempt), attempt.urgent, attempt.token, AbortSignal.any([this.stopping.signal, AbortSignal.timeout(WAKE_TIMEOUT_MS)]))
-        if (cancel !== null && !attempt.urgent) this.queued.set(attempt.token, { bindingId: attempt.bindingId, refs: attempt.refs, cancel })
-        this.failing.delete(attempt.bindingId)
-        await finish(attempt.refs, "drop")
+        const outcome = await wakeChat(wake, noticeText(current), current.urgent, current.token, AbortSignal.any([this.stopping.signal, AbortSignal.timeout(WAKE_TIMEOUT_MS)]))
+        this.failing.delete(current.bindingId)
+        // Antigravity busy skip is not acceptance: drop pending work without marking notified_at.
+        if (outcome.kind === "skipped") { await finish([], "drop"); return }
+        await finish(current.refs, "drop", outcome.queued)
         return
       } catch(error) {
         if (this.stopping.signal.aborted) { await finish([], "retry"); return }
         const reason = errorMessage(error)
-        if (this.failing.get(attempt.bindingId) !== reason) warn(`wake for ${attempt.recipient} refused: ${reason}`)
-        this.failing.set(attempt.bindingId, reason)
+        if (this.failing.get(current.bindingId) !== reason) warn(`wake for ${current.recipient} refused: ${reason}`)
+        this.failing.set(current.bindingId, reason)
         // REQ-38: the mail stays unread for the hook notice. ponytail: no pane drops the work instead of
         // retrying a dead route every 2 s; the next arrival wakes again.
-        if (attempt.descriptor === null) { await finish([], "drop"); return }
+        if (current.descriptor === null || current.paneBindingId === null) { await finish([], "drop"); return }
       }
     }
-    const seat = JSON.parse(attempt.descriptor!) as Descriptor
+    const paneBindingId = current.paneBindingId!
+    const seat = JSON.parse(current.descriptor!) as Descriptor
     const tmux = new Tmux(this.options.tmux, createRunner({ socketPath: seat.server.socketPath }))
     try {
       const delivery = new Delivery(tmux, this.options.timing)
-      const prepared = await delivery.prepare(seat.pane.id, AbortSignal.any([this.stopping.signal, AbortSignal.timeout(PREPARE_TIMEOUT_MS)]), !attempt.urgent)
+      const prepared = await delivery.prepare(seat.pane.id, AbortSignal.any([this.stopping.signal, AbortSignal.timeout(PREPARE_TIMEOUT_MS)]), !current.urgent)
       // The stored binding names one server generation and session object; a reused pane ID elsewhere refuses.
       if (!sameSeat(prepared.evidence, { ...seat, session: { ...seat.session, name: prepared.evidence.session.name } })) throw new DeliveryStaleError(seat.pane.id)
       // A GUI seat has no reader on its tty: drop the work without notified_at; the mail stays unread.
-      if (prepared.kind === DeliveryKind.Gui) { await finish([], "drop"); return }
+      if (prepared.kind === DeliveryKind.Gui) { await finish([], "drop", undefined, paneBindingId); return }
       const { inputSettleMs, postPasteMs, enterPresses, postSendMs } = this.options.tmux
       const pacing = inputSettleMs + postPasteMs * Math.max(1, enterPresses) + postSendMs
-      await delivery.deliver(prepared, noticeText(attempt), AbortSignal.any([this.stopping.signal, AbortSignal.timeout(Math.max(DELIVER_FLOOR_MS, pacing + 2000))]))
-      await finish(attempt.refs, "drop")
+      const deliverSignal = AbortSignal.any([this.stopping.signal, AbortSignal.timeout(Math.max(DELIVER_FLOOR_MS, pacing + 2000))])
+      await delivery.revalidate(prepared, deliverSignal)
+      // Verify the exact pane binding still belongs to the claimed recipient after final tmux evidence, immediately before paste.
+      const fresh = await this.recheck(current, paneBindingId)
+      if (fresh === null) return
+      current = fresh
+      await delivery.paste(prepared.evidence.pane.id, noticeText(current), deliverSignal)
+      await finish(current.refs, "drop", undefined, paneBindingId)
     } catch(error) {
       // An aborted or failed paste may still have landed: retry keeps the original batch time.
       if (this.stopping.signal.aborted) { await finish([], "retry"); return }
       // A verified-gone seat ends its binding; the work retries and waits for the teammate's next pane or chat.
       if (await seatGone(tmux, seat).catch(() => false)) {
-        await this.options.post({ op: "release", kind: "tmux", descriptor: attempt.descriptor! })
-        warn(`released ${attempt.recipient}'s closed pane ${seat.pane.id}; mail waits for its next pane or chat`)
-      } else warn(`delivery to ${attempt.recipient} failed: ${errorMessage(error)}`)
+        await this.options.post({ op: "release", kind: "tmux", descriptor: current.descriptor! })
+        warn(`released ${current.recipient}'s closed pane ${seat.pane.id}; mail waits for its next pane or chat`)
+      } else warn(`delivery to ${current.recipient} failed: ${errorMessage(error)}`)
       await finish([], "retry")
     }
   }

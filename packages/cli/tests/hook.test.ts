@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
+import { randomUUID } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
@@ -9,7 +10,7 @@ import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
 
 import { acquireOwnership } from "../src/daemon/ownership.ts"
-import { dispose, tempHome, ttt, tttAs, tttEnv } from "./fixtures/daemon.ts"
+import { connect, dispose, send, status, tempHome, ttt, tttAs, tttEnv } from "./fixtures/daemon.ts"
 import type { Run } from "./fixtures/daemon.ts"
 
 const exec = promisify(execFile)
@@ -211,3 +212,38 @@ test("ACC-65 the sender's next prompt notice and inbox say once that no wake rea
     await dispose(home)
   }
 }, 120_000)
+
+test("ACC-72: Antigravity hook clears dedup when mail is wait-covered or read and shows unread mail again after wait ends", async() => {
+  const home = await tempHome()
+  const agy = { ...outside, ANTIGRAVITY_CONVERSATION_ID: "g1" }
+  const agyHook = async(hookEventName: "PreInvocation" | "Stop"): Promise<Record<string, unknown>> =>
+    JSON.parse((await hook(home, outside, "antigravity", JSON.stringify({ conversationId: "g1", hookEventName, lastUserInput: "hi" }))).stdout) as Record<string, unknown>
+  try {
+    assert.equal((await tttEnv(home, { ...outside, CODEX_THREAD_ID: "s1" }, "join", "G", "--name", "S")).code, 0)
+    assert.equal((await tttEnv(home, agy, "join", "G", "--name", "G")).code, 0)
+    const m1 = (await tttEnv(home, { ...outside, CODEX_THREAD_ID: "s1" }, "send", "G", "--no-reply", "--", "hello")).stdout.match(/ttt-\S+/)?.[0] ?? ""
+    assert.ok(m1 !== "")
+    assert.ok("injectSteps" in await agyHook("PreInvocation"), "first hook injects unread notice")
+    assert.deepEqual(await agyHook("PreInvocation"), {}, "repeat hook dedups unchanged notice")
+    // Live thread wait hides m1 without reading it and clears .last so ending the wait exposes m1 again.
+    const ids = sql(home, "select session_id, id, name from teammates").map((row) => row.split(" "))
+    const ref = (name: string) => { const [sessionId, teammateId] = ids.find((r) => r[2] === name)!; return { sessionId: sessionId!, teammateId: teammateId! } }
+    const st = status(await ttt(home, "daemon", "status"))
+    const waiter = connect(home)
+    try {
+      const store = { incarnation: st.application.incarnation!, configRevision: st.configRevision }
+      const { subject: _, ...replyIn } = send(store, "checking").input
+      waiter.send({ ...send(store, ""), op: "reply", callId: randomUUID(),
+        input: { ...replyIn, actor: ref("G"), targets: [ref("S")], inReplyTo: m1, audience: "sender", wait: { waitId: randomUUID(), seconds: 30 } } })
+      assert.equal((await waiter.next())["outcome"], "committed")
+      assert.deepEqual([await agyHook("PreInvocation"), await agyHook("Stop")], [{}, {}], "wait-covered mail stays silent")
+    } finally { waiter.end(); await sleep(150) }
+    const afterWait = await agyHook("Stop")
+    assert.equal(afterWait["decision"], "continue", "ending unread wait exposes the mail again")
+    assert.equal((await tttEnv(home, agy, "read")).code, 0)
+    assert.deepEqual([await agyHook("PreInvocation"), await agyHook("Stop")], [{}, {}], "consuming read leaves no mail text or Stop continuation")
+    assert.equal(existsSync(join(home, "wake", "antigravity-g1.idle")), true, "Stop marks idle after consuming read")
+  } finally {
+    await dispose(home)
+  }
+}, 60_000)
