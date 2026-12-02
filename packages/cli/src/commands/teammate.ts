@@ -8,8 +8,9 @@ import type { Context, Handler } from "../context.ts"
 import { actorInput, dispatch } from "./messages.ts"
 import { directoryOf, registrationOf, withBase } from "../context.ts"
 import { COMMAND_USAGE } from "./usage.ts"
+import { loadClientSettings } from "../daemon/start.ts"
 import { pickSession } from "../session-name.ts"
-import { resolveSettings } from "../settings.ts"
+import { callerEnv } from "../settings.ts"
 import { chatSession } from "../tmux-context.ts"
 
 const USAGE = COMMAND_USAGE["teammate"] ?? ""
@@ -33,11 +34,12 @@ export async function listTeammates(argv: string[], binPath: string): Promise<vo
   const { values, positionals } = parseCommandArgs(argv, LIST_OPTIONS)
   if (positionals.length > 0 || values.all && values.session !== undefined) throw usageError(USAGE)
   // Needs no identity: an owner shell lists too. The default session follows the join/tmux order.
-  const settings = await resolveSettings()
-  return withBase(settings, new Tmux(settings.tmux), binPath, async(ctx) => {
+  const client = await loadClientSettings(callerEnv(), binPath)
+  const { settings } = client
+  return withBase(client, new Tmux(settings.tmux), binPath, async(ctx) => {
     const session = values.all ? null : values.session ?? await pickSession(undefined,
       settings.tmux.enabled ? await ctx.tmux.identity.detect(settings.currentPane).catch(() => undefined) : undefined,
-      await chatSession(settings, ctx.tmux, binPath))
+      await chatSession(client, ctx.tmux, binPath))
     await list(ctx, session, values)
   })
 }

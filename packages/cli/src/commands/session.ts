@@ -6,8 +6,9 @@ import { parseCommandArgs } from "../args.ts"
 import { checkName, CliError, errorMessage, usageError } from "../cli-error.ts"
 import { directoryOf, placeholder, seatClaim, withBase } from "../context.ts"
 import type { Context } from "../context.ts"
+import { loadClientSettings } from "../daemon/start.ts"
 import { pickSession, projectSession } from "../session-name.ts"
-import { resolveSettings } from "../settings.ts"
+import { callerEnv } from "../settings.ts"
 import { assertTmuxEnabled, chatSession } from "../tmux-context.ts"
 import { TTT_VERSION } from "../version.ts"
 import { dispatch } from "./messages.ts"
@@ -27,9 +28,9 @@ export async function session(argv: string[], binPath: string): Promise<void> {
     process.stdout.write(`${verbUsage(SESSION_USAGE, verb)}\n`)
     return
   }
-  const settings = await resolveSettings()
-  const tmux = new Tmux(settings.tmux)
-  return withBase(settings, tmux, binPath, async(ctx) => {
+  const client = await loadClientSettings(callerEnv(), binPath)
+  const tmux = new Tmux(client.settings.tmux)
+  return withBase(client, tmux, binPath, async(ctx) => {
     switch (verb) {
       case "create": await create(ctx, rest); break
       case "rename": await rename(ctx, rest); break
@@ -55,7 +56,7 @@ async function create(ctx: Context, argv: string[]): Promise<void> {
   }
   assertTmuxEnabled(ctx.settings)
   await ctx.tmux.requireVersion()
-  await createSession({ settings: ctx.settings, tmux: ctx.tmux, session: name, self: undefined, binPath: ctx.binPath, version: TTT_VERSION },
+  await createSession({ settings: ctx.settings, snapshot: ctx.snapshot, tmux: ctx.tmux, session: name, self: undefined, binPath: ctx.binPath, version: TTT_VERSION },
     { name, ...(values.layout !== undefined ? { layout: values.layout } : {}), ...(values.profile !== undefined ? { profile: values.profile } : {}),
       ...(values.cwd !== undefined ? { cwd: values.cwd } : {}) })
   try {
@@ -88,7 +89,7 @@ async function rename(ctx: Context, argv: string[]): Promise<void> {
   const tmuxOn = ctx.settings.tmux.enabled
   const from = positionals.length === 2 ? positionals[0]! : await pickSession(undefined,
     tmuxOn ? await ctx.tmux.identity.detect(ctx.settings.currentPane).catch(() => undefined) : undefined,
-    await chatSession(ctx.settings, ctx.tmux, ctx.binPath))
+    await chatSession({ settings: ctx.settings, ...ctx.snapshot }, ctx.tmux, ctx.binPath))
   if (tmuxOn && from !== to && await ctx.tmux.inventory.hasSession(to)) throw new CliError(`tmux session already exists: ${to}`, 1)
   const { outcome, complete } = await dispatch(ctx, "session-rename", { actor: placeholder(), from, to })
   await complete()

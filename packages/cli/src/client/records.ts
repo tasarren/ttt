@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto"
 import type { RecordsRequestV1, SavedLayout, SavedSessionRecord } from "@ttt/board"
 
 import { CliError } from "../cli-error.ts"
-import { readyDaemon } from "../daemon/start.ts"
+import { readyDaemon, readyStatus } from "../daemon/start.ts"
+import type { SnapshotRef } from "../daemon/start.ts"
 import { DaemonConnection } from "./connection.ts"
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
@@ -35,9 +36,13 @@ function messageFor(code: string): string {
  * Run records calls through the daemon: it is the sole application-store owner. The caller owns no DB
  * handle and no tmux object. A failed start or an unready store refuses before any record changes.
  */
-export async function withRecords<T>(binPath: string, run: (call: RecordCall) => Promise<T>): Promise<T> {
-  const connection = await DaemonConnection.open((await readyDaemon(binPath)).home)
+export async function withRecords<T>(binPath: string, snapshot: SnapshotRef, run: (call: RecordCall) => Promise<T>): Promise<T> {
+  const ready = await readyDaemon(binPath, snapshot)
+  const connection = await DaemonConnection.open(ready.home)
   try {
+    const live = await connection.status()
+    if (live.home !== ready.home) throw new CliError("daemon reports a different canonical home", 4)
+    readyStatus(live, snapshot)
     return await run(async(request) => {
       const outcome = await connection.call({ type: "records", request: { ...request, v: 1, recordsVersion: 1, callId: randomUUID() } as RecordsRequestV1 })
       if (outcome.kind === "records") return outcome.result

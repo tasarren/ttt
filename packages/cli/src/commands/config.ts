@@ -1,15 +1,16 @@
 import { parseCommandArgs } from "../args.ts"
 import { usageError } from "../cli-error.ts"
-import { resolveSettings } from "../settings.ts"
+import { daemonConfigIfRunning, diskConfig } from "../daemon/start.ts"
+import { daemonHome } from "../settings.ts"
 
 const CONFIG_USAGE = `usage: ttt config show|validate
-  show       print validated effective configuration as JSON
-  validate   check configuration and report success
-Both commands are local and read-only. They do not start a daemon or use tmux.
+  show       print active daemon settings as JSON (or disk values when stopped)
+  validate   check configuration on disk without applying it
+Both commands use the daemon-owned config path and never leave a daemon running when stopped.
 config.jsonc takes priority over config.json. Use --help on either command.`
 
-/** Local diagnostics share the invocation settings boundary; neither command writes a file. */
-export async function config(argv: string[]): Promise<void> {
+/** Daemon-owned config diagnostics (DEC-170); neither command writes a file or leaves a daemon running. */
+export async function config(argv: string[], binPath: string): Promise<void> {
   const [command, ...args] = argv
   if (command === undefined || command === "--help" || command === "-h" || command === "help") {
     if (args.length > 0) throw usageError(CONFIG_USAGE)
@@ -23,7 +24,15 @@ export async function config(argv: string[]): Promise<void> {
     process.stdout.write(`${CONFIG_USAGE}\n`)
     return
   }
-  const { path: _path, currentPane: _pane, ...effective } = await resolveSettings()
-  process.stdout.write(command === "validate" ? "Configuration valid.\n"
-    : `${JSON.stringify(effective, (_key, value: unknown) => value instanceof RegExp ? { source: value.source, flags: value.flags } : value, 2)}\n`)
+  const home = daemonHome()
+  if (command === "validate") {
+    process.stdout.write(await diskConfig(home, "validate", binPath))
+    return
+  }
+  const active = await daemonConfigIfRunning(home)
+  if (active !== null) {
+    process.stdout.write(`${JSON.stringify({ source: "active", home: active.home, file: active.file, configRevision: active.configRevision, ...active.settings }, null, 2)}\n`)
+    return
+  }
+  process.stdout.write(await diskConfig(home, "show", binPath))
 }

@@ -102,7 +102,7 @@ async function profileOf(ctx: TmuxVerbContext, session: string): Promise<{ profi
   }
   const profile = PROFILES[name]
   if (!profile) return { profile: undefined, findings: [{ severity: Severity.Fail, subject: "setup", detail: `session claims profile ${name}, which this ttt does not know` }] }
-  const stored = await withRecords(ctx.binPath, (call) => readSessionRecord(call, session))
+  const stored = await withRecords(ctx.binPath, ctx.snapshot, (call) => readSessionRecord(call, session))
   const record = stored === undefined ? undefined : parseSessionRecordText(stored.data, `session record ${stored.session}`)
   const findings: Finding[] = [{ severity: Severity.Ok, subject: "setup", detail: `profile ${profile.name}${record ? `, recorded ${record.createdAt}` : " (no session record stored)"}` }]
   if (record) {

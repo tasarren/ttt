@@ -14,7 +14,7 @@ import { SCHEMA_DIGEST, SCHEMA_VERSION, openReader, openWriter } from "@ttt/boar
 import { backupStore } from "@ttt/migrations"
 
 import { RecoveryStore } from "../src/client/recovery.ts"
-import { daemonSettings } from "../src/settings.ts"
+import { loadDaemonConfig } from "../src/settings.ts"
 
 const exec = promisify(execFile)
 const root = fileURLToPath(new URL("../../../", import.meta.url))
@@ -178,7 +178,7 @@ test("the packed candidate ships its assets, upgrades older stores and survives 
     assert.ok(a !== undefined && b !== undefined)
     const requestId = randomUUID()
     const saved = await (await RecoveryStore.open(home)).publish({ v: 1, inputVersion: 1, resultVersion: 1, requestId,
-      incarnation: db.incarnation, configRevision: (await daemonSettings({ ...process.env, TTT_HOME: home })).configRevision,
+      incarnation: db.incarnation, configRevision: (await loadDaemonConfig(home)).configRevision,
       caller: { mode: "explicit" }, op: "send", input: { actor: { sessionId: a.session_id, teammateId: a.id },
         targets: [{ sessionId: b.session_id, teammateId: b.id }], body: "pending", subject: null, priority: "normal",
         replyExpected: false, replaceKey: null, ttlSeconds: null, audit: null } })

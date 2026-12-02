@@ -72,12 +72,19 @@ Ownership rules:
   Local `recover list`/`show` bypass ordinary context and never autostart; retry requires saved input and
   may start the owner. List output is bounded to 1 MiB and 1,000 records with lexical continuation.
   These paths do not switch ordinary JSON commands. Status/stop bypass config
-  parsing; start/restart retain a semantic effective-settings revision from the sole environment boundary.
-- Local `config show` / `config validate` dispatch before any tmux or daemon context. They reuse
-  `resolveSettings`; diagnostics do not write config or initialize a home. Runtime config uses
-  `config.jsonc` before `config.json`, rejects a malformed selected file, and ignores old settings files.
-  Running daemons retain their revision until restart. Changed revisions reject new admission while
-  exact retained replay and result-only inspection remain available.
+  parsing; start/restart load runtime config solely in the daemon candidate (`loadDaemonConfig`), keeping one
+  in-memory snapshot until restart. Restart validates the file before stopping the current daemon and uses
+  that exact validated snapshot for the replacement.
+- `config show` / `config validate` use the daemon-owned config path without leaving a daemon running when
+  stopped (`show` reports `source: "active"` from a running daemon or `source: "disk"` when stopped; `validate`
+  checks the disk file without applying it). Runtime config uses `config.jsonc` before `config.json`, rejects
+  a malformed selected file, and ignores old settings files. Ordinary CLI commands never read or hash the
+  runtime config file; they read only caller environment (`callerEnv`) and fetch runtime settings and the
+  daemon-issued `configRevision`/`instanceId` snapshot from the daemon control socket (`op: "config"` / `status`),
+  binding every follow-up API/records call to that snapshot (refusing if the owner changes mid-invocation).
+  `loadDaemonConfig` enforces the 64 KiB `CONTROL_LIMIT` wire frame bound at preflight, and `parseControlResponse`
+  validates the nested config snapshot strictly. Changed revisions
+  after restart still fence incompatible pending requests while exact retained replay stays intact.
 - `@ttt/tmux` never reads settings or the board. It takes `TmuxOptions` and an injectable command
   runner — the only injection point. Every failure surfaces as a typed `TmuxError` over the closed
   `TmuxFailure` vocabulary (`no_server`, `no_session`, `no_target`, `pane_dead`, `bad_option`,

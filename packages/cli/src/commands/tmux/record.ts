@@ -24,7 +24,7 @@ export const record: TmuxVerb = async(argv, ctx) => {
     if (path === undefined || extra.length > 0) throw usageError(USAGE)
     const text = await readTransferFile(path)
     const parsed = parseSessionRecordText(text, path)
-    const saved = await withRecords(ctx.binPath, (call) => saveSessionRecord(call, parsed.session, { content: text, data: sessionRecordData(parsed) }, values.force))
+    const saved = await withRecords(ctx.binPath, ctx.snapshot, (call) => saveSessionRecord(call, parsed.session, { content: text, data: sessionRecordData(parsed) }, values.force))
     process.stdout.write(`imported session record ${saved.session} revision ${String(saved.revision)}\n`)
     return
   }
@@ -32,7 +32,7 @@ export const record: TmuxVerb = async(argv, ctx) => {
     const { values, positionals } = parseCommandArgs(rest, OPTIONS)
     const [session, path, ...extra] = positionals
     if (session === undefined || path === undefined || extra.length > 0) throw usageError(USAGE)
-    await withRecords(ctx.binPath, async(call) => {
+    await withRecords(ctx.binPath, ctx.snapshot, async(call) => {
       const saved = await readSessionRecord(call, session)
       if (saved === undefined) throw new CliError(`no session record for ${session}`, 2)
       await writeExportedText(path, saved.content, { force: values.force })

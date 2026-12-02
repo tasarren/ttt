@@ -1,20 +1,34 @@
 import { spawn } from "node:child_process"
 import { performance } from "node:perf_hooks"
 
-import { START_TIMEOUT_MS, isActivation } from "../protocol.ts"
+import { CliError, errorMessage } from "../cli-error.ts"
+import { START_TIMEOUT_MS, STOP_TIMEOUT_MS, isActivation, isStartupError } from "../protocol.ts"
+import type { StartupError } from "../protocol.ts"
+import { loadDaemonConfig } from "../settings.ts"
+import type { LoadedDaemonConfig } from "../settings.ts"
 import { acquireOwnership, canonicalHome, isBusy, recoverSocket } from "./ownership.ts"
 import { serve } from "./serve.ts"
+import { stopDaemon } from "./start.ts"
 
-export type LaunchOptions = { home: string; binPath: string; configRevision: string; instanceId: string }
+export type LaunchOptions = { home: string; binPath: string; instanceId: string; replaceInstanceId?: string }
+
+function sendError(error: StartupError): Promise<void> {
+  if (!process.connected || process.send === undefined) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    process.send!(error, () => { resolve() })
+  })
+}
 
 /** Temporary supervisor; activation permanently ends its permission to kill the candidate. */
 export async function guardian(options: LaunchOptions): Promise<void> {
-  const deadline = performance.now() + START_TIMEOUT_MS
-  const child = spawn(process.execPath, [...process.execArgv, options.binPath, "--ttt-candidate", options.home,
-    options.instanceId, options.configRevision], { stdio: ["ignore", "inherit", "inherit", "ipc"] })
+  const timeout = options.replaceInstanceId !== undefined ? START_TIMEOUT_MS + STOP_TIMEOUT_MS : START_TIMEOUT_MS
+  const deadline = performance.now() + timeout
+  const args = [...process.execArgv, options.binPath, "--ttt-candidate", options.home, options.instanceId,
+    ...(options.replaceInstanceId === undefined ? [] : ["--replace", options.replaceInstanceId])]
+  const child = spawn(process.execPath, args, { stdio: ["ignore", "inherit", "inherit", "ipc"] })
   let granted = false
   await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => { if (!granted) child.kill("SIGKILL") }, START_TIMEOUT_MS)
+    const timer = setTimeout(() => { if (!granted) child.kill("SIGKILL") }, timeout)
     child.once("error", (error) => { clearTimeout(timer); reject(error) })
     child.once("exit", (code) => {
       clearTimeout(timer)
@@ -22,6 +36,16 @@ export async function guardian(options: LaunchOptions): Promise<void> {
       resolve()
     })
     child.on("message", (value: unknown) => {
+      if (isStartupError(value, options.instanceId)) {
+        clearTimeout(timer)
+        process.exitCode = value.exitCode
+        void sendError(value).finally(() => {
+          if (child.connected) child.disconnect()
+          if (process.connected) process.disconnect?.()
+          resolve()
+        })
+        return
+      }
       if (granted || !isActivation(value, "prepared", options.instanceId)) return
       if (performance.now() >= deadline) { child.kill("SIGKILL"); return }
       granted = true
@@ -31,6 +55,7 @@ export async function guardian(options: LaunchOptions): Promise<void> {
         if (error) process.stderr.write(`ttt guardian: ${error.message}\n`)
         if (child.connected) child.disconnect()
         child.unref()
+        if (process.connected) process.disconnect?.()
         resolve()
       })
     })
@@ -41,6 +66,27 @@ export async function candidate(options: LaunchOptions, foreground = false): Pro
   process.umask(0o077)
   const home = await canonicalHome(options.home, true)
   if (home === undefined) throw new Error("home unavailable")
+  // DEC-170: load and validate runtime config once before stopping any running daemon or acquiring ownership.
+  let config: LoadedDaemonConfig
+  try {
+    config = await loadDaemonConfig(home)
+  } catch(error) {
+    if (foreground) throw error
+    const exitCode = error instanceof CliError ? error.exitCode : 2
+    await sendError({ kind: "error", instanceId: options.instanceId, message: errorMessage(error), exitCode })
+    process.exitCode = exitCode
+    return
+  }
+  if (options.replaceInstanceId !== undefined) {
+    try {
+      await stopDaemon(home, options.replaceInstanceId)
+    } catch(error) {
+      const exitCode = error instanceof CliError ? error.exitCode : 4
+      await sendError({ kind: "error", instanceId: options.instanceId, message: errorMessage(error), exitCode })
+      process.exitCode = exitCode
+      return
+    }
+  }
   let release: () => void
   try { release = acquireOwnership(home) } catch(error) {
     if (isBusy(error)) { process.exitCode = 75; return }
@@ -67,7 +113,7 @@ export async function candidate(options: LaunchOptions, foreground = false): Pro
     // A source checkout resolves its worker beside this module; a built package uses the bundled worker.
     const workerUrl = import.meta.url.endsWith(".ts") ? new URL("./worker.ts", import.meta.url)
       : new URL("./daemon-worker.mjs", import.meta.url)
-    await serve({ home, instanceId: options.instanceId, configRevision: options.configRevision, workerUrl, activate,
+    await serve({ home, instanceId: options.instanceId, config, workerUrl, activate,
       onPrepared: () => {
         clearTimeout(startupTimer)
         if (!foreground) process.send?.({ kind: "prepared", instanceId: options.instanceId })

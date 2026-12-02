@@ -13,11 +13,11 @@ import type { ChatKind } from "@ttt/board"
 
 import { checkName, CliError, errorMessage } from "./cli-error.ts"
 import { parseHarnesses, shippedHarnesses } from "./harnesses.ts"
-import type { HarnessSettings } from "./harnesses.ts"
+import type { HarnessSettings, ResolvedHarness } from "./harnesses.ts"
+import { CONTROL_LIMIT } from "./protocol.ts"
 
-export interface Settings {
-  /** `$TTT_HOME`, default `~/.ttt`. Holds the config file and the boards. */
-  home: string
+/** Daemon-owned runtime settings loaded once at startup from `config.jsonc` or `config.json`. */
+export interface RuntimeSettings {
   notifySeconds: number
   /** Per-window batching windows; a missing name falls back to `notifySeconds`. */
   notifyOverrides: Record<string, number>
@@ -38,18 +38,40 @@ export interface Settings {
   }
   /** Harnesses `ttt create --harness` may start, and which one a bare `--harness` means. */
   harnesses: HarnessSettings
+  /** Native wake (REQ-40) and the sender warning delay in seconds (REQ-39). */
+  wake: { enabled: boolean; warnSeconds: number }
+}
+
+/** Caller-local process environment; never read from disk and never returned by daemon control. */
+export interface CallerEnv {
+  /** `$TTT_HOME`, default `~/.ttt`. Holds the config file and the boards. */
+  home: string
   /** `$TMUX_PANE`: the pane this process was started in, needed to identify the caller's window. */
   currentPane: string | undefined
   /** `$PATH`, for doctor's harness binary lookup. */
   path: string | undefined
   /** Harness chat session IDs this process runs under; `ttt join` binds one, later commands resolve it. */
   chats: { harness: ChatKind; chat: string }[]
-  /** Native wake (REQ-40) and the sender warning delay in seconds (REQ-39). */
-  wake: { enabled: boolean; warnSeconds: number }
   /** Where `ttt join` finds a chat's wake route (REQ-37): OpenCode's state folder, `CODEX_HOME` and the agy home. */
   routeHomes: { opencodeState: string; codexHome: string; antigravityHome: string }
   /** The agy language server this agent shell talks to; only an agy tool shell has it, never a hook. */
   antigravityServer: { address: string; token: string } | null
+}
+
+export type Settings = RuntimeSettings & CallerEnv
+
+type SerializedPattern = { source: string; flags: string }
+type SerializedHarness = { name: string; bin: string; ready: SerializedPattern; limited?: SerializedPattern; note?: string }
+export type SerializedRuntimeSettings = Omit<RuntimeSettings, "harnesses"> & {
+  harnesses: { declared: Record<string, SerializedHarness>; defaultName: string | null; source: string }
+}
+
+export interface LoadedDaemonConfig {
+  home: string
+  file: string | null
+  configRevision: string
+  settings: RuntimeSettings
+  serialized: SerializedRuntimeSettings
 }
 
 /** The tool environment each native harness gives the commands its agent runs. */
@@ -91,20 +113,8 @@ export function daemonHome(env: NodeJS.ProcessEnv = process.env): string {
   return env["TTT_HOME"] ?? join(homedir(), ".ttt")
 }
 
-export async function daemonSettings(env: NodeJS.ProcessEnv = process.env): Promise<{ home: string; configRevision: string }> {
-  const settings = await resolveSettings(env)
-  const declared = Object.fromEntries(Object.entries(settings.harnesses.declared).map(([name, preset]) => [name,
-    { bin: preset.bin, ready: { source: preset.ready.source, flags: preset.ready.flags },
-      limited: preset.limited ? { source: preset.limited.source, flags: preset.limited.flags } : null }]))
-  const effective = { notifySeconds: settings.notifySeconds, notifyOverrides: settings.notifyOverrides,
-    readMax: settings.readMax, wait: settings.wait, capture: settings.capture, tmux: settings.tmux, wake: settings.wake,
-    harnesses: { declared, defaultName: settings.harnesses.defaultName ?? null } }
-  return { home: settings.home, configRevision: createHash("sha256").update(canonicalJson(effective)).digest("hex") }
-}
-
-function defaultSettings(home: string): Settings {
+function defaultRuntimeSettings(): RuntimeSettings {
   return {
-    home,
     notifySeconds: 20,
     notifyOverrides: {},
     readMax: 10,
@@ -113,25 +123,154 @@ function defaultSettings(home: string): Settings {
     capture: { lines: 40, maxLines: 500 },
     tmux: { ...DEFAULT_TMUX_OPTIONS, enabled: true, badges: true },
     harnesses: shippedHarnesses(),
-    currentPane: undefined,
-    path: undefined,
-    chats: [],
     wake: { enabled: true, warnSeconds: 300 },
-    routeHomes: { opencodeState: join(homedir(), ".local", "state", "opencode"), codexHome: join(homedir(), ".codex"),
-      antigravityHome: join(homedir(), ".gemini", "antigravity-cli") },
-    antigravityServer: null,
   }
 }
 
+export function serializeRuntimeSettings(settings: RuntimeSettings): SerializedRuntimeSettings {
+  const declared: Record<string, SerializedHarness> = {}
+  for (const [name, preset] of Object.entries(settings.harnesses.declared)) {
+    declared[name] = {
+      name: preset.name,
+      bin: preset.bin,
+      ready: { source: preset.ready.source, flags: preset.ready.flags },
+      ...(preset.limited === undefined ? {} : { limited: { source: preset.limited.source, flags: preset.limited.flags } }),
+      ...(preset.note === undefined ? {} : { note: preset.note }),
+    }
+  }
+  return {
+    notifySeconds: settings.notifySeconds,
+    notifyOverrides: { ...settings.notifyOverrides },
+    readMax: settings.readMax,
+    staleMinutes: settings.staleMinutes,
+    wait: { ...settings.wait },
+    capture: { ...settings.capture },
+    tmux: { ...settings.tmux },
+    harnesses: { declared, defaultName: settings.harnesses.defaultName ?? null, source: settings.harnesses.source },
+    wake: { ...settings.wake },
+  }
+}
+
+function settingsSections(raw: unknown, file: string): {
+  root: Record<string, unknown>; wait: Record<string, unknown>; capture: Record<string, unknown>
+  tmux: Record<string, unknown>; wake: Record<string, unknown>
+} {
+  const root = section(raw, file, "settings", ["notifySeconds", "notifyOverrides", "readMax", "staleMinutes", "wait", "capture", "tmux", "harnesses", "wake"])
+  const wait = section(root["wait"], file, "wait", ["seconds", "maxSeconds", "maxIdle"])
+  const capture = section(root["capture"], file, "capture", ["lines", "maxLines"])
+  const tmux = section(root["tmux"], file, "tmux", ["enabled", "inputSettleMs", "postPasteMs", "enterPresses", "postSendMs", "badges"])
+  const wake = section(root["wake"], file, "wake", ["enabled", "warnSeconds"])
+  return { root, wait, capture, tmux, wake }
+}
+
+/** Strict validation for a daemon `op: "config"` snapshot received over the control socket. */
+export function parseSerializedRuntimeSettings(raw: unknown): SerializedRuntimeSettings {
+  const file = "daemon config response"
+  const { root, wait, capture, tmux, wake } = settingsSections(raw, file)
+  const harnesses = section(root["harnesses"], file, "harnesses", ["declared", "defaultName", "source"])
+  const reqInt = (value: unknown, path: string, min: number, max = Number.MAX_SAFE_INTEGER): number => {
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) {
+      throw new CliError(`${file}: ${path} must be an integer from ${min} to ${max}`, 4)
+    }
+    return value
+  }
+  const reqBool = (value: unknown, path: string): boolean => {
+    if (typeof value !== "boolean") throw new CliError(`${file}: ${path} must be true or false`, 4)
+    return value
+  }
+  const reqPattern = (value: unknown, path: string): SerializedPattern => {
+    const pat = section(value, file, path, ["source", "flags"])
+    if (typeof pat["source"] !== "string" || typeof pat["flags"] !== "string") throw new CliError(`${file}: ${path} must be a pattern`, 4)
+    new RegExp(pat["source"], pat["flags"])
+    return { source: pat["source"], flags: pat["flags"] }
+  }
+  const declaredRaw = harnesses["declared"]
+  if (typeof declaredRaw !== "object" || declaredRaw === null || Array.isArray(declaredRaw)) throw new CliError(`${file}: harnesses.declared must be an object`, 4)
+  const declared: Record<string, SerializedHarness> = {}
+  for (const [name, entry] of Object.entries(declaredRaw)) {
+    checkName(() => { assertName(name, "harness name") }, file)
+    const item = section(entry, file, `harnesses.declared.${name}`, ["name", "bin", "ready", "limited", "note"])
+    if (item["name"] !== name || typeof item["bin"] !== "string" || item["bin"] === "") throw new CliError(`${file}: invalid harness ${name}`, 4)
+    if (item["note"] !== undefined && typeof item["note"] !== "string") throw new CliError(`${file}: invalid harness note for ${name}`, 4)
+    declared[name] = {
+      name,
+      bin: item["bin"],
+      ready: reqPattern(item["ready"], `harnesses.declared.${name}.ready`),
+      ...(item["limited"] === undefined ? {} : { limited: reqPattern(item["limited"], `harnesses.declared.${name}.limited`) }),
+      ...(item["note"] === undefined ? {} : { note: item["note"] }),
+    }
+  }
+  const defaultName = harnesses["defaultName"]
+  if (defaultName !== null && (typeof defaultName !== "string" || !Object.hasOwn(declared, defaultName))) {
+    throw new CliError(`${file}: invalid harnesses.defaultName`, 4)
+  }
+  if (typeof harnesses["source"] !== "string") throw new CliError(`${file}: invalid harnesses.source`, 4)
+  return {
+    notifySeconds: reqInt(root["notifySeconds"], "notifySeconds", 0, MAX_SECONDS),
+    notifyOverrides: notifyOverrides(root["notifyOverrides"], file),
+    readMax: reqInt(root["readMax"], "readMax", 1, 1000),
+    staleMinutes: reqInt(root["staleMinutes"], "staleMinutes", 0, MAX_SECONDS),
+    wait: {
+      seconds: reqInt(wait["seconds"], "wait.seconds", 1, MAX_SECONDS),
+      maxSeconds: reqInt(wait["maxSeconds"], "wait.maxSeconds", 1, MAX_SECONDS),
+      maxIdle: reqInt(wait["maxIdle"], "wait.maxIdle", 1),
+    },
+    capture: {
+      lines: reqInt(capture["lines"], "capture.lines", 1),
+      maxLines: reqInt(capture["maxLines"], "capture.maxLines", 1),
+    },
+    tmux: {
+      enabled: reqBool(tmux["enabled"], "tmux.enabled"),
+      inputSettleMs: reqInt(tmux["inputSettleMs"], "tmux.inputSettleMs", 0, MAX_TIMER_MS),
+      postPasteMs: reqInt(tmux["postPasteMs"], "tmux.postPasteMs", 0, MAX_TIMER_MS),
+      enterPresses: reqInt(tmux["enterPresses"], "tmux.enterPresses", 0),
+      postSendMs: reqInt(tmux["postSendMs"], "tmux.postSendMs", 0, MAX_TIMER_MS),
+      badges: reqBool(tmux["badges"], "tmux.badges"),
+    },
+    harnesses: { declared, defaultName, source: harnesses["source"] },
+    wake: { enabled: reqBool(wake["enabled"], "wake.enabled"), warnSeconds: warnSeconds(wake["warnSeconds"], file, 300) },
+  }
+}
+
+export function deserializeRuntimeSettings(raw: SerializedRuntimeSettings): RuntimeSettings {
+  const declared: Record<string, ResolvedHarness> = {}
+  for (const [name, preset] of Object.entries(raw.harnesses.declared)) {
+    declared[name] = {
+      name: preset.name,
+      bin: preset.bin,
+      ready: new RegExp(preset.ready.source, preset.ready.flags),
+      ...(preset.limited === undefined ? {} : { limited: new RegExp(preset.limited.source, preset.limited.flags) }),
+      ...(preset.note === undefined ? {} : { note: preset.note }),
+    }
+  }
+  return {
+    notifySeconds: raw.notifySeconds,
+    notifyOverrides: { ...raw.notifyOverrides },
+    readMax: raw.readMax,
+    staleMinutes: raw.staleMinutes,
+    wait: { ...raw.wait },
+    capture: { ...raw.capture },
+    tmux: { ...raw.tmux },
+    harnesses: { declared, defaultName: raw.harnesses.defaultName ?? undefined, source: raw.harnesses.source },
+    wake: { ...raw.wake },
+  }
+}
+
+function configRevisionOf(serialized: SerializedRuntimeSettings): string {
+  const declared = Object.fromEntries(Object.entries(serialized.harnesses.declared).map(([name, preset]) => [name,
+    { bin: preset.bin, ready: preset.ready, limited: preset.limited ?? null }]))
+  const effective = { notifySeconds: serialized.notifySeconds, notifyOverrides: serialized.notifyOverrides,
+    readMax: serialized.readMax, staleMinutes: serialized.staleMinutes, wait: serialized.wait, capture: serialized.capture,
+    tmux: serialized.tmux, wake: serialized.wake, harnesses: { declared, defaultName: serialized.harnesses.defaultName } }
+  return createHash("sha256").update(canonicalJson(effective)).digest("hex")
+}
+
 /**
- * The only place ttt reads `process.env`: `TTT_HOME` picks the home, `TMUX_PANE` names the caller's pane,
- * and `CHAT_ENV` names its harness chats.
+ * The only place ttt reads `process.env` for a caller: `TTT_HOME`, `TMUX_PANE`, `PATH`, `CHAT_ENV`,
+ * route homes and agy server credentials. Never touches disk.
  */
-export async function resolveSettings(env: NodeJS.ProcessEnv = process.env): Promise<Settings> {
-  const home = env["TTT_HOME"] ?? join(homedir(), ".ttt")
-  const defaults = defaultSettings(home)
-  const found = await readConfigFile(home)
-  const settings = found ? applySettings(defaults, found.file, found.text) : defaults
+export function callerEnv(env: NodeJS.ProcessEnv = process.env): CallerEnv {
+  const home = daemonHome(env)
   const all = Object.entries(CHAT_ENV).flatMap(([harness, name]) => {
     const chat = env[name]?.trim()
     return chat === undefined || chat === "" ? [] : [{ harness: harness as ChatKind, chat }]
@@ -144,7 +283,23 @@ export async function resolveSettings(env: NodeJS.ProcessEnv = process.env): Pro
   const address = env["ANTIGRAVITY_LS_ADDRESS"]?.trim()
   const token = env["ANTIGRAVITY_CSRF_TOKEN"]?.trim()
   const antigravityServer = address && token ? { address, token } : null
-  return { ...settings, currentPane: env["TMUX_PANE"]?.trim() || undefined, path: env["PATH"], chats, routeHomes, antigravityServer }
+  return { home, currentPane: env["TMUX_PANE"]?.trim() || undefined, path: env["PATH"], chats, routeHomes, antigravityServer }
+}
+
+/** Daemon-owned runtime config loader (DEC-170): reads `config.jsonc` then `config.json` once at startup. */
+export async function loadDaemonConfig(home: string): Promise<LoadedDaemonConfig> {
+  const defaults = defaultRuntimeSettings()
+  const found = await readConfigFile(home)
+  const settings = found ? applySettings(defaults, found.file, found.text) : defaults
+  const serialized = serializeRuntimeSettings(settings)
+  const configRevision = configRevisionOf(serialized)
+  const file = found?.file ?? null
+  // Enforce the daemon control response frame cap at preflight so no ready daemon can fail `op: "config"`.
+  const frame = JSON.stringify({ v: 1, callId: "0".repeat(36), kind: "config", home, instanceId: "0".repeat(36), configRevision, file, settings: serialized })
+  if (Buffer.byteLength(frame) + 1 > CONTROL_LIMIT) {
+    throw new CliError(`${file ?? home}: effective configuration exceeds the ${CONTROL_LIMIT}-byte daemon control limit`, 2)
+  }
+  return { home, file, configRevision, settings, serialized }
 }
 
 /** The first existing config file; a malformed one fails in `applySettings` rather than falling through. */
@@ -160,17 +315,13 @@ async function readConfigFile(home: string): Promise<{ file: string; text: strin
   return undefined
 }
 
-function applySettings(defaults: Settings, file: string, text: string): Settings {
+function applySettings(defaults: RuntimeSettings, file: string, text: string): RuntimeSettings {
   const errors: ParseError[] = []
   const raw: unknown = parse(text, errors, { allowTrailingComma: true })
   if (errors[0]) {
     throw new CliError(`${file}: ${printParseErrorCode(errors[0].error)} at offset ${errors[0].offset}`, 2)
   }
-  const root = section(raw, file, "settings", ["notifySeconds", "notifyOverrides", "readMax", "staleMinutes", "wait", "capture", "tmux", "harnesses", "wake"])
-  const wait = section(root["wait"], file, "wait", ["seconds", "maxSeconds", "maxIdle"])
-  const capture = section(root["capture"], file, "capture", ["lines", "maxLines"])
-  const tmux = section(root["tmux"], file, "tmux", ["enabled", "inputSettleMs", "postPasteMs", "enterPresses", "postSendMs", "badges"])
-  const wake = section(root["wake"], file, "wake", ["enabled", "warnSeconds"])
+  const { root, wait, capture, tmux, wake } = settingsSections(raw, file)
   const int = (value: unknown, path: string, fallback: number, max?: number): number => positiveInt(value, file, path, fallback, max)
   const atLeastOne = (value: unknown, path: string, fallback: number, max?: number): number => {
     const parsed = int(value, path, fallback, max)
@@ -193,7 +344,6 @@ function applySettings(defaults: Settings, file: string, text: string): Settings
   }
 
   return {
-    home: defaults.home,
     notifySeconds: int(root["notifySeconds"], "notifySeconds", defaults.notifySeconds, MAX_SECONDS),
     notifyOverrides: notifyOverrides(root["notifyOverrides"], file),
     readMax: atLeastOne(root["readMax"], "readMax", defaults.readMax, 1000),
@@ -210,11 +360,6 @@ function applySettings(defaults: Settings, file: string, text: string): Settings
     tmux: pacing,
     harnesses: parseHarnesses(root["harnesses"], file),
     wake: { enabled: bool(wake["enabled"], file, "wake.enabled", defaults.wake.enabled), warnSeconds: warnSeconds(wake["warnSeconds"], file, defaults.wake.warnSeconds) },
-    currentPane: defaults.currentPane,
-    path: defaults.path,
-    chats: defaults.chats,
-    routeHomes: defaults.routeHomes,
-    antigravityServer: defaults.antigravityServer,
   }
 }
 
@@ -317,11 +462,11 @@ export async function copyLegacySettings(home: string): Promise<LegacyConfigCopy
   for (const key of present) values[key] = readPath(raw, key.split("."))
   const skipped: { key: string; reason: string }[] = []
   for (const key of unsupportedKeys(raw)) skipped.push({ key, reason: `${file}: unsupported old setting; not copied` })
-  const validate = (keys: string[], defaults = defaultSettings(home)): void => {
+  const validate = (keys: string[], defaults = defaultRuntimeSettings()): void => {
     applySettings(defaults, `${file} (legacy copy)`, json(nested(keys, (key) => values[key])))
   }
   // Scalar validation uses neutral tmux pacing, so bounds are judged per value and not by an aggregate.
-  const neutral = defaultSettings(home)
+  const neutral = defaultRuntimeSettings()
   neutral.tmux = { ...neutral.tmux, inputSettleMs: 0, postPasteMs: 0, enterPresses: 1, postSendMs: 0 }
   const scalars = present.filter((key) => {
     try { validate([key], neutral); return true } catch(error) {

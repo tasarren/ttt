@@ -25,7 +25,7 @@ export const layout: TmuxVerb = async(argv, ctx) => {
   if (command === "list") {
     const { values, positionals } = parseCommandArgs(rest, LIST_OPTIONS)
     if (positionals.length > 0) throw usageError(USAGE)
-    const names = await withRecords(ctx.binPath, (call) => layoutNames(call))
+    const names = await withRecords(ctx.binPath, ctx.snapshot, (call) => layoutNames(call))
     if (values.json) process.stdout.write(`${JSON.stringify(names)}\n`)
     else process.stdout.write(names.length === 0 ? "ttt: no layouts saved yet (ttt tmux save NAME).\n" : `${names.join("\n")}\n`)
     return
@@ -38,7 +38,7 @@ export const layout: TmuxVerb = async(argv, ctx) => {
     const record = layoutRecord(text, path)
     const name = values.name ?? basename(path).replace(/\.jsonc?$/, "")
     if (name === "" || name === basename(path)) throw usageError("use --name NAME for a file without a .jsonc extension")
-    const saved = await withRecords(ctx.binPath, (call) => saveLayout(call, name, record, values.force))
+    const saved = await withRecords(ctx.binPath, ctx.snapshot, (call) => saveLayout(call, name, record, values.force))
     process.stdout.write(`imported layout ${saved.name} revision ${String(saved.revision)}\n`)
     return
   }
@@ -46,7 +46,7 @@ export const layout: TmuxVerb = async(argv, ctx) => {
     const { values, positionals } = parseCommandArgs(rest, EXPORT_OPTIONS)
     const [name, path, ...extra] = positionals
     if (name === undefined || path === undefined || extra.length > 0) throw usageError(USAGE)
-    await withRecords(ctx.binPath, async(call) => {
+    await withRecords(ctx.binPath, ctx.snapshot, async(call) => {
       const saved = await readLayout(call, name)
       if (saved === undefined) throw new CliError(`no layout named ${name}`, 2)
       await writeExportedText(path, saved.content, { force: values.force })

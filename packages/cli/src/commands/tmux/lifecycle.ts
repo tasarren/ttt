@@ -216,7 +216,7 @@ async function createPane(ctx: TmuxVerbContext, values: CreateValues, program: P
  */
 async function register(ctx: TmuxVerbContext, seat: { session: string; windowName: string; paneId: string }, agent: string, created: string): Promise<void> {
   try {
-    const seated = await seatContext(ctx.settings, ctx.tmux, ctx.binPath, { ...seat, via: DetectionSource.PaneEnv }, agent)
+    const seated = await seatContext({ settings: ctx.settings, ...ctx.snapshot }, ctx.tmux, ctx.binPath, { ...seat, via: DetectionSource.PaneEnv }, agent)
     try { await ensureRegistered(seated) } finally { closeContext(seated) }
   } catch(error) {
     const reason = errorMessage(error)

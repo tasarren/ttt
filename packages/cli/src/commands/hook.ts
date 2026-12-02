@@ -9,7 +9,8 @@ import { text } from "node:stream/consumers"
 
 import { chatTitle, claudeTitleMarker } from "../chat-title.ts"
 import { boundTeammate, chatSeat, directoryOf, query, seatContext, withBase } from "../context.ts"
-import { daemonHome, resolveSettings, wakePath } from "../settings.ts"
+import { loadClientSettings } from "../daemon/start.ts"
+import { callerEnv, daemonHome, wakePath } from "../settings.ts"
 import { wakeWarnings } from "./inbox.ts"
 import { dispatch } from "./messages.ts"
 import { errorMessage } from "../cli-error.ts"
@@ -84,17 +85,20 @@ export async function hook(argv: string[], binPath: string): Promise<void> {
 
 /** The caller's notice, or with `remind` the join reminder for an unjoined chat; "" when there is nothing to say. */
 async function notice(harness: string, chat: string, binPath: string, remind: boolean): Promise<string> {
-  const settings = await resolveSettings()
+  const env = callerEnv()
   const reminder = remind ? `ttt: this ${harness} chat has not joined a teammate. Run: ttt join --name NAME\n` : ""
   // A home without a store holds no caller; never start the daemon just to learn that.
-  if (!existsSync(join(settings.home, "ttt.sqlite"))) return chat === "" ? "" : reminder
+  if (!existsSync(join(env.home, "ttt.sqlite"))) return chat === "" ? "" : reminder
+  if (chat === "" && env.currentPane === undefined) return ""
+  const client = await loadClientSettings(env, binPath)
+  const { settings } = client
   const tmux = new Tmux(settings.tmux)
   // A chat ID decides with no tmux call (DEC-144); only a hook without one looks at the pane.
   const seat = chat === "" && settings.tmux.enabled ? await tmux.identity.detect(settings.currentPane).catch(() => null) : null
   if (seat === null && chat === "") return ""
-  return withBase(settings, tmux, binPath, async(ctx) => {
+  return withBase(client, tmux, binPath, async(ctx) => {
     const found = await directoryOf(ctx, null)
-    const held = seat === null ? undefined : boundTeammate((await seatContext(settings, tmux, binPath, seat, seat.windowName)).claim!, found)
+    const held = seat === null ? undefined : boundTeammate((await seatContext(client, tmux, binPath, seat, seat.windowName)).claim!, found)
     const binding = seat === null
       ? chatSeat(found, harness, chat)
       : found.bindings.find((item) => item.teammateId === held?.id && item.kind === "tmux")
@@ -140,9 +144,10 @@ async function antigravity(input: ReturnType<typeof hookInput>, chat: string, bi
 
 /** `claude --end` (SessionEnd): only this chat's binding ends. The pane binding and any handoff stay. */
 async function endChat(chat: string, binPath: string): Promise<void> {
-  const settings = await resolveSettings()
-  if (chat === "" || !existsSync(join(settings.home, "ttt.sqlite"))) return
-  return withBase(settings, new Tmux(settings.tmux), binPath, async(ctx) => {
+  const env = callerEnv()
+  if (chat === "" || !existsSync(join(env.home, "ttt.sqlite"))) return
+  const client = await loadClientSettings(env, binPath)
+  return withBase(client, new Tmux(client.settings.tmux), binPath, async(ctx) => {
     const found = await directoryOf(ctx, null)
     const binding = chatSeat(found, "claude", chat)
     const teammate = found.teammates.find((item) => item.id === binding?.teammateId)

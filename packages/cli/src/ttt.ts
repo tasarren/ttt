@@ -14,7 +14,7 @@ import { candidate, guardian } from "./daemon/guardian.ts"
 import { daemonStatus, restartDaemon, startDaemon, stopDaemon } from "./daemon/start.ts"
 import { main } from "./main.ts"
 import { isUuid } from "./protocol.ts"
-import { daemonHome, daemonSettings } from "./settings.ts"
+import { daemonHome, loadDaemonConfig } from "./settings.ts"
 
 const DAEMON_USAGE = "usage: ttt daemon start|status|stop|restart\n       ttt --daemon (foreground)"
 
@@ -25,7 +25,7 @@ async function run(argv: string[], binPath: string): Promise<void> {
     return
   }
   if (command === "config") {
-    await config(args)
+    await config(args, binPath)
     return
   }
   if (command === "db") { await db(args); return }
@@ -33,11 +33,21 @@ async function run(argv: string[], binPath: string): Promise<void> {
   if (command === "join") { await join(args, binPath); return }
   if (command === "session") { await session(args, binPath); return }
   if (command === "setup") { await setup(args); return }
+  if (command === "--ttt-config-disk") {
+    const [home, mode] = args
+    if (args.length !== 2 || !home?.startsWith("/") || mode !== "show" && mode !== "validate") throw new CliError("invalid internal config arguments", 2)
+    const loaded = await loadDaemonConfig(home)
+    process.stdout.write(mode === "validate" ? "Configuration valid.\n"
+      : `${JSON.stringify({ source: "disk", home: loaded.home, file: loaded.file, configRevision: loaded.configRevision, ...loaded.serialized }, null, 2)}\n`)
+    return
+  }
   if (command === "--ttt-guardian" || command === "--ttt-candidate") {
-    const [home, instanceId, configRevision] = args
-    if (args.length !== 3 || !home?.startsWith("/") || !isUuid(instanceId)
-      || configRevision === undefined || !/^[0-9a-f]{64}$/.test(configRevision)) throw new CliError("invalid internal startup arguments", 2)
-    const options = { home, instanceId, configRevision, binPath }
+    const [home, instanceId, flag, replaceInstanceId] = args
+    const replacing = args.length === 4 && flag === "--replace" && isUuid(replaceInstanceId)
+    if ((args.length !== 2 && !replacing) || !home?.startsWith("/") || !isUuid(instanceId)) {
+      throw new CliError("invalid internal startup arguments", 2)
+    }
+    const options = { home, instanceId, binPath, ...(replacing ? { replaceInstanceId } : {}) }
     if (command === "--ttt-guardian") await guardian(options)
     else await candidate(options)
     return
@@ -49,7 +59,7 @@ async function run(argv: string[], binPath: string): Promise<void> {
     }
     if (command === "--daemon") {
       if (args.length !== 0) throw new CliError(DAEMON_USAGE, 2)
-      await candidate({ ...await daemonSettings(), instanceId: randomUUID(), binPath }, true)
+      await candidate({ home: daemonHome(), instanceId: randomUUID(), binPath }, true)
       return
     }
     if (args.length !== 1) throw new CliError(DAEMON_USAGE, 2)
@@ -57,8 +67,8 @@ async function run(argv: string[], binPath: string): Promise<void> {
     switch (args[0]) {
       case "status": result = await daemonStatus(daemonHome()); break
       case "stop": result = await stopDaemon(daemonHome()); break
-      case "start": result = await startDaemon({ ...await daemonSettings(), binPath }); break
-      case "restart": result = await restartDaemon({ ...await daemonSettings(), binPath }); break
+      case "start": result = await startDaemon({ home: daemonHome(), binPath }); break
+      case "restart": result = await restartDaemon({ home: daemonHome(), binPath }); break
       default: throw new CliError(DAEMON_USAGE, 2)
     }
     process.stdout.write(`${JSON.stringify(result)}\n`)

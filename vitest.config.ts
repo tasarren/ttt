@@ -6,6 +6,9 @@ import { defineConfig } from "vitest/config"
 delete process.env["CLAUDE_CODE_SESSION_ID"]
 delete process.env["CODEX_THREAD_ID"]
 delete process.env["OPENCODE_SESSION_ID"]
+delete process.env["ANTIGRAVITY_CONVERSATION_ID"]
+delete process.env["ANTIGRAVITY_LS_ADDRESS"]
+delete process.env["ANTIGRAVITY_CSRF_TOKEN"]
 delete process.env["TTT_CHAT"]
 // Test panes run no shell (dd reads and drops input); this is the second layer: if a pane or lab script ever
 // starts bash, it writes no history to the owner's ~/.bash_history.

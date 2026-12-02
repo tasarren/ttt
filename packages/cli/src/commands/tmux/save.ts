@@ -25,7 +25,7 @@ export const save: TmuxVerb = async(argv, ctx) => {
   if (name === undefined || extra.length > 0) throw usageError("usage: ttt tmux save NAME [--force] [--session S]")
   const session = ctx.session
   const tree = await ctx.tmux.inventory.tree(session)
-  const stored = await withRecords(ctx.binPath, (call) => readSessionRecord(call, session))
+  const stored = await withRecords(ctx.binPath, ctx.snapshot, (call) => readSessionRecord(call, session))
   const record = stored === undefined ? undefined : parseSessionRecordText(stored.data, `session record ${stored.session}`)
   const processes = await readProcessTable().catch(() => undefined)
   const layout: Layout = {
@@ -46,7 +46,7 @@ export const save: TmuxVerb = async(argv, ctx) => {
     windows.push({ name: window.name, ...(panes.length > 1 ? { layout: geometry } : {}), panes })
   }
   const text = serializeLayout({ ...layout, windows })
-  const saved = await withRecords(ctx.binPath, (call) => saveLayout(call, name, layoutRecord(text, `layout ${name}`), values.force))
+  const saved = await withRecords(ctx.binPath, ctx.snapshot, (call) => saveLayout(call, name, layoutRecord(text, `layout ${name}`), values.force))
   process.stdout.write(`saved ${windows.length} window${windows.length === 1 ? "" : "s"} to layout ${name} (revision ${String(saved.revision)})\n`)
   if (guessed > 0) process.stdout.write(`ttt: ${guessed} pane${guessed === 1 ? "" : "s"} had no @ttt_command; saved the process name with "source": "process", check them before restoring.\n`)
 }

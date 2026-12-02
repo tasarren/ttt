@@ -13,8 +13,9 @@ import { DaemonConnection } from "./client/connection.ts"
 import type { ApiOutcome, BodySink } from "./client/connection.ts"
 import { RecoveryStore, recordRef } from "./client/recovery.ts"
 import type { SavedRequest } from "./client/recovery.ts"
-import { readyDaemon } from "./daemon/start.ts"
-import { resolveSettings } from "./settings.ts"
+import { loadClientSettings, readyDaemon, readyStatus } from "./daemon/start.ts"
+import type { ClientConfig, SnapshotRef } from "./daemon/start.ts"
+import { callerEnv } from "./settings.ts"
 import type { Settings } from "./settings.ts"
 
 export interface Api {
@@ -27,6 +28,8 @@ export interface Api {
 /** One invocation's resolved caller. A tmux caller carries the verified seat; a joined chat never does. */
 export interface Context {
   settings: Settings
+  /** Daemon instance and config revision that supplied `settings`; `openApi` refuses if they drift mid-invocation. */
+  snapshot: SnapshotRef
   tmux: Tmux
   binPath: string
   session: string
@@ -57,16 +60,22 @@ const JOIN_HINT = "run ttt join --name NAME"
  * teammate and an unbound one is refused. Only a caller without a chat ID uses its registered tmux pane.
  */
 export async function createContext(binPath: string): Promise<Context> {
-  const settings = await resolveSettings()
-  const tmux = new Tmux(settings.tmux)
-  const [first] = settings.chats
+  const env = callerEnv()
+  const [first] = env.chats
   if (first !== undefined) {
     // A home without a store holds no join; never start the daemon just to learn that.
-    const native = existsSync(join(settings.home, "ttt.sqlite")) ? await nativeContext(baseContext(settings, tmux, binPath)) : null
+    if (!existsSync(join(env.home, "ttt.sqlite"))) throw new CliError(`this ${first.harness} chat has not joined a teammate; ${JOIN_HINT}`, 2)
+    const client = await loadClientSettings(env, binPath)
+    const native = await nativeContext(baseContext(client, new Tmux(client.settings.tmux), binPath))
     if (native !== null) return native
     throw new CliError(`this ${first.harness} chat has not joined a teammate; ${JOIN_HINT}`, 2)
   }
   const none = `ttt needs a registered tmux pane or a joined chat; ${JOIN_HINT}`
+  // Without a chat ID or TMUX_PANE, fail before starting a daemon in an uninitialized home.
+  if (env.currentPane === undefined) throw new CliError(`${none} (ttt cannot tell which tmux pane you are in (no TMUX_PANE); run ttt join SESSION --name NAME)`, 2)
+  const client = await loadClientSettings(env, binPath)
+  const { settings } = client
+  const tmux = new Tmux(settings.tmux)
   if (!settings.tmux.enabled) throw new CliError(`${none} (tmux is disabled by tmux.enabled: false)`, 2)
   let detected: Awaited<ReturnType<Tmux["identity"]["detect"]>>
   try {
@@ -75,18 +84,19 @@ export async function createContext(binPath: string): Promise<Context> {
     throw new CliError(`${none} (${errorMessage(error)})`, 2)
   }
   const stamped = await tmux.options.get({ scope: "pane", target: detected.paneId, key: UserOption.Agent }).catch(() => undefined)
-  return seatContext(settings, tmux, binPath, detected, stamped ?? await defaultName(tmux, detected.session, detected.windowName))
+  return seatContext(client, tmux, binPath, detected, stamped ?? await defaultName(tmux, detected.session, detected.windowName))
 }
 
 /** A caller with no identity yet, lending settings and a daemon connection to join, hook and chat lookup. */
-export function baseContext(settings: Settings, tmux: Tmux, binPath: string): Context {
-  return { settings, tmux, binPath, session: "", senderName: "", windowName: "",
+export function baseContext(client: ClientConfig, tmux: Tmux, binPath: string): Context {
+  return { settings: client.settings, snapshot: { configRevision: client.configRevision, instanceId: client.instanceId },
+    tmux, binPath, session: "", senderName: "", windowName: "",
     senderPane: "", via: "base", claim: null, actor: null, api: null, directory: null, claimed: false }
 }
 
 /** Runs FN with a base context and always closes its daemon connection. */
-export async function withBase<T>(settings: Settings, tmux: Tmux, binPath: string, run: (ctx: Context) => Promise<T>): Promise<T> {
-  const ctx = baseContext(settings, tmux, binPath)
+export async function withBase<T>(client: ClientConfig, tmux: Tmux, binPath: string, run: (ctx: Context) => Promise<T>): Promise<T> {
+  const ctx = baseContext(client, tmux, binPath)
   try { return await run(ctx) } finally { closeContext(ctx) }
 }
 
@@ -120,9 +130,10 @@ export function boundTeammate(claim: RegistrationClaimV1, found: DirectoryDataV1
  * A caller seated in `seat.paneId`, claimed with that pane's own verified evidence. `ttt tmux create`
  * uses it to register the pane it just created, never the pane it runs in.
  */
-export async function seatContext(settings: Settings, tmux: Tmux, binPath: string,
+export async function seatContext(client: ClientConfig, tmux: Tmux, binPath: string,
   seat: { session: string; windowName: string; paneId: string; via: DetectionSource }, teammate: string): Promise<Context> {
-  return { settings, tmux, binPath, session: seat.session, senderName: teammate, windowName: seat.windowName,
+  return { settings: client.settings, snapshot: { configRevision: client.configRevision, instanceId: client.instanceId },
+    tmux, binPath, session: seat.session, senderName: teammate, windowName: seat.windowName,
     senderPane: seat.paneId, via: seat.via, claim: await seatClaim(tmux, seat.paneId, seat.session, teammate),
     actor: null, api: null, directory: null, claimed: false }
 }
@@ -152,9 +163,18 @@ async function defaultName(tmux: Tmux, session: string, windowName: string): Pro
 
 export async function openApi(ctx: Context): Promise<Api> {
   if (ctx.api !== null) return ctx.api
-  const ready = await readyDaemon(ctx.binPath)
-  ctx.api = { connection: await DaemonConnection.open(ready.home), store: await RecoveryStore.open(ready.home), incarnation: ready.incarnation, configRevision: ready.configRevision }
-  return ctx.api
+  const ready = await readyDaemon(ctx.binPath, ctx.snapshot)
+  const connection = await DaemonConnection.open(ready.home)
+  try {
+    const live = await connection.status()
+    if (live.home !== ready.home) throw new CliError("daemon reports a different canonical home", 4)
+    const verified = readyStatus(live, ctx.snapshot)
+    ctx.api = { connection, store: await RecoveryStore.open(verified.home), incarnation: verified.incarnation, configRevision: verified.configRevision }
+    return ctx.api
+  } catch(error) {
+    connection.close()
+    throw error
+  }
 }
 
 /** One directory read per invocation, or a fresh read after a commit. */

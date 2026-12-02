@@ -10,28 +10,21 @@ import {
   TransportCode, UnavailableCode, WorkerRole, parseWorkerMessage,
 } from "../protocol.ts"
 import type { ApplicationState, ControlRequest, ControlResponse, DeliveryCommand, WorkerInput } from "../protocol.ts"
-import { daemonSettings, resolveSettings } from "../settings.ts"
+import { callerEnv } from "../settings.ts"
+import type { LoadedDaemonConfig, RuntimeSettings } from "../settings.ts"
 import { TTT_VERSION } from "../version.ts"
 import { DeliveryScheduler } from "./delivery.ts"
 import { Dispatcher } from "./dispatch.ts"
 import { ClosedPaneSweep } from "./sweep.ts"
 
 type ServeOptions = {
-  home: string; instanceId: string; configRevision: string; workerUrl: URL; activate: Promise<void>
+  home: string; instanceId: string; config: LoadedDaemonConfig; workerUrl: URL; activate: Promise<void>
   onPrepared: () => void; releaseOwnership: () => void
 }
 type WorkerHandle = { worker: Worker; ready: Promise<ApplicationState>; exit: Promise<void>; exited: boolean; closing: boolean; closed: boolean; refused: boolean }
 
-/**
- * Active delivery needs the same settings the daemon was started with; a changed file disables it until
- * restart. ponytail: settings and revision are two reads, so an edit between them can pair the wrong pair.
- */
-async function deliveryScheduler(revision: string, post: (job: DeliveryJob) => Promise<DeliveryResult>): Promise<DeliveryScheduler | null> {
-  const settings = await resolveSettings()
-  if ((await daemonSettings()).configRevision !== revision) {
-    process.stderr.write("ttt: config changed since daemon start; active delivery is off until restart\n")
-    return null
-  }
+/** Active delivery uses the daemon's one startup settings snapshot (DEC-170). */
+function deliveryScheduler(settings: RuntimeSettings, post: (job: DeliveryJob) => Promise<DeliveryResult>): DeliveryScheduler | null {
   if (!settings.tmux.enabled && !settings.wake.enabled) return null
   return new DeliveryScheduler({ post, tmux: settings.tmux, panes: settings.tmux.enabled, wake: settings.wake.enabled,
     windows: { seconds: settings.notifySeconds, overrides: settings.notifyOverrides } })
@@ -64,7 +57,7 @@ export async function serve(options: ServeOptions): Promise<void> {
   const sockets = new Map<Socket, Promise<void>>()
 
   const spawn = (role: WorkerRole): WorkerHandle => {
-    const data: WorkerInput = { role, path: join(options.home, "ttt.sqlite"), configRevision: options.configRevision }
+    const data: WorkerInput = { role, path: join(options.home, "ttt.sqlite"), configRevision: options.config.configRevision }
     const worker = new Worker(options.workerUrl, { workerData: data })
     let readyDone = false
     let resolveReady!: (value: ApplicationState) => void
@@ -136,7 +129,11 @@ export async function serve(options: ServeOptions): Promise<void> {
   const control = (request: ControlRequest): ControlResponse => {
     if (request.op === "status") {
       return { v: 1, callId: request.callId, kind: "status", home: options.home, instanceId: options.instanceId,
-        packageVersion: TTT_VERSION, configRevision: options.configRevision, control: { min: 1, max: 1 }, api: { min: API_VERSION, max: API_VERSION }, state, application }
+        packageVersion: TTT_VERSION, configRevision: options.config.configRevision, control: { min: 1, max: 1 }, api: { min: API_VERSION, max: API_VERSION }, state, application }
+    }
+    if (request.op === "config") {
+      return { v: 1, callId: request.callId, kind: "config", home: options.home, instanceId: options.instanceId,
+        configRevision: options.config.configRevision, file: options.config.file, settings: options.config.serialized }
     }
     if (request.instanceId !== options.instanceId) return { v: 1, callId: request.callId, kind: "error", code: ControlCode.Stale, instanceId: options.instanceId }
     requestStop() // Only marks draining; the reply is written before the asynchronous shutdown starts.
@@ -188,10 +185,9 @@ export async function serve(options: ServeOptions): Promise<void> {
             const command: DeliveryCommand = { kind: "delivery", id, value: job, stamp: { socket: `${options.instanceId}:delivery`, live: dispatcher.live() } }
             writer.worker.postMessage(command)
           })
-          scheduler = await deliveryScheduler(options.configRevision, post)
+          scheduler = deliveryScheduler(options.config.settings, post)
           await scheduler?.start()
-          const settings = await resolveSettings()
-          sweep = new ClosedPaneSweep(post, settings.tmux.enabled ? settings.tmux : null, join(settings.routeHomes.antigravityHome, "presence"))
+          sweep = new ClosedPaneSweep(post, options.config.settings.tmux.enabled ? options.config.settings.tmux : null, join(callerEnv().routeHomes.antigravityHome, "presence"))
           sweep.start()
         }
       } else await Promise.race([writer.exit, stopped])

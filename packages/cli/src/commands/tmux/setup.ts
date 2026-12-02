@@ -21,7 +21,7 @@ export interface CreateSessionInput {
 export async function createSession(ctx: TmuxVerbContext, input: CreateSessionInput): Promise<void> {
   checkName(() => { assertName(input.name, "session name") })
   const layoutName = input.layout
-  const stored = layoutName === undefined ? undefined : await withRecords(ctx.binPath, (call) => readLayout(call, layoutName))
+  const stored = layoutName === undefined ? undefined : await withRecords(ctx.binPath, ctx.snapshot, (call) => readLayout(call, layoutName))
   if (layoutName !== undefined && stored === undefined) throw usageError(`no layout named ${layoutName} (run: ttt tmux layout list)`)
   const layout = stored === undefined ? undefined : parseLayout(stored.data, `layout ${stored.name}`)
   if (layout) {
@@ -54,7 +54,7 @@ export async function createSession(ctx: TmuxVerbContext, input: CreateSessionIn
     }
     const storedRecord = { version: 1 as const, session: input.name, profile: profile.name, hookBin: ctx.binPath,
       ...(input.layout !== undefined ? { layout: input.layout } : {}), createdAt: new Date().toISOString() }
-    await withRecords(ctx.binPath, (call) => saveSessionRecord(call, input.name,
+    await withRecords(ctx.binPath, ctx.snapshot, (call) => saveSessionRecord(call, input.name,
       { content: serializeSessionRecord(storedRecord), data: sessionRecordData(storedRecord) }, true))
   } catch(error) {
     // Report what actually happened: the windows opened before the fault and the real cleanup outcome.

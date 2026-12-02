@@ -5,6 +5,15 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 
 ## [Unreleased]
 
+### Changed
+
+- The daemon alone now loads and validates `config.jsonc`/`config.json` at startup and serves its active
+  in-memory snapshot to CLI commands until `ttt daemon restart`. Editing or corrupting the file on disk no
+  longer disrupts active commands, and `ttt daemon restart` validates the file before stopping the running
+  daemon so invalid edits leave the current daemon running. `ttt config show` reports active settings when
+  running (`source: "active"`) and disk values when stopped (`source: "disk"`); `ttt config validate` checks
+  the disk file without applying it or leaving a daemon running.
+
 ## [0.2.4] - 2026-11-24
 
 ### Added

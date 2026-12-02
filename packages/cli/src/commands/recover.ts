@@ -8,7 +8,7 @@ import type { SavedRequest } from "../client/recovery.ts"
 import { daemonStatus, startDaemon } from "../daemon/start.ts"
 import type { DaemonStatus } from "../daemon/start.ts"
 import { isUuid } from "../protocol.ts"
-import { daemonHome, daemonSettings } from "../settings.ts"
+import { daemonHome } from "../settings.ts"
 
 const USAGE = `usage: ttt recover list [--max N] [--after CURSOR] [--json]
        ttt recover show REQUEST_ID [--incarnation ID] [--json]
@@ -46,7 +46,7 @@ export async function recover(argv: string[], binPath: string): Promise<void> {
     const saved = await store.select(requestId, incarnation)
     if (saved === null) throw new CliError(`no valid local envelope for ${requestId}; retry cannot infer input`, 2)
     await store.confirm(saved)
-    const status = await startDaemon({ ...await daemonSettings(), home: store.home, binPath })
+    const status = await startDaemon({ home: store.home, binPath })
     requireReady(status, saved.request.incarnation)
     const connection = await DaemonConnection.open(status.home)
     try { await retrySaved({ store, connection, output, saved }) } finally { connection.close() }

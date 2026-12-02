@@ -99,7 +99,8 @@ test("a mid-build tmux fault reports created windows and the real cleanup", { ti
   const root = await scratch()
   const home = await mkdtemp(join(tmpdir(), "ttt-layout-fault-"))
   const socket = `ttt-layout-fault-${process.pid}`
-  const tmux = async(...args: string[]): Promise<string> => (await execFileAsync("tmux", ["-L", socket, ...args])).stdout.trim()
+  const tmuxEnv: NodeJS.ProcessEnv = { ...process.env, TTT_HOME: home }
+  const tmux = async(...args: string[]): Promise<string> => (await execFileAsync("tmux", ["-L", socket, ...args], { env: tmuxEnv })).stdout.trim()
   const socketPath = await tmux("-f", "/dev/null", "new-session", "-d", "-s", "keep", "dd of=/dev/null status=none").then(() => tmux("display-message", "-p", "#{socket_path}"))
   const env: NodeJS.ProcessEnv = { ...process.env, TTT_HOME: home, TMUX: `${socketPath},0,0` }
   delete env["TMUX_PANE"]
@@ -124,6 +125,7 @@ test("a mid-build tmux fault reports created windows and the real cleanup", { ti
     assert.equal(await tmux("has-session", "-t", "keep").then(() => "alive"), "alive", "an unrelated session is never touched")
   } finally {
     await tmux("kill-server").catch(() => undefined)
+    await execFileAsync(process.execPath, [BIN, "daemon", "stop"], { env }).catch(() => undefined)
     await rm(home, { recursive: true, force: true })
   }
 })

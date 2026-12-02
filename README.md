@@ -535,19 +535,24 @@ Optional file `~/.ttt/config.jsonc` (or `config.json`). Comments and trailing co
 `config.json`. Unknown keys are rejected so typos surface immediately. `TTT_HOME` moves the whole
 directory; boards always live in `<TTT_HOME>/boards`. Old `settings.jsonc`/`settings.json` files are no
 longer read; they are input for migration only, and their `boardRoot` and `lock` keys have no replacement.
-Each command reads the current file. A running daemon keeps the revision it started with until
-`ttt daemon restart`. Reading config never rewrites it; edits are yours.
+The daemon alone reads and validates runtime configuration at startup and holds that snapshot in memory until
+`ttt daemon restart`. Ordinary commands get runtime settings from the running daemon rather than reading the
+file on disk, so editing `config.jsonc` never breaks active commands. `ttt daemon restart` validates the new
+file before stopping the running daemon; if validation fails, the current daemon stays running. Reading config
+never rewrites it; edits are yours.
 
 ```sh
-ttt config show       # validated effective values as JSON, including defaults
-ttt config validate   # prints "Configuration valid." or an error naming the selected file/key
+ttt config show       # active daemon settings as JSON (or disk values when stopped)
+ttt config validate   # checks the disk file without applying it; prints "Configuration valid." or an error
 ttt config --help
 ```
 
-These diagnostics work without tmux or a daemon and do not create a missing home. Help also works with
-malformed config. `show` represents harness regular expressions with their `source` and `flags`; it omits
-process PATH/pane hints and retired board-root/lock settings. Unknown options and literal arguments after
-`--` remain usage errors. Validation errors exit with code 2.
+Neither diagnostic leaves a daemon running when stopped or creates a missing home. Help also works with
+malformed config. `show` labels `source` as `"active"` (from a running daemon) or `"disk"` (when stopped),
+represents harness regular expressions with their `source` and `flags`, and omits caller environment hints
+and retired board-root/lock settings. Unknown options and literal arguments after `--` remain usage errors.
+The effective serialized config snapshot must fit within the 64 KiB daemon control frame limit (enforced at
+startup, validation, and restart preflight). Validation errors exit with code 2.
 
 Copy the example below to `~/.ttt/config.jsonc` for every general setting and its default value.
 Harness presets inherit `bin` and `ready`; add either key to override it. The example selects

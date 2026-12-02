@@ -9,7 +9,7 @@ import type { CleanupConsent, ImportReport } from "@ttt/migrations"
 import { parseCommandArgs } from "../args.ts"
 import { CliError, errorMessage, usageError } from "../cli-error.ts"
 import { daemonStatus } from "../daemon/start.ts"
-import { copyLegacySettings, resolveSettings } from "../settings.ts"
+import { copyLegacySettings, daemonHome } from "../settings.ts"
 
 const MIGRATE_OPTIONS = {
   "dry-run": { type: "boolean", default: false },
@@ -24,8 +24,7 @@ export const migrate = async(argv: string[]): Promise<void> => {
   if (positionals.length > 0) {
     throw usageError("usage: ttt migrate [--dry-run] [--force] [--cleanup] [--backup]")
   }
-  const settings = await resolveSettings()
-  const home = settings.home
+  const home = daemonHome()
   const boardsRoot = join(home, "boards")
   if (!existsSync(boardsRoot)) throw new CliError(`no old boards under ${home}`, 1)
   const now = new Date().toISOString()

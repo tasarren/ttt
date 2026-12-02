@@ -1,3 +1,6 @@
+import { parseSerializedRuntimeSettings } from "./settings.ts"
+import type { SerializedRuntimeSettings } from "./settings.ts"
+
 const CONTROL_VERSION = 1
 export const CONTROL_LIMIT = 64 * 1024
 export const CONTROL_TIMEOUT_MS = 5000
@@ -21,15 +24,21 @@ export type UnavailableCode = (typeof UnavailableCode)[keyof typeof UnavailableC
 export type ApplicationState =
   | { kind: "ready"; incarnation: string; schemaVersion: number; schemaDigest: string }
   | { kind: "unavailable"; code: UnavailableCode }
-export type ControlRequest = { v: 1; callId: string } & ({ op: "status" } | { op: "stop"; instanceId: string })
+export type ControlRequest = { v: 1; callId: string } & ({ op: "status" } | { op: "config" } | { op: "stop"; instanceId: string })
 export type StatusResponse = {
   v: 1; callId: string; kind: "status"; home: string; instanceId: string; packageVersion: string; configRevision: string
   control: { min: number; max: number }; api: { min: number; max: number }; state: DaemonState; application: ApplicationState
 }
+export type ConfigResponse = {
+  v: 1; callId: string; kind: "config"; home: string; instanceId: string; configRevision: string
+  file: string | null; settings: SerializedRuntimeSettings
+}
 export type ControlResponse = StatusResponse
+  | ConfigResponse
   | { v: 1; callId: string; kind: "stop"; instanceId: string; state: "draining" }
   | { v: 1; callId: string | null; kind: "error"; code: ControlCode; instanceId: string }
 export type ActivationMessage = { kind: "prepared" | "grant"; instanceId: string }
+export type StartupError = { kind: "error"; instanceId: string; message: string; exitCode: number }
 export type WorkerInput = { role: WorkerRole; path: string; configRevision: string }
 export type WorkerMessage =
   | { kind: "ready"; role: WorkerRole; incarnation: string; schemaVersion: number; schemaDigest: string }
@@ -109,6 +118,10 @@ export function parseControlRequest(bytes: Uint8Array): ControlRequest {
     fields(raw, ["v", "callId", "op"])
     return { v: 1, callId, op: "status" }
   }
+  if (raw["op"] === "config") {
+    fields(raw, ["v", "callId", "op"])
+    return { v: 1, callId, op: "config" }
+  }
   if (raw["op"] === "stop" && isUuid(raw["instanceId"])) {
     fields(raw, ["v", "callId", "op", "instanceId"])
     return { v: 1, callId, op: "stop", instanceId: raw["instanceId"] }
@@ -168,6 +181,15 @@ export function parseControlResponse(bytes: Uint8Array, callId: string): Control
       return { v: 1, callId, kind: "status", home: raw["home"], instanceId, packageVersion: raw["packageVersion"], configRevision: raw["configRevision"],
         control, api, state: state as DaemonState, application }
     }
+    case "config": {
+      fields(raw, ["v", "callId", "kind", "home", "instanceId", "configRevision", "file", "settings"])
+      if (typeof raw["home"] !== "string" || !raw["home"].isWellFormed() || !raw["home"].startsWith("/")
+        || typeof raw["configRevision"] !== "string" || !/^[0-9a-f]{64}$/.test(raw["configRevision"])
+        || raw["file"] !== null && (typeof raw["file"] !== "string" || !raw["file"].isWellFormed())) throw new ControlError(ControlCode.Invalid)
+      let settings: SerializedRuntimeSettings
+      try { settings = parseSerializedRuntimeSettings(raw["settings"]) } catch { throw new ControlError(ControlCode.Invalid) }
+      return { v: 1, callId, kind: "config", home: raw["home"], instanceId, configRevision: raw["configRevision"], file: raw["file"], settings }
+    }
     default: throw new ControlError(ControlCode.Invalid)
   }
 }
@@ -176,6 +198,13 @@ export function isActivation(value: unknown, kind: ActivationMessage["kind"], in
   if (typeof value !== "object" || value === null) return false
   const raw = value as Record<string, unknown>
   return Object.keys(raw).length === 2 && raw["kind"] === kind && raw["instanceId"] === instanceId
+}
+
+export function isStartupError(value: unknown, instanceId: string): value is StartupError {
+  if (typeof value !== "object" || value === null) return false
+  const raw = value as Record<string, unknown>
+  return Object.keys(raw).length === 4 && raw["kind"] === "error" && raw["instanceId"] === instanceId
+    && typeof raw["message"] === "string" && typeof raw["exitCode"] === "number" && Number.isSafeInteger(raw["exitCode"])
 }
 
 export function parseWorkerInput(value: unknown): WorkerInput {

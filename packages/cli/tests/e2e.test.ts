@@ -177,7 +177,8 @@ test("tmux.enabled false refuses tmux work before any effect; joined chats join,
       await assert.rejects(call("A", args, { TTT_HOME: off }), (error: { code?: number; stderr?: string }) =>
         error.code === 2 && /tmux is disabled by tmux\.enabled: false/.test(error.stderr ?? ""))
     }
-    assert.deepEqual(await readdir(off), ["config.jsonc"])
+    // DEC-170: the daemon owns config.jsonc; refused commands leave no sessions, teammates or messages.
+    assert.equal((await call("A", ["teammate", "list", "--all", "--offline", "--json"], { TTT_HOME: off, PATH: "", TMUX: "", TMUX_PANE: "" })).stdout.trim(), "[]")
     // TASK-49: joined chats need no tmux at all (disabled and no binary on PATH): join, send, read, hook.
     const chat = (id: string): NodeJS.ProcessEnv => ({ TTT_HOME: off, PATH: "", TMUX: "", TMUX_PANE: "", CODEX_THREAD_ID: id })
     for (const [id, name] of [["c1", "A"], ["c2", "B"]] as const) await call("A", ["join", "Off", "--name", name], chat(id))

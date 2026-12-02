@@ -9,8 +9,13 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { test } from "vitest"
 
 import { canonicalHome, socketPath } from "../src/daemon/ownership.ts"
+import { Tmux } from "@ttt/tmux"
 import { DaemonConnection } from "../src/client/connection.ts"
-import { daemonSettings } from "../src/settings.ts"
+import { layoutNames, withRecords } from "../src/client/records.ts"
+import { RecoveryStore } from "../src/client/recovery.ts"
+import { baseContext, openApi } from "../src/context.ts"
+import { loadClientSettings } from "../src/daemon/start.ts"
+import { callerEnv, loadDaemonConfig } from "../src/settings.ts"
 import { connect, dispose, pids, released, seededHome, send, status, tempHome, ttt, tttEnv, ALICE, BOB } from "./fixtures/daemon.ts"
 
 test("one owner among competing starters; stale sockets, paused owners and old instances never displace it", async() => {
@@ -127,7 +132,7 @@ test("application frames replay exactly, refuse old incarnations and stale confi
     for (let index = 0; index < 8; index++) assert.equal((await c.next())["outcome"], "committed")
 
     await writeFile(join(home, "config.jsonc"), "{ \"notifySeconds\": 45 }\n")
-    const changed = (await daemonSettings({ ...process.env, TTT_HOME: home })).configRevision
+    const changed = (await loadDaemonConfig(home)).configRevision
     assert.notEqual(changed, store.configRevision)
     assert.equal((await call({ ...send(store, "new"), configRevision: changed }))["code"], "CONFIG_REVISION_MISMATCH")
     assert.deepEqual((await call(request))["result"], committed["result"], "the original still replays after a config change")
@@ -255,4 +260,91 @@ test("a corrupted stream chunk is refused before any result is reported", async(
     await rm(proxy, { recursive: true, force: true })
     await dispose(home)
   }
+})
+
+test("ACC-71: daemon owns runtime config, invalid restart preserves owner, valid restart replays committed and fences uncommitted", async() => {
+  const { home, incarnation } = await seededHome()
+  try {
+    await writeFile(join(home, "settings.jsonc"), "{ \"notifySeconds\": 99 }\n")
+    const stoppedShow = JSON.parse((await ttt(home, "config", "show")).stdout) as { source: string; notifySeconds: number }
+    assert.deepEqual([stoppedShow.source, stoppedShow.notifySeconds], ["disk", 20], "stopped show reads disk and ignores legacy settings.jsonc")
+    assert.equal((await ttt(home, "config", "validate")).code, 0)
+    assert.equal(status(await ttt(home, "daemon", "status")).state, "stopped", "show and validate leave daemon stopped")
+
+    const initial = status(await ttt(home, "daemon", "start"))
+    const activeShow = JSON.parse((await ttt(home, "config", "show")).stdout) as { source: string; notifySeconds: number; configRevision: string }
+    assert.deepEqual([activeShow.source, activeShow.notifySeconds, activeShow.configRevision], ["active", 20, initial.configRevision])
+    const cliBin = new URL("../src/ttt.ts", import.meta.url).pathname
+    const staleClient = await loadClientSettings(callerEnv({ ...process.env, TTT_HOME: home }), cliBin)
+
+    const recovery = await RecoveryStore.open(home)
+    const committedReq = send({ incarnation, configRevision: initial.configRevision }, "committed-before-restart")
+    const pendingReq = send({ incarnation, configRevision: initial.configRevision }, "pending-before-restart")
+    await recovery.publish(committedReq)
+    await recovery.publish(pendingReq)
+    const c = connect(home)
+    c.send({ callId: randomUUID(), ...committedReq })
+    const committedFrame = await c.next()
+    assert.equal(committedFrame["outcome"], "committed")
+    c.end()
+
+    await writeFile(join(home, "config.jsonc"), "{ \"notifySeconds\": 45 }\n")
+    const duringValidEdit = JSON.parse((await ttt(home, "config", "show")).stdout) as { source: string; notifySeconds: number; configRevision: string }
+    assert.deepEqual([duringValidEdit.source, duringValidEdit.notifySeconds, duringValidEdit.configRevision], ["active", 20, initial.configRevision], "valid disk edit does not alter active settings")
+    assert.equal((await ttt(home, "teammate", "list", "--all")).code, 0, "ordinary CLI commands keep working after valid edit")
+
+    await writeFile(join(home, "config.jsonc"), "{ broken\n")
+    const duringCorrupt = JSON.parse((await ttt(home, "config", "show")).stdout) as { source: string; notifySeconds: number }
+    assert.deepEqual([duringCorrupt.source, duringCorrupt.notifySeconds], ["active", 20], "active settings ignore malformed disk edits")
+    assert.equal((await ttt(home, "teammate", "list", "--all")).code, 0, "ordinary CLI commands never read malformed disk config")
+    const badValidate = await ttt(home, "config", "validate")
+    assert.equal(badValidate.code, 2)
+    assert.match(badValidate.stderr, /config\.jsonc:/)
+    const badRestart = await ttt(home, "daemon", "restart")
+    assert.equal(badRestart.code, 2)
+    assert.match(badRestart.stderr, /config\.jsonc:/)
+    const stillRunning = status(await ttt(home, "daemon", "status"))
+    assert.deepEqual([stillRunning.instanceId, stillRunning.configRevision], [initial.instanceId, initial.configRevision], "invalid restart preserves running daemon")
+
+    const huge = Object.fromEntries(Array.from({ length: 120 }, (_, i) => [`h${i}`, { bin: "sh", ready: "x".repeat(600), ...(i === 0 ? { default: true } : {}) }]))
+    await writeFile(join(home, "config.jsonc"), JSON.stringify({ harnesses: huge }))
+    const overRestart = await ttt(home, "daemon", "restart")
+    assert.equal(overRestart.code, 2, "oversized config refused at preflight before stopping")
+    assert.match(overRestart.stderr, /daemon control limit/)
+    assert.equal(status(await ttt(home, "daemon", "status")).instanceId, initial.instanceId)
+
+    await writeFile(join(home, "config.jsonc"), "{ \"notifySeconds\": 45 }\n")
+    const restarted = status(await ttt(home, "daemon", "restart"))
+    assert.notEqual(restarted.instanceId, initial.instanceId)
+    assert.notEqual(restarted.configRevision, initial.configRevision)
+    const afterShow = JSON.parse((await ttt(home, "config", "show")).stdout) as { source: string; notifySeconds: number; configRevision: string }
+    assert.deepEqual([afterShow.source, afterShow.notifySeconds, afterShow.configRevision], ["active", 45, restarted.configRevision])
+
+    // Mid-command owner change: same-socket status verifies the active owner, and stale snapshots refuse before API/records calls.
+    const direct = await DaemonConnection.open(home)
+    try {
+      const live = await direct.status()
+      assert.deepEqual([live.instanceId, live.configRevision], [restarted.instanceId, restarted.configRevision])
+    } finally { direct.close() }
+    const priorHome = process.env["TTT_HOME"]
+    process.env["TTT_HOME"] = home
+    try {
+      let ran = false
+      await assert.rejects(openApi(baseContext(staleClient, new Tmux(staleClient.settings.tmux), cliBin)), /daemon restarted with new settings during command/)
+      await assert.rejects(withRecords(cliBin, { configRevision: staleClient.configRevision, instanceId: staleClient.instanceId }, (call) => { ran = true; return layoutNames(call) }), /daemon restarted with new settings during command/)
+      assert.equal(ran, false)
+    } finally {
+      if (priorHome === undefined) delete process.env["TTT_HOME"]
+      else process.env["TTT_HOME"] = priorHome
+    }
+
+    const replayed = await ttt(home, "recover", "retry", committedReq.requestId)
+    assert.equal(replayed.code, 0, replayed.stderr)
+    const replayedFrame = JSON.parse(replayed.stdout) as { outcome: string; result: unknown }
+    assert.deepEqual([replayedFrame.outcome, replayedFrame.result], ["replay", committedFrame["result"]], "committed replay returns the exact retained result")
+    const fenced = await ttt(home, "recover", "retry", pendingReq.requestId)
+    assert.notEqual(fenced.code, 0, "incompatible uncommitted request stays fenced after restart")
+    assert.match(fenced.stdout + fenced.stderr, /CONFIG_REVISION_MISMATCH/)
+    assert.ok(await recovery.select(pendingReq.requestId, incarnation) !== null, "fenced uncommitted envelope stays pending")
+  } finally { await dispose(home) }
 })

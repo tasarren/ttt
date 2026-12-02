@@ -12,10 +12,11 @@ import { saveAntigravityRoute } from "../antigravity-route.ts"
 import { checkName, CliError, usageError } from "../cli-error.ts"
 import { directoryOf, placeholder, seatClaim, withBase } from "../context.ts"
 import type { Context } from "../context.ts"
+import { loadClientSettings } from "../daemon/start.ts"
 import { opencodeFetch } from "../daemon/wake.ts"
 import { titleChat } from "../chat-title.ts"
 import { pickSession } from "../session-name.ts"
-import { resolveSettings, wakePath } from "../settings.ts"
+import { callerEnv, wakePath } from "../settings.ts"
 import type { Settings } from "../settings.ts"
 import { dispatch } from "./messages.ts"
 
@@ -36,9 +37,10 @@ export async function join(argv: string[], binPath: string): Promise<void> {
   const { values, positionals } = parseCommandArgs(argv, OPTIONS)
   const [given, ...extra] = positionals
   if (extra.length > 0 || given?.includes(":") === true) throw usageError(USAGE)
-  const settings = await resolveSettings()
+  const client = await loadClientSettings(callerEnv(), binPath)
+  const { settings } = client
   const tmux = new Tmux(settings.tmux)
-  return withBase(settings, tmux, binPath, async(ctx) => {
+  return withBase(client, tmux, binPath, async(ctx) => {
     const picked = pickChat(settings.chats, values.harness)
     const chat = picked ?? { harness: "shell" as const, chat: randomUUID() }
     const found = picked === undefined ? undefined : await directoryOf(ctx, null)

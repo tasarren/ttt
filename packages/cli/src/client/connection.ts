@@ -5,7 +5,8 @@ import { join } from "node:path"
 import { CHUNK_LIMIT, OperationCode, REQUEST_LIMIT, RESULT_LIMIT, SavedRecordErrorCode, bodyReferences, canonicalJson, decodeObserved, decodeRecordsResult, decodeResult, decodeRetained, isBulk, tmuxServerEvidence } from "@ttt/board"
 import type { BodyReferenceV1, QueryV1, RecordsRequestV1, RegistrationV1, RequestV1, ResolvedRefsV1, TmuxServerEvidenceV1 } from "@ttt/board"
 import { CliError, errorMessage } from "../cli-error.ts"
-import { CHUNK_FRAME_LIMIT, CONNECTION_INPUT_LIMIT, CONNECTION_JOB_LIMIT, PROGRESS_TIMEOUT_MS, TransportCode, isUuid } from "../protocol.ts"
+import { CHUNK_FRAME_LIMIT, CONNECTION_INPUT_LIMIT, CONNECTION_JOB_LIMIT, ControlError, PROGRESS_TIMEOUT_MS, TransportCode, isUuid, parseControlResponse } from "../protocol.ts"
+import type { ControlResponse, StatusResponse } from "../protocol.ts"
 
 /** A request may carry registration intent; the daemon returns the identities it resolved to. */
 type ClaimedRequest = RequestV1 & { registration?: RegistrationV1 }
@@ -23,11 +24,13 @@ export type ApiOutcome =
   | { kind: "missing"; requestId: string; incarnation: string }
   | { kind: "records"; op: string; result: unknown }
   | { kind: "error"; code: string; requestId: string | null; incarnation: string | null; detail?: TmuxServerEvidenceV1 }
+type ConnectionCall = ApiCall | { type: "status" }
+type ConnectionOutcome = ApiOutcome | { kind: "status"; status: StatusResponse }
 /** Receives each validated body slice of a streamed result, in order. */
 export type BodySink = (messageId: string, bytes: Buffer) => void | Promise<void>
 
 type Stream = { streamId: string; metadataSha256: string; start: Extract<ApiOutcome, { kind: "result" }>; refs: BodyReferenceV1[]; body: number; offset: number; hash: ReturnType<typeof createHash>; decoder: TextDecoder }
-type Pending = { call: ApiCall; callId: string; bytes: number; sink: BodySink | undefined; stream: Stream | null; timer: NodeJS.Timeout; resolve: (outcome: ApiOutcome) => void; reject: (error: Error) => void }
+type Pending = { call: ConnectionCall; callId: string; bytes: number; sink: BodySink | undefined; stream: Stream | null; timer: NodeJS.Timeout; resolve: (outcome: ConnectionOutcome) => void; reject: (error: Error) => void }
 
 const CODES = new Set<string>([...Object.values(OperationCode), ...Object.values(SavedRecordErrorCode), ...Object.values(TransportCode)])
 const HEADER = ["v", "callId", "requestId", "incarnation"] as const
@@ -62,8 +65,8 @@ function resolvedRefs(value: unknown): ResolvedRefsV1 {
   if (Object.keys(o).length !== 2 || !Array.isArray(o["targets"])) invalid("resolved")
   return { actor: ref(o["actor"]), targets: o["targets"].map((target: unknown) => ref(target)) }
 }
-function claimed(call: ApiCall): RegistrationV1 | null {
-  const request = call.type === "query" || call.type === "watch" ? null : call.request
+function claimed(call: ConnectionCall): RegistrationV1 | null {
+  const request = call.type === "query" || call.type === "watch" || call.type === "status" ? null : call.request
   return request !== null && "registration" in request ? request.registration ?? null : null
 }
 /** Replace a claimed request's placeholder identities with the concrete refs the daemon committed. */
@@ -74,13 +77,14 @@ function concrete(request: ClaimedRequest, resolved: ResolvedRefsV1): RequestV1 
     : { ...request.input, actor: resolved.actor }
   return { ...rest, input } as RequestV1
 }
-function bound(call: ApiCall): { requestId: string | null; incarnation: string | null } {
+function bound(call: ConnectionCall): { requestId: string | null; incarnation: string | null } {
   switch (call.type) {
     case "watch": return { requestId: null, incarnation: null }
     case "execute": return { requestId: call.request.requestId, incarnation: call.request.incarnation }
     case "query": return { requestId: null, incarnation: call.query.incarnation }
     case "lookup": return { requestId: call.requestId, incarnation: call.incarnation }
     case "records": return { requestId: null, incarnation: "" }
+    case "status": return { requestId: null, incarnation: null }
   }
 }
 
@@ -89,7 +93,7 @@ function bound(call: ApiCall): { requestId: string | null; incarnation: string |
  * Retained results use Board's decoder bound to the persisted request. The commit time is taken from the
  * result itself; the decoder then checks every timestamp agrees with it.
  */
-function decodeFor(call: ApiCall, result: unknown, nextRequestId: unknown, resolved: ResolvedRefsV1 | null): void {
+function decodeFor(call: ConnectionCall, result: unknown, nextRequestId: unknown, resolved: ResolvedRefsV1 | null): void {
   const registration = claimed(call)
   if (registration !== null && resolved === null) invalid("missing resolved")
   const withResolved = (request: ClaimedRequest): RequestV1 => registration === null || resolved === null ? request : concrete(request, resolved)
@@ -100,6 +104,7 @@ function decodeFor(call: ApiCall, result: unknown, nextRequestId: unknown, resol
       case "execute": return decodeResult(result, withResolved(call.request), committedAt(result)).op
       case "lookup": return (call.request === null ? decodeRetained(result) : decodeResult(result, withResolved(call.request), committedAt(result))).op
       case "records": return invalid("records result outside its frame")
+      case "status": return invalid("result for status")
     }
   }
   let op: string
@@ -163,6 +168,17 @@ export class DaemonConnection {
    * definite refusal (exit 1), never an unknown outcome.
    */
   call(input: ApiCall, sink?: BodySink): Promise<ApiOutcome> {
+    return this.send(input, sink) as Promise<ApiOutcome>
+  }
+
+  /** Query daemon status on this exact socket before sending snapshot-bound API or records calls. */
+  async status(): Promise<StatusResponse> {
+    const outcome = await this.send({ type: "status" })
+    if (outcome.kind !== "status") throw new CliError("daemon returned an unexpected status outcome", 4)
+    return outcome.status
+  }
+
+  private send(input: ConnectionCall, sink?: BodySink): Promise<ConnectionOutcome> {
     if (this.failure !== null) return Promise.reject(this.failure)
     const call = structuredClone(input)
     const callId = randomUUID()
@@ -173,6 +189,7 @@ export class DaemonConnection {
       case "lookup": frame = canonicalJson({ v: 1, callId, incarnation: call.incarnation, op: "result", input: { requestId: call.requestId } }); break
       case "watch": frame = canonicalJson({ v: 1, callId, op: "watch", timeoutMs: call.timeoutMs }); break
       case "records": frame = canonicalJson({ ...call.request, callId }); break
+      case "status": frame = canonicalJson({ v: 1, callId, op: "status" }); break
     }
     const bytes = Buffer.byteLength(frame) + 1
     if (bytes > REQUEST_LIMIT) return Promise.reject(new CliError("request frame exceeds the daemon limit", 2))
@@ -190,7 +207,7 @@ export class DaemonConnection {
   close(): void { this.socket.destroy() }
 
   /** No answer or stream progress within 5 s: the outcome is unknown. Report the key; never resend. */
-  private deadline(call: ApiCall): NodeJS.Timeout {
+  private deadline(call: ConnectionCall): NodeJS.Timeout {
     const { requestId } = bound(call)
     const limit = PROGRESS_TIMEOUT_MS + (call.type === "watch" ? call.timeoutMs : 0)
     return setTimeout(() => {
@@ -213,7 +230,7 @@ export class DaemonConnection {
       const bytes = Buffer.concat(this.buffer)
       this.buffer = []
       this.bytes = 0
-      try { await this.deliver(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown, size) } catch(error) {
+      try { await this.deliver(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown, size, bytes) } catch(error) {
         this.fail(error instanceof CliError ? error : new CliError(`invalid daemon frame: ${errorMessage(error)}`, 4))
         return
       }
@@ -221,16 +238,28 @@ export class DaemonConnection {
     }
   }
 
-  private async deliver(value: unknown, size: number): Promise<void> {
+  private async deliver(value: unknown, size: number, bytes: Buffer): Promise<void> {
     if (typeof value !== "object" || value === null || Array.isArray(value)) invalid("not an object")
     const frame = value as Record<string, unknown>
     if (frame["v"] !== 1) invalid("version")
     const kind = typeof frame["kind"] === "string" ? frame["kind"] : invalid("kind")
-    closed(frame, kind)
     // An uncorrelated rejection means the daemon could not read a frame; it closes the connection next.
-    if (frame["callId"] === null && kind === "error") throw new CliError(`daemon refused the connection: ${String(frame["code"])}`, 4)
+    if (frame["callId"] === null && kind === "error") {
+      closed(frame, kind)
+      throw new CliError(`daemon refused the connection: ${String(frame["code"])}`, 4)
+    }
     const pending = typeof frame["callId"] === "string" ? this.pending.get(frame["callId"]) : undefined
     if (pending === undefined) invalid("unknown callId")
+    if (pending.call.type === "status") {
+      let response: ControlResponse
+      try { response = parseControlResponse(bytes, pending.callId) } catch(error) {
+        invalid(error instanceof ControlError ? `control ${error.code}` : errorMessage(error))
+      }
+      if (response.kind !== "status") throw new CliError(response.kind === "error" ? response.code : "invalid status response", 4)
+      this.settle(pending, { kind: "status", status: response })
+      return
+    }
+    closed(frame, kind)
     if (kind === "records") {
       if (pending.call.type !== "records" || frame["op"] !== pending.call.request.op) invalid("records response")
       this.settle(pending, { kind: "records", op: pending.call.request.op, result: decodeRecordsResult(pending.call.request.op, frame["result"]) })
@@ -335,7 +364,7 @@ export class DaemonConnection {
     pending.timer = this.deadline(pending.call)
   }
 
-  private settle(pending: Pending, outcome: ApiOutcome): void {
+  private settle(pending: Pending, outcome: ConnectionOutcome): void {
     clearTimeout(pending.timer)
     this.pending.delete(pending.callId)
     this.sent -= pending.bytes
