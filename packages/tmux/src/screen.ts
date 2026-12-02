@@ -83,7 +83,8 @@ export class Screen {
     for (;;) {
       if (input.signal?.aborted) return { outcome: WaitOutcome.Aborted }
       const text = await this.capture(input.target, lines, true)
-      const line = text.split("\n").find((candidate) => input.pattern.test(candidate))
+      // tmux 3.2 `-J` keeps trailing pad spaces up to the pane width; later releases trim them. Only ASCII spaces.
+      const line = text.split("\n").map((candidate) => candidate.replace(/ +$/, "")).find((candidate) => input.pattern.test(candidate))
       if (line !== undefined) return { outcome: WaitOutcome.Matched, line }
       if (Date.now() >= deadline) return { outcome: WaitOutcome.TimedOut }
       // An abort just ends the nap early; the loop head reports it.

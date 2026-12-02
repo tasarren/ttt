@@ -234,7 +234,7 @@ test("restore from a hostile install path normalizes session and hook windows; c
     assert.match(await outside("tmux", "create", "--session", "team", "--window", "CODER", "--harness", "echo"), /^created CODER @\d+ pane %\d+ \(echo, ready after/)
     await outside("tmux", "type", "--session", "team", "CODER", "--", "typed-ok")
     await outside("tmux", "press", "--session", "team", "CODER", "Enter")
-    assert.equal(await outside("tmux", "wait", "--session", "team", "CODER", "--for", "^typed-ok[ \\t]*$", "--timeout", "5"), "typed-ok")
+    assert.equal(await outside("tmux", "wait", "--session", "team", "CODER", "--for", "^typed-ok$", "--timeout", "5"), "typed-ok")
     assert.match(await outside("tmux", "save", "--session", "team", "team-copy"), /^saved \d+ windows to layout team-copy \(revision 1\)$/m)
     assert.match(await outside("tmux", "restore", "team-copy", "--name", "team2"), /^layout team-copy: \d+ windows created\.$/m)
     assert.match(await outside("tmux", "tree", "--session", "team2"), /CODER/)

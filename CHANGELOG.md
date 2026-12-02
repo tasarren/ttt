@@ -32,6 +32,12 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
   for `reply`, `--urgent`, `--replace`, unregistered callers, or replays; stdout and retained results stay
   unchanged). Prepared prerelease candidate `0.2.4-rc1`.
 
+### Fixed
+
+- On tmux 3.2, `ttt tmux create` readiness and `ttt tmux wait` now match patterns ending in `$`. tmux 3.2
+  pads joined captured lines with trailing spaces, so a harness ready line such as `^ready$` never matched.
+  Matching and the line `wait` prints now drop trailing ASCII spaces; `ttt tmux capture` output is unchanged.
+
 ## [0.2.4] - 2026-11-24
 
 ### Added
