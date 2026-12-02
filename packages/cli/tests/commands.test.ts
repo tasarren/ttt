@@ -84,8 +84,9 @@ test("ACC-42 thread list: filters, paging, JSON, untitled fallback and receipt n
   try {
     seedThreads(home)
     const [alice, dana] = [caller(home, "Alpha:Alice"), caller(home, "Beta:Dana")]
-    const plan = messageIdOf(await alice("send", "Bob", "--subject", "Plan", "--", "root"))
-    const loose = messageIdOf(await alice("send", "Bob", "--", "untitled first line"))
+    const runs = [await alice("send", "Bob", "--subject", "Plan", "--", "root"), await alice("send", "Bob", "--", "untitled first line")]
+    const [plan, loose] = runs.map(messageIdOf) as [string, string]
+    assert.deepEqual([runs[0]!.stderr, runs[1]!.stderr.includes(plan)], ["", true], "ACC-74: fresh overlapping normal send hints newest open thread")
     const beta = messageIdOf(await dana("send", "Alpha:Alice", "--subject", "Beta plan", "--", "other"))
     const receipts = () => queryDb(home, "select message_id, recipient_id, state from receipts order by message_id, recipient_id")
     const before = receipts()
@@ -110,6 +111,14 @@ test("ACC-42 thread list: filters, paging, JSON, untitled fallback and receipt n
     } finally { db.close() }
     assert.deepEqual((await threads(home, "--state", "stale")).threads.map((thread) => [thread.threadId, thread.stale]), [[loose, true]])
     assert.deepEqual(receipts(), before, "thread lists change no receipt")
+    // ACC-74: group overlap hints newest open thread (plan, since loose was backdated to 2020); urgent/reply/replace/closed/unrelated stay silent.
+    const group = await alice("send", "Bob", "Carol", "--", "group")
+    assert.deepEqual([group.code, group.stderr.includes(plan)], [0, true], "group send hints newest overlapping open thread")
+    for (const run of [await alice("send", "Bob", "--urgent", "--", "now"), await alice("reply", plan, "--to", "receiver", "--", "same thread"),
+      await alice("send", "Bob", "--replace", "prog", "--", "status"), await dana("send", "Alpha:Alice", "--", "after closed beta")]) assert.deepEqual([run.code, run.stderr], [0, ""])
+    assert.equal((await caller(home, "Alpha:Bob")("read")).code, 0)
+    const afterRead = await alice("send", "Bob", "--", "fresh after read")
+    assert.deepEqual([afterRead.code, afterRead.stderr], [0, ""], "read prior mail triggers no hint")
   } finally { await dispose(home) }
 })
 

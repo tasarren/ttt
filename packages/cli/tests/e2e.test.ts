@@ -79,7 +79,7 @@ test("mail flow: batched notice, badge, read, ack, reply, urgent, cancel and ref
   assert.match(noted.stderr, new RegExp(`${owed} expected a reply; your note was sent as a reply\\. Next time use: ttt reply ${owed}`))
   assert.match(await ttt("A", "thread", owed), /\(2 messages\)[^]*my answer/)
   const unsure = sent(await ttt("A", "send", "B", "--", "answer, then lose the ack"))
-  const lose = { NODE_OPTIONS: `--import ${new URL("./fixtures/lose-ack.mjs", import.meta.url).href}` }
+  const lose = { NODE_OPTIONS: `--import ${new URL("./fixtures/lose-response.mjs", import.meta.url).href}` }
   const lost = await call("B", ["ack", unsure, "--", "sent once"], lose).then(() => assert.fail("lost ack must exit 3"), (error: unknown) => error as { code: number; stderr: string })
   assert.equal(lost.code, 3)
   assert.match(lost.stderr, new RegExp(`note was sent as the reply to ${unsure}; the ack outcome is unknown: .*ttt recover show`))
@@ -155,6 +155,15 @@ test("identity follows TMUX_PANE, never ancestry; a second pane is its own seat;
   const gui = sent(await ttt("A", "send", "B", "--urgent", "--no-reply", "--", "gui now"))
   assert.match(await ttt("A", "thread", gui), /^ {2}B: unread {2}q /m)
   await tmux("set-option", "-p", "-t", panes["B"]!, "-u", "@ttt_gui")
+  await ttt("B", "read")
+  // ACC-74: hint only through the exact active pane binding (an unbound pane stamped A gets none); a lost lookup still sends.
+  const owed = sent(await ttt("A", "send", "B", "--no-reply", "--", "open work"))
+  panes["SPOOF"] = await tmux("split-window", "-t", "work:B", "-P", "-F", "#{pane_id}", "dd of=/dev/null status=none")
+  await tmux("set-option", "-p", "-t", panes["SPOOF"], "@ttt_agent", "A")
+  const lose = { NODE_OPTIONS: `--import ${new URL("./fixtures/lose-response.mjs", import.meta.url).href}`, TTT_TEST_LOSE_OP: "overlap" }
+  const runs = [await call("A", ["send", "B", "--", "same"]), await call("SPOOF", ["send", "B", "--", "spoof"]), await call("A", ["send", "B", "--", "lost"], lose)]
+  assert.deepEqual(runs.map((run) => [/^queued ttt-/.test(run.stdout), run.stderr.includes(`open thread ${owed}`), run.stderr === ""]), [[true, true, false], [true, false, true], [true, false, true]])
+  await tmux("kill-pane", "-t", panes["SPOOF"])
   await ttt("B", "read")
 })
 
@@ -260,7 +269,7 @@ test("a killed waiter leaves a recoverable envelope; show reads the retained res
   child.kill("SIGKILL")
   await once(child, "exit")
   assert.match(await ttt("A", "recover", "show", id!), /"kind":"retained"|"outcome":"observed"/)
-  await ttt("A", "recover", "retry", id!)
+  assert.equal((await call("A", ["recover", "retry", id!])).stderr, "", "a replayed send prints no overlap hint")
   const batch = await ttt("B", "read")
   assert.equal((batch.match(/killed wait/g) ?? []).length, 1)
 })

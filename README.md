@@ -509,6 +509,10 @@ Thread and name errors (exit 1, nothing is sent or changed):
   stamp it `@ttt_gui`. The stamp suppresses pane pastes for normal and urgent mail, including between
   waits. A background `ttt read --wait` in the pane can collect mail. The stamp does not disable a
   wake route for a joined chat.
+- **Overlapping-thread hint.** On a fresh normal `ttt send` (not `reply`, `--urgent`, `--replace`, or a
+  replay), if you already have unread, unexpired mail to an overlapping recipient in an open thread, `ttt`
+  prints one receipt-neutral hint on stderr naming the newest such thread ID. Stdout, exit status, and
+  retained results stay unchanged.
 - **Replace, expiry, and cancel.** `--replace KEY` marks your earlier unread messages with the same KEY as
   superseded, so a busy recipient reads only the latest status. `--ttl SECONDS` lapses unread receipts
   to `superseded` after the deadline instead. `ttt cancel` retracts a message you sent from recipients

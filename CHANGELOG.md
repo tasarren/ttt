@@ -27,6 +27,10 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
   due time, and per-recipient-ID cooldown end; `0` disables only cooldown; urgent mail, refusals, retries,
   GUI drops, and Antigravity busy skips never advance cooldown; rebinding preserves the clock and daemon
   restart clears it.
+- Added a best-effort, receipt-neutral sender hint on stderr for fresh normal `ttt send`/`broadcast` when
+  the sender already has unread, unexpired mail to an overlapping recipient in an open thread (never emitted
+  for `reply`, `--urgent`, `--replace`, unregistered callers, or replays; stdout and retained results stay
+  unchanged). Prepared prerelease candidate `0.2.4-rc1`.
 
 ## [0.2.4] - 2026-11-24
 

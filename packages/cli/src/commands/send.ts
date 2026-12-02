@@ -7,7 +7,7 @@ import { MESSAGE_OPTIONS, boundedInt, parseCommandArgs, readMessagePayload, spli
 import type { Parsed } from "../args.ts"
 import { CliError, usageError } from "../cli-error.ts"
 import type { Context, Handler } from "../context.ts"
-import { directory, registrationOf, resolveTargets } from "../context.ts"
+import { boundTeammate, closeContext, directory, query, registrationOf, resolveTargets } from "../context.ts"
 import { formatBatch, queryInbox, queryStatus, queryThread } from "./inbox.ts"
 import { actorInput, auditOf, awaitMail, dispatch, labelOf, shown } from "./messages.ts"
 import { notifyOwner } from "./owner.ts"
@@ -112,6 +112,7 @@ async function deliver(
       : route.op === "broadcast" ? { subject, audience: "explicit" as const } : { subject }),
   }
   const registration = registrationOf(ctx, targets)
+  const priorThread = await overlapHint(ctx, route, payload, targets)
   const executed = await dispatch(ctx, route.op, input, registration)
   const { outcome, bodies } = executed
   const data = (outcome.result as { data: { message: MessageViewV1; wait?: { waitId: string; deadline: WaitDeadlineV1 } } }).data
@@ -121,6 +122,9 @@ async function deliver(
   const listening = data.wait === undefined ? "" : " (delivered directly)"
   if (payload.priority === MessagePriority.Urgent) process.stdout.write(`sent URGENT ${message.messageId} -> ${to}${thread}${listening}\n`)
   else process.stdout.write(`queued ${message.messageId} -> ${to}${thread}${listening}\n`)
+  if (priorThread !== null && outcome.outcome === "committed") {
+    process.stderr.write(`ttt: note: open thread ${priorThread} already has unread mail to an overlapping recipient; use \`ttt reply ${priorThread}\` for the same work or \`--replace KEY\` for superseding progress updates\n`)
+  }
   if (data.wait !== undefined && waitSeconds !== undefined) {
     await awaitReply(ctx, data.wait.waitId, data.wait.deadline, waitSeconds)
     await executed.complete()
@@ -136,6 +140,31 @@ async function awaitReply(ctx: Context, waitId: string, deadline: WaitDeadlineV1
     return
   }
   process.stdout.write(`${formatBatch(messages, messages.length, false)}\n`)
+}
+
+async function overlapHint(
+  ctx: Context,
+  route: Route,
+  payload: Awaited<ReturnType<typeof readMessagePayload>>,
+  targets: Awaited<ReturnType<typeof resolveTargets>>,
+): Promise<string | null> {
+  if (route.op === "reply" || payload.priority === MessagePriority.Urgent || payload.replaceKey !== undefined) return null
+  const claimed = new Set(targets.claims.map((claim) => claim.position))
+  const resolved = targets.refs.filter((_, index) => !claimed.has(index))
+  if (resolved.length === 0) return null
+  // The hint is optional: its own connection, so a lookup failure or timeout never poisons the send's socket.
+  const hint: Context = { ...ctx, api: null }
+  try {
+    // A tmux caller counts only through this pane's exact active binding, never by name.
+    const bound = ctx.actor === null && ctx.claim !== null ? boundTeammate(ctx.claim, await directory(hint)) : undefined
+    const actor = ctx.actor ?? (bound === undefined ? null : { sessionId: bound.sessionId, teammateId: bound.id })
+    if (actor === null) return null
+    return (await query<{ threadId: string | null }>(hint, { op: "overlap", input: { actor, targets: resolved } })).threadId
+  } catch {
+    return null
+  } finally {
+    closeContext(hint)
+  }
 }
 
 async function unreadCount(ctx: Context): Promise<number> {

@@ -1,6 +1,6 @@
 ---
 name: ttt
-version: 0.2.4
+version: 0.2.4-rc1
 description: "Send, read, reply to, or retract TTT teammate mail from a joined chat or tmux pane. Use for ttt notices, native wake, sender warnings, or commands such as ttt send, ttt read, ttt ack, ttt cancel, and ttt tmux create."
 ---
 
@@ -30,11 +30,11 @@ If they are missing, ask the owner.
 
 ## Read and reply
 
-1. A notice says `Run: ttt read`. Run `ttt read` once.
+1. A notice says `Run: ttt read`. Run `ttt read` once. If no unread mail remains, do not retry.
 2. For each message, follow its `reply:` line:
    - It shows a reply command: `ttt reply MESSAGE_ID -- 'answer'`. Do not ack it.
    - `reply: none needed`: `ttt ack MESSAGE_ID -- 'short note'`. An ack sends nothing.
-3. Then end your turn. Wake brings new mail to an idle joined chat when `ttt setup` and the service are in place.
+3. If no work remains, end your turn. Native wake can bring new mail to an idle joined chat when setup and the route work.
    If wake does not work, run `ttt read --wait` once per idle period. Never poll `ttt read`.
 
 ## Send
@@ -55,6 +55,17 @@ ttt send NAME -- 'request first, context second'
 
 Quote every body, note and subject as one single-quoted argument. `--` ends options, it does not quote.
 Escape an apostrophe as `'"'"'`. For hard text use `--file`.
+
+## Keep turns and threads lean
+
+TTT batches normal daemon notices per recipient. Mail can start a turn, queue behind a busy chat, or wait for the next prompt. A send does not guarantee a wake.
+
+- **One thread per task.** Use `ttt reply MESSAGE_ID -- '...'` for follow-ups. Add `--to thread` when the whole group needs the update. Close finished threads with `ttt thread ID --close`.
+- **Treat a thread hint as advice.** If `ttt send` suggests an open thread, the new message was already sent. Use the suggested ID for later replies only if it is the same work.
+- **Batch before sending.** Combine related results and questions. Report blockers when they need action. Skip courtesy replies and routine progress pings.
+- **Use `--no-reply` when no answer is needed.** It does not suppress delivery. Follow the receipt's `reply:` line.
+- **Use `--replace KEY` for status that supersedes earlier unread status.** It starts a new thread, not a reply.
+- **Send to the people who need the message.** Avoid `--all` and wide group replies unless every recipient needs the update.
 
 ## Check and fix
 

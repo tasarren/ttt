@@ -16,7 +16,7 @@ import { required } from "./waits.ts"
 import type { WaitContext } from "./waits.ts"
 import { bodyReferences, fitResult, fitsResult, identity, messageView, receiptView as storedReceipt } from "./views.ts"
 
-const QueryName = { Peek: "peek", Inbox: "inbox", Status: "status", Thread: "thread", Threads: "threads", Notices: "notices", Directory: "directory", AckCheck: "ack-check" } as const
+const QueryName = { Peek: "peek", Inbox: "inbox", Status: "status", Thread: "thread", Threads: "threads", Notices: "notices", Directory: "directory", AckCheck: "ack-check", Overlap: "overlap" } as const
 type QueryName = (typeof QueryName)[keyof typeof QueryName]
 /** Receipt-neutral identity directory: names and IDs only, never a body or a receipt transition. */
 type DirectorySessionV1 = { id: string; name: string; key: string }
@@ -37,6 +37,7 @@ type QueryInput =
   | { op: "notices"; input: NoticesInput }
   | { op: "directory"; input: { session: string | null } }
   | { op: "ack-check"; input: { actor: ActorRef; messageId: string } }
+  | { op: "overlap"; input: { actor: ActorRef; targets: ActorRef[] } }
 export type QueryV1 = QueryInput & { v: 1; queryVersion: 1; callId: string; incarnation: string }
 type PeekItem = { message: MessageViewV1 | MessageHeaderV1; receipt: ReceiptViewV1 }
 type StatusItem = { position: number; recipient: IdentityViewV1; receipt: ReceiptViewV1 | null }
@@ -50,6 +51,8 @@ type ObservedData =
   | { op: "directory"; data: DirectoryDataV1 }
   /** `owed`: the actor holds an ackable receipt for a reply-expected message it has not answered. */
   | { op: "ack-check"; data: { actor: IdentityViewV1; messageId: string; sender: IdentityViewV1; owed: boolean } }
+  /** Newest open thread where `actor` still has an unread, unexpired receipt to any of `targets`. */
+  | { op: "overlap"; data: { threadId: string | null } }
 export type ObservedResultV1 = ObservedData & { queryVersion: 1; kind: "snapshot" | "body-refs" }
 type OrderedMessage = { id: string; created_at: string; seq: number; body_bytes: number }
 
@@ -111,6 +114,13 @@ export function parseQuery(value: unknown): QueryV1 {
     case QueryName.AckCheck: {
       const i = parseObject(o["input"], ["actor", "messageId"])
       query = { ...common, op, input: { actor: actorRef(i["actor"]), messageId: messageId(i["messageId"]) } }
+      break
+    }
+    case QueryName.Overlap: {
+      const i = parseObject(o["input"], ["actor", "targets"])
+      const targets = unique(array(i["targets"], actorRef), (ref) => ref.teammateId)
+      if (targets.length === 0) fail(OperationCode.InvalidRequest, "overlap requires at least one target")
+      query = { ...common, op, input: { actor: actorRef(i["actor"]), targets } }
       break
     }
   }
@@ -267,6 +277,11 @@ export function decodeObserved(value: unknown, query: QueryV1): ObservedResultV1
         sender: identityView(d["sender"]), owed: boolean(d["owed"]) } }
       break
     }
+    case QueryName.Overlap: {
+      const d = parseObject(o["data"], ["threadId"])
+      result = { queryVersion: 1, op: query.op, kind, data: { threadId: nullable(d["threadId"], messageId) } }
+      break
+    }
   }
   const references = bodyReferences(result)
   if (kind === "body-refs" ? references.length === 0 : references.length !== 0) fail(OperationCode.InvalidRequest, "kind differs from body references")
@@ -298,6 +313,7 @@ export function querySnapshot(tx: BoardTransaction, query: QueryV1, now: string,
     }
     case QueryName.Directory: return directory(tx, query, now)
     case QueryName.AckCheck: return ackCheck(tx, query, now)
+    case QueryName.Overlap: return overlap(tx, query, now)
   }
 }
 
@@ -321,6 +337,21 @@ function ackCheck(tx: BoardTransaction, query: Extract<QueryV1, { op: "ack-check
     where m.id = ${input.messageId} and r.recipient_id = ${actor.teammateId} and ${ackable(now)} and ${owesReply(actor.teammateId)}`) !== undefined
   const output: ObservedResultV1 = { queryVersion: 1, op: QueryName.AckCheck, kind: "snapshot", data: {
     actor, messageId: input.messageId, sender: identity(tx, { sessionId: sender.session_id, teammateId: sender.teammate_id }), owed } }
+  fitResult(output, query.incarnation, null)
+  return output
+}
+
+/** Receipt-neutral lookup of the sender's newest open thread with unread, unexpired mail to any resolved target (REQ-46). */
+function overlap(tx: BoardTransaction, query: Extract<QueryV1, { op: "overlap" }>, now: string): ObservedResultV1 {
+  const actor = identity(tx, query.input.actor)
+  const targetIds = query.input.targets.map((target) => identity(tx, target).teammateId)
+  const found = tx.get<{ thread_id: string }>(sql`select m.thread_id from receipts r
+    join messages m on m.id = r.message_id join threads t on t.id = m.thread_id
+    where t.state = 'open' and m.sender_id = ${actor.teammateId}
+      and r.recipient_id in (select value from json_each(${JSON.stringify(targetIds)}))
+      and r.state = 'unread' and (m.expires_at is null or m.expires_at > ${now})
+    order by m.created_at desc, m.store_seq desc, m.id desc limit 1`)
+  const output: ObservedResultV1 = { queryVersion: 1, op: QueryName.Overlap, kind: "snapshot", data: { threadId: found?.thread_id ?? null } }
   fitResult(output, query.incarnation, null)
   return output
 }
