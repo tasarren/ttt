@@ -1,6 +1,6 @@
 {
   "name": "@tasarren/ttt",
-  "version": "0.2.4-rc1",
+  "version": "0.2.4-rc.1",
   "description": "ttt \u2014 durable, batched messaging between agents in a tmux session",
   "private": false,
   "type": "module",
