@@ -940,5 +940,11 @@ npx skills add "$(npm root -g)/@tasarren/ttt"             # from the installed p
 npx skills-npm                                            # when ttt is a project dependency; re-syncs on install
 ```
 
-`docs/agent-prompt.md` is the same rules as a block to paste into a system prompt. Developer
-documentation is in `docs/development.md`.
+The [skill](skills/ttt/SKILL.md) separates harness chats, which do not need tmux, from tmux operations.
+For project onboarding, copy [the instructions template](skills/ttt/instructions.md) into your project's
+`AGENTS.md` or an agent's system prompt. Supply each agent's teammate name or role, and the session
+if the project assigns one.
+`ttt setup` installs hooks or plugins. It does not edit `AGENTS.md`.
+
+[Agent prompt](docs/agent-prompt.md) provides a longer standalone version for agents without the skill.
+See [development](docs/development.md) for contributor documentation.

@@ -7,6 +7,8 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 
 ### Changed
 
+- The `ttt` skill separates harness chats from tmux operations, documents pane input and explicit
+  Enter, explains how to leave with an optional handoff, and provides a manual project `AGENTS.md` template.
 - Package is built and packed from the repository root.
 - `docker compose run --rm test` runs the suite in CI's container; `docker compose run --rm verify` drives
   real harness TUIs against the packed CLI. Optional lab variables (`TTT_LAB_HARNESSES`, `TTT_LAB_PROXY_URL`,

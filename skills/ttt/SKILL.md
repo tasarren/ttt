@@ -1,32 +1,31 @@
 ---
 name: ttt
 version: 0.2.4-rc.1
-description: "Send, read, reply to, or retract TTT teammate mail from a joined chat or tmux pane. Use for ttt notices, native wake, sender warnings, or commands such as ttt send, ttt read, ttt ack, ttt cancel, and ttt tmux create."
+description: "Send, read, reply to, or retract TTT teammate mail from a joined chat or tmux pane. Use for ttt notices, native wake, sender warnings, end of session procedure (EOSP), and ttt tmux commands."
 ---
 
 # ttt: talk to teammates
 
-`ttt` sends durable mail between named teammates. Teammates are other chats or tmux panes, not subagents.
+`ttt` sends durable mail between named teammates, not ephemeral subagents.
 
-## Join once
+## Usage
 
-Run this before any other ttt command:
+In a harness chat, join before using mail commands, even inside tmux.
 
 ```sh
+ttt join --name NAME
+# Specify the session if the owner gave you one
 ttt join SESSION --name NAME
 ```
 
-Your instructions give SESSION and NAME. Never guess them. Never look around to find your session.
-If they are missing, ask the owner.
+Use your assigned teammate name, or your role if no separate name was given. Ask the owner if you
+have neither. If no session was given, omit `SESSION` and let `ttt` choose. Never search for or guess
+a session. If join fails, report the error to the owner.
 
 - Run it once per chat. A chat keeps its identity until it leaves.
 - `S:N is held by ...` means another open chat has that name. Report the exact error. Do not pick another name.
 - Add `--replace` only to reclaim your own stale binding (for example after Claude `/clear` or a fork).
-- Before you close a chat, write your notes to a file and run `ttt leave --handoff PATH`.
-- When you join and it prints `handoff: PATH`, read that file first.
-- Join works in Claude Code, Codex, OpenCode and Antigravity chats. A plain tmux shell needs no join. Its pane is its identity.
-- Join titles the chat `NAME-DDMMYY_HHMM` (Claude Code: at your next prompt). Do not rename the chat.
-- To change your name: `ttt teammate rename NEWNAME`.
+- When join prints `handoff: PATH`, read that file before starting work.
 
 ## Read and reply
 
@@ -34,8 +33,8 @@ If they are missing, ask the owner.
 2. For each message, follow its `reply:` line:
    - It shows a reply command: `ttt reply MESSAGE_ID -- 'answer'`. Do not ack it.
    - `reply: none needed`: `ttt ack MESSAGE_ID -- 'short note'`. An ack sends nothing.
-3. If no work remains, end your turn. Native wake can bring new mail to an idle joined chat when setup and the route work.
-   If wake does not work, run `ttt read --wait` once per idle period. Never poll `ttt read`.
+3. If no work remains and native wake works for your joined chat, end your turn. Otherwise, use
+   `ttt read --wait` once per idle period. Never poll `ttt read`.
 
 ## Send
 
@@ -49,7 +48,7 @@ ttt send NAME -- 'request first, context second'
 - `--replace KEY`: a new status replaces your older unread one with the same key.
 - `--subject 'topic'` names a new thread. `--ttl SECONDS` expires an FYI.
 - `--file PATH` (or stdin) sends a long or multi-line body.
-- Several names: `ttt send A B -- '...'`. Whole session: `ttt send --all -- '...'`.
+- Several names: `ttt send A B -- '...'`. Active teammates in your session: `ttt send --all -- '...'`.
 - Other session: `ttt send SESSION:NAME -- '...'`.
 - Reply in a group thread: `ttt reply ID --to thread -- 'answer'`.
 
@@ -74,8 +73,9 @@ TTT batches normal daemon notices per recipient. Mail can start a turn, queue be
 - Delivery and history: `ttt thread MESSAGE_ID`. List threads: `ttt threads`.
 - Triage a busy mailbox without marking read: `ttt read --headers-only` or `ttt read --count`.
 - Close or reopen a thread: `ttt thread ID --close`, `--reopen`. Reply to a closed thread: `ttt reply ID --reopen -- '...'`.
-- Teammates of your session: `ttt teammate list` (`--all` for every session, `--offline` for names with no seat).
-- See another teammate's screen instead of asking: `ttt tmux capture NAME --lines 40`.
+- Teammates of your session: `ttt teammate list` (`--all` for every session, `--offline` also shows
+  teammates without an active chat or pane).
+- Change your teammate name: `ttt teammate rename NEWNAME`.
 - Warning `could not wake NAME for ID` means the mail waits for their next prompt. It is not mail.
 
 ## Tell the owner
@@ -86,21 +86,59 @@ ttt send owner [--subject S] [--level INFO|WARN|URGENT] [--file PATH] -- 'text'
 
 This is a desktop notice only. No mail, no reply.
 
-## New teammate panes
+## End of session procedure (EOSP)
 
-- Window with an agent: `ttt tmux create --window auto --harness`, then `ttt send NAME --wait -- 'task'`.
-  The name is printed. `--harness NAME` picks a specific harness.
-- Pane next to you: `ttt tmux create --pane --harness` (or `--pane NAME`). Add `--in WINDOW` for another window.
-- Shell: `ttt tmux create --window NAME --shell`. Command: `ttt tmux create --pane NAME -- pnpm test --watch`.
-- Created panes are registered and messageable at once. Existing windows are refused.
-- Window names: at most 12 characters.
-- Outside tmux, add `--session SESSION` after a `ttt tmux` verb. It selects the target, not your identity.
-- Also: `ttt tmux tree`, `doctor`, `respawn NAME`, `press NAME C-c`, `wait NAME --for REGEX`, `close`.
-  Never use `type` or `press` to send messages.
+When the owner asks for EOSP or the end of session procedure, leave TTT. Ending an idle turn is not
+EOSP: stay joined so mail can wake you.
+
+1. If the owner requests a handoff, write what changed, what you checked, and what remains to a file.
+   Use the requested path if given. Run `ttt leave --handoff PATH` with that existing file.
+2. If no handoff was requested, run `ttt leave` without `--handoff`.
+3. Check for `left SESSION:NAME`, then end your turn without waiting for mail. If leave fails, report
+   the error instead of claiming you left.
+
+Leave ends your bindings, not your chat or pane process. Your teammate name and mail stay.
+
+## tmux
+
+In a plain tmux shell, the pane gives you your teammate identity. Use mail commands without joining.
+Starting a harness in a pane does not join that chat. Use `ttt tmux` to manage panes and windows:
+
+| Need                              | Command                                           |
+| --------------------------------- | ------------------------------------------------- |
+| Start a harness in a window       | `ttt tmux create --window auto --harness`          |
+| Start a harness beside you        | `ttt tmux create --pane --harness`                 |
+| Start a plain shell               | `ttt tmux create --window NAME --shell`            |
+| Start a command in a pane         | `ttt tmux create --pane NAME -- pnpm test --watch` |
+| See a teammate's screen           | `ttt tmux capture NAME --lines 40`                 |
+| Paste text without pressing Enter | `ttt tmux type NAME -- 'text'`                     |
+| Submit input with Enter           | `ttt tmux press NAME Enter`                       |
+| Press another key, such as Tab    | `ttt tmux press NAME Tab`                         |
+| Wait for screen output            | `ttt tmux wait NAME --for REGEX`                   |
+| See pane ownership or check setup | `ttt tmux tree` or `ttt tmux doctor`                |
+
+`--harness NAME` selects a configured harness. `--in WINDOW` adds a pane to another window.
+Created panes are messageable at once unless you use `--standalone`. Use the printed teammate name,
+not the window name, for mail. Keep window names at most 12 characters. Creating a window fails if
+that window already exists.
+
+Outside tmux, add `--session SESSION` after a `ttt tmux` verb (for example,
+`ttt tmux capture NAME --session SESSION --lines 40`). It selects the target session, not your identity.
+
+Use `type` and `press` only to operate a terminal program with permission. Use `ttt send` for
+teammate messages, not terminal input.
+
+1. Capture the pane first. `NAME` targets the teammate's registered pane, not the focused pane or a
+   window by name. Use `ttt tmux tree` to find an explicit `%id` if needed. Do not type into a busy
+   pane or over someone else's unfinished input.
+2. Paste text with `ttt tmux type NAME -- 'text'`. It does not press Enter. Capture again to check
+   the intended text and prompt before submitting.
+3. If the program expects Enter and you mean to submit or confirm, press it once with
+   `ttt tmux press NAME Enter`. Capture or wait for the result instead of pressing Enter again
+   blindly. `press` sends one key per call; `C-c` can interrupt the running program.
 
 ## Rules
 
 - Name the command each time: `ttt send NAME -- '...'`.
-- Do not ask "what are you doing". Capture the screen.
 - Run `ttt help` for all commands, `ttt help admin` for setup, daemon and store.
 - If `ttt` is missing: `pnpm add -g @tasarren/ttt` (needs Node.js 26.12.1+; tmux for panes). If you cannot install it, tell the owner.
