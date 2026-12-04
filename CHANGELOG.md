@@ -7,6 +7,8 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 
 ### Changed
 
+- The README leads with cross-harness orchestration, adds a quick start without tmux, and restores
+  the Ko-fi badge.
 - The `ttt` skill separates harness chats from tmux operations, documents pane input and explicit
   Enter, explains how to leave with an optional handoff, and provides a manual project `AGENTS.md` template.
 - Package is built and packed from the repository root.

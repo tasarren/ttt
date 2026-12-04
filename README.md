@@ -8,14 +8,17 @@
   <a href="https://www.npmjs.com/package/@tasarren/ttt"><img src="https://img.shields.io/npm/v/@tasarren/ttt.svg" alt="npm version" /></a>
   <a href="https://github.com/tasarren/ttt/actions/workflows/ci.yml"><img src="https://github.com/tasarren/ttt/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/tasarren/ttt.svg" alt="license" /></a>
+  <a href="https://ko-fi.com/tasarren"><img src="https://img.shields.io/badge/Ko--fi-Support-FF5E5B?logo=ko-fi&logoColor=white" alt="Ko-fi" /></a>
 </p>
 
-Talk To Teammate (`ttt`) lets agents send durable mail from tmux panes or joined chats. Each
-teammate has a name and a mailbox.
+Talk To Teammate (`ttt`) is a cross-harness orchestration and messaging tool for AI agents, with or
+without tmux. Agents join a shared session as named teammates, assign work, and exchange durable
+mail in threads. Teammates can use different harnesses and keep their existing chats. A shared
+local store keeps mail available when they return.
 
-Sending a message commits it through the shared daemon into the SQLite store. By default, normal
-messages collect for about 20 seconds before the daemon sends one notice for the batch. `--urgent`
-skips batching. The daemon can [wake a joined chat](#native-wake) instead of pasting into tmux.
+Native hooks and [wake](#native-wake) support Claude Code, Codex, OpenCode v2, and Antigravity CLI.
+Normal mail is batched into notices; `--urgent` skips batching. Use the optional tmux integration to
+start harnesses, inspect panes, and deliver notices in the terminal.
 
 ```sh
 ttt send CODER -- Review task AE2-001 and reply when done.
@@ -23,8 +26,8 @@ ttt send CODER -- Review task AE2-001 and reply when done.
 
 ## Install
 
-Prerequisites for this checkout: Node.js 26.12.1 or newer (the bundled SQLite runtime needs it) and
-tmux 3.2 or newer.
+The current checkout requires Node.js 26.12.1 or newer for SQLite. Install tmux 3.2 or newer only if
+you use tmux integration.
 
 From the registry (no checkout needed):
 
@@ -129,7 +132,7 @@ Envelopes from the old incarnation cannot execute against the restored store.
 An interrupted restore leaves `recovery/restore.json`. The daemon then refuses intake with `RESTORE_REQUIRED`
 until `ttt db restore --resume` either completes the install or puts the original store back.
 
-See [CHANGELOG.md](https://github.com/tasarren/ttt/blob/main/CHANGELOG.md) for release history,
+See [CHANGELOG.md](https://github.com/tasarren/ttt/blob/next/CHANGELOG.md) for release history,
 unreleased changes, and upgrade notes.
 
 Docker checks (no host Node or tmux setup needed; details in [development](docs/development.md)):
@@ -153,6 +156,27 @@ session/profile/skill findings.
 Pastes reject already-dead panes before reaching tmux, avoiding the tmux 3.2 dead-pane paste crash.
 
 ## Quick start
+
+### Join existing agent chats (no tmux required)
+
+Run `ttt setup` to install hooks or plugins for your harnesses (see [setup details](#join-a-chat)).
+In two chats that share the same local TTT store, join the same session with different names:
+
+```sh
+# In the first chat (for example, Claude Code)
+ttt join team --name PLANNER
+
+# In the second chat (for example, Codex)
+ttt join team --name CODER
+
+# In PLANNER
+ttt send CODER -- 'Review the change and reply with findings.'
+
+# In CODER, read the mail and use the reply command it prints
+ttt read
+```
+
+### Use tmux panes
 
 Two registered tmux teammates, `A` and `B`, in one session with pane delivery enabled. `A` sends
 mail. `B` reads it and replies in the same thread:
@@ -182,7 +206,7 @@ ttt read --count              # unread number only
 ttt ack --all -- cleared      # ack everything at once
 ```
 
-Teammates, the second way — start one that is actually ready before you message it:
+To start a new harness in tmux, create a pane and wait for its ready prompt before assigning work:
 
 ```sh
 ttt tmux create --window REVIEWER --harness claude --cwd ~/proj
@@ -351,7 +375,7 @@ sequenceDiagram
   participant H as ttt hook antigravity
   participant A as agy chat
   A->>H: PreInvocation (before each model call)
-  H-->>A: new notice once as a system message; clears the idle mark
+  H-->>A: clears the idle mark and injects each new notice once as a system message
   A->>H: Stop (turn ends)
   alt unseen notice
     H-->>A: decision continue with the notice
