@@ -1,2 +1,0 @@
-# Preserve vendored artifact and upstream license bytes without whitespace normalization.
-/.orchestrator/vendor/density/** -text -whitespace

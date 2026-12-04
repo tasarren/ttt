@@ -10,8 +10,6 @@ import { deliveries, idleStreaks, importLedger, layouts, mailboxSequences, messa
 import { array, canonicalJson, choice, digest, messageId, nullable, parseObject, sequence, stamp, text, unique, uuid } from "./operations/boundary.ts"
 import { NAME_RE, UUID_RE } from "./model.ts"
 
-// Store initialization and version authority: .orchestrator/plans/v0.2.1/SPEC.md#exact-m01-declarations.
-
 export const SCHEMA_VERSION = 9
 export const READER_VERSION = 9
 /** SHA-256 of the newest packaged migration.sql. Schema version N has applied migrations 1..N in order. */

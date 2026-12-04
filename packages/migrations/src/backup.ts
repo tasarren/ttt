@@ -3,8 +3,6 @@ import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirS
 import { dirname, join, resolve } from "node:path"
 import { SCHEMA_VERSION, UUID_RE, canonicalJson, inspectStore, snapshotStore } from "@ttt/board"
 
-// Snapshot format: .orchestrator/plans/v0.2.1/SPEC.md#offline-import-and-db-restore (backup manifest).
-
 const BACKUP_FORMAT = 1
 const BACKUP_DATABASE = "ttt.sqlite"
 const BACKUP_MANIFEST = "manifest.json"

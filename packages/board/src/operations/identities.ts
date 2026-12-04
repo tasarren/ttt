@@ -7,7 +7,6 @@ import { RuntimeBindingKind, layouts, runtimeBindings, sessionRecords, sessions,
 import { OperationCode, OperationError, canonicalJson, fail, stamp } from "./boundary.ts"
 import type { ActorRef, ChatKind, SessionViewV1, RegistrationClaimV1, RegistrationV1, RequestV1, ResolvedRefsV1, TmuxEvidenceV1, TmuxServerEvidenceV1 } from "./boundary.ts"
 
-// Durable registration: .orchestrator/plans/v0.2.1/SPEC.md#initial-schema and identity.md#caller-and-registration-operations.
 // A claim is resolved or created inside the caller's writer transaction, so a refusal leaves no identity.
 
 type ResolvedRegistration = { actor: ActorRef; created: boolean }

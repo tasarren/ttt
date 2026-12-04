@@ -130,8 +130,8 @@ test("ACC-40/61 older schema stores and their backups upgrade once on daemon sta
 })
 
 test("the packed candidate ships its assets, upgrades older stores and survives backup, restore and recovery", { timeout: 300_000 }, async() => {
-  await mkdir(join(root, ".orchestrator/tmp"), { recursive: true })
-  const work = await mkdtemp(join(root, ".orchestrator/tmp/release-proof-upgrade-"))
+  await mkdir(join(root, "tmp"), { recursive: true })
+  const work = await mkdtemp(join(root, "tmp/release-proof-upgrade-"))
   const home = await mkdtemp(join(tmpdir(), "ttt-upgrade-home-"))
   try {
     const pack = join(work, "pack")

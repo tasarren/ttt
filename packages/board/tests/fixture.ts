@@ -12,7 +12,7 @@ export const CONFIG = "a".repeat(64)
 
 /** A scratch store; every handle `open` returns closes and the folder goes when the test finishes. */
 export async function scratchStore(t: TestContext, prefix: string): Promise<{ db: BoardDatabase; open: () => BoardDatabase }> {
-  const scratch = fileURLToPath(new URL("../../../.orchestrator/tmp/", import.meta.url))
+  const scratch = fileURLToPath(new URL("../../../tmp/", import.meta.url))
   await mkdir(scratch, { recursive: true })
   const home = await mkdtemp(join(scratch, `ttt-${prefix}-`))
   const handles: BoardDatabase[] = []

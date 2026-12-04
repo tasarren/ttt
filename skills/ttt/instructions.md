@@ -13,8 +13,8 @@
 - Load the `ttt` skill for send, read, reply and ack rules.
 
 <!-- project-specific: edit or delete the next two items -->
-- Team roster, roles and contact paths: [TEAM.md](.orchestrator/plans/prompts/TEAM.md).
-  Your role prompt: `.orchestrator/plans/prompts/<ROLE>.md`.
+- Team roster, roles and contact paths: `<TEAM_FILE>` (placeholder: your project's roster file).
+  Your role prompt: `<ROLE_PROMPT_FILE>` (placeholder: your project's prompt for `<ROLE>`).
 - Put every debug pane (gdb, winedbg, Ghidra shells, log tails) in tmux window `DEBUG`, never `MAIN`.
   Create it with `ttt tmux create --window DEBUG --shell`, add panes with
   `ttt tmux create --pane NAME --in DEBUG`, and close your panes when the session ends.

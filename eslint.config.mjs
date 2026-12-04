@@ -1,11 +1,12 @@
 import js from "@eslint/js"
 import stylistic from "@stylistic/eslint-plugin"
-import { defineConfig } from "eslint/config"
+import { defineConfig, includeIgnoreFile } from "eslint/config"
 import importX from "eslint-plugin-import-x"
 import unusedImports from "eslint-plugin-unused-imports"
 import globals from "globals"
 import tseslint from "typescript-eslint"
 import { createTypeScriptImportResolver } from "eslint-import-resolver-typescript"
+import { fileURLToPath } from "node:url"
 
 const tsFiles = ["**/*.ts", "**/*.mts", "**/*.cts"]
 const typedTypeScriptConfigs = tseslint.configs.strictTypeChecked.map((config) => ({
@@ -72,18 +73,7 @@ const sharedRules = {
 }
 
 export default defineConfig(
-  {
-    ignores: [
-      "**/dist/**",
-      "**/node_modules/**",
-      "**/*.tsbuildinfo",
-      // Maintenance and lab scripts run (CI, container, verification) but are not linted.
-      ".orchestrator/**",
-      "**/docs/**",
-      // Predecessor single-file prototype, kept as reference; not part of the build.
-      "talk-to-teammate.ts",
-    ],
-  },
+  includeIgnoreFile(fileURLToPath(new URL(".gitignore", import.meta.url)), { gitignoreResolution: true }),
   js.configs.recommended,
   ...typedTypeScriptConfigs,
   {

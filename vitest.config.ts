@@ -14,10 +14,10 @@ delete process.env["TTT_CHAT"]
 // starts bash, it writes no history to the owner's ~/.bash_history.
 process.env["HISTFILE"] = "/dev/null"
 process.env["HISTSIZE"] = "0"
-// Scratch homes, daemon and tmux sockets land under the repository's ignored .orchestrator/tmp/run, never /tmp:
+// Scratch homes, daemon and tmux sockets land under the repository's ignored tmp/, never /tmp:
 // every mkdtemp(tmpdir()) in tests and their children follows TMPDIR. Keep it short: Unix socket paths
 // (Codex control sockets under a home) must stay below about 107 bytes.
-const scratch = fileURLToPath(new URL(".orchestrator/tmp/run", import.meta.url))
+const scratch = fileURLToPath(new URL("tmp", import.meta.url))
 mkdirSync(scratch, { recursive: true })
 process.env["TMPDIR"] = scratch
 process.env["TMUX_TMPDIR"] = scratch // tmux ignores TMPDIR; private -L sockets go here too

@@ -136,9 +136,7 @@ unreleased changes, and upgrade notes.
 Check a checkout with the same isolated Docker matrix as CI (no host Node/tmux setup needed):
 
 ```sh
-sh .orchestrator/scripts/verify-container.sh       # tmux 3.2, 3.4, 3.8
-sh .orchestrator/scripts/verify-container.sh 3.4   # one version
-TMUX_VERSION=3.4 docker compose run --build --rm verify # direct Compose equivalent
+TMUX_VERSION=3.4 docker compose run --build --rm verify # one tmux version; CI runs 3.2, 3.4, 3.8
 ```
 
 Each container runs `pnpm run check` and packed CLI tests; see [development](docs/development.md).
@@ -307,7 +305,7 @@ New mail can start a turn in an idle, joined chat without a keystroke, a pane pa
 `ttt read --wait`. With `wake.enabled` on (the default), the daemon tries the addressed chat's wake
 route first. A wake sends a notice, not the message subject or body. Run `ttt read` to get the mail.
 
-The [Docker harness lab](.orchestrator/findings/harness-lab.md) verified two idle wakes per CLI:
+The Docker harness lab verified two idle wakes per CLI:
 
 | Tested CLI | What wake needs | While the chat is busy |
 |---|---|---|

@@ -317,8 +317,7 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 
 ## [0.2.0] - 2026-10-16
 
-Prepared locally; not yet published. Release evidence and remaining maintainer steps:
-[roadmap](.orchestrator/plans/v0.2.0/README.md).
+Prepared locally; not yet published.
 
 ### Added
 
@@ -344,8 +343,7 @@ Prepared locally; not yet published. Release evidence and remaining maintainer s
 - Operator-declared harnesses with one default, per-pane harness metadata, and configurable
   readiness patterns. Shell teammates need no harness.
 - Copyable agent skill included in the CLI tarball; generated CLI/skill version consistency check.
-- Root changelog and versioned release roadmap; reusable scripts under `.orchestrator/scripts/`
-  and ignored audit/scratch files under `.orchestrator/tmp/`.
+- Root changelog and versioned release roadmap; reusable scripts and ignored audit/scratch files.
 - Shared local/CI Docker Compose verification with isolated tmux `3.2`, `3.4`, and `3.8` builds,
   checksum-verified sources, frozen dependencies, full workspace and packed CLI checks.
   Release staging depends on the same matrix; host installs and config mounts are unnecessary.
@@ -407,8 +405,7 @@ Prepared locally; not yet published. Release evidence and remaining maintainer s
 - Histoire still depends on unpatched `braces` (`GHSA-vfj7-8cjw-p6xm`, high) and `sprintf-js`
   (`GHSA-hp3w-g68c-fv3c`, moderate). Neither enters the published CLI bundle. Story glob patterns
   are repository-controlled; the affected `sprintf-js` path belongs to js-yaml's CLI rather than
-  Histoire's YAML library calls. Audit remains nonzero; see
-  [reachability and follow-up](.orchestrator/plans/v0.2.0/verification.md#dependency-triage-after-implementation).
+  Histoire's YAML library calls. Audit remains nonzero.
 
 ### Experimental checkout-only webapp
 

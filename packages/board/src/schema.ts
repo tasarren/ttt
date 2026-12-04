@@ -4,7 +4,6 @@ import { check, foreignKey, index, integer, primaryKey, sqliteTable, text, uniqu
 import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core"
 import { MessageKind, MessagePriority, ReceiptState } from "./model.ts"
 
-// Exact M01 declarations: .orchestrator/plans/v0.2.1/SPEC.md#exact-m01-declarations.
 // `pnpm --filter @ttt/board run db:generate` regenerates migrations/ from this file; never edit the SQL by hand.
 
 const TeammateOrigin = {

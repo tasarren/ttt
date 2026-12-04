@@ -31,7 +31,7 @@ const RECORD: SessionRecord = { version: 1, session: "A", profile: "agents", hoo
 const roots: string[] = []
 afterAll(async() => { for (const root of roots) await rm(root, { recursive: true, force: true }) })
 async function scratch(): Promise<string> {
-  const base = fileURLToPath(new URL("../../../.orchestrator/tmp/", import.meta.url))
+  const base = fileURLToPath(new URL("../../../tmp/", import.meta.url))
   await mkdir(base, { recursive: true })
   const root = await mkdtemp(join(base, "ttt-layout-lib-"))
   roots.push(root)

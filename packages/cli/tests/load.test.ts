@@ -15,7 +15,7 @@ import { dispose, pids, status, tempHome, ttt } from "./fixtures/daemon.ts"
 const S = "00000000-0000-4000-8000-0000000000a0"
 const [A, B, C, D] = [1, 2, 3, 4].map((n) => ({ sessionId: S, teammateId: `00000000-0000-4000-8000-00000000000${String(n)}` }))
 const BINDINGS = [2, 3, 4].map((n) => `00000000-0000-4000-8000-0000000000b${String(n)}`)
-const OUT = new URL(`../../../.orchestrator/tmp/storage-load-${String(Date.now())}/`, import.meta.url).pathname
+const OUT = new URL(`../../../tmp/storage-load-${String(Date.now())}/`, import.meta.url).pathname
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex")
 const size = async(path: string): Promise<number> => (await stat(path).catch(() => ({ size: 0 }))).size
 

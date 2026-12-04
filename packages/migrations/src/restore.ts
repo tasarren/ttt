@@ -4,8 +4,6 @@ import { join } from "node:path"
 import { UUID_RE, canonicalJson, inspectStore, replaceIncarnation, settleStore } from "@ttt/board"
 import { fileDigest, flushPath, readSmallFile, verifyBackup } from "./backup.ts"
 
-// Restore record and ordering: .orchestrator/plans/v0.2.1/SPEC.md#offline-import-and-db-restore.
-
 const RestorePhase = { Prepared: "prepared", OldMoved: "old-moved", Installed: "installed" } as const
 type RestorePhase = (typeof RestorePhase)[keyof typeof RestorePhase]
 

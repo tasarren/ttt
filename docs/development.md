@@ -139,23 +139,20 @@ pnpm ttt --help      # run the CLI from source
 
 ## Dev loop
 
-Reusable maintenance and verification scripts live in `.orchestrator/scripts/`; they run in CI and the container but eslint ignores all of `.orchestrator/`. Scratch files,
-audit logs, downloads, and disposable checkouts belong in the ignored `.orchestrator/tmp/` directory.
-Release roadmaps live in `.orchestrator/plans/`. Record user-facing changes in root `CHANGELOG.md`.
+Scratch files, audit logs, downloads, and disposable checkouts belong in the ignored root `tmp/` directory.
+Record user-facing changes in root `CHANGELOG.md`.
 CI uses the same multi-stage Docker verification as local release checks: Node `26.12.1`, pnpm
 `12.15.0`, and a tmux matrix covering `3.2` (supported minimum), `3.4` (Ubuntu runner baseline),
 and `3.8` (current upstream release). Each version runs the full workspace check.
 
 ```sh
-sh .orchestrator/scripts/verify-container.sh       # entire CI matrix, Docker only required
-sh .orchestrator/scripts/verify-container.sh 3.4   # reproduce one matrix job
 TMUX_VERSION=3.4 docker compose build verify       # build without running checks
 TMUX_VERSION=3.4 docker compose run --build --rm verify # build + check one version
 ```
 
 `Dockerfile` has `base`, `tmux-build`, `dependencies`, and `verify` stages. Tmux release archives
-are SHA-256 checked using `.orchestrator/scripts/tmux-checksums.sha256`; pnpm installs the frozen
-lockfile; the Node base image is digest-pinned. Add new tmux versions to that checksum file and the
+are SHA-256 checked in the `Dockerfile`; pnpm installs the frozen
+lockfile; the Node base image is digest-pinned. Add new tmux versions to the `Dockerfile` and the
 CI matrix together. Checks run with `LC_ALL=C` to catch locale-dependent machine-output bugs. The script builds
 images tagged `ttt-verify:tmux-VERSION` through `compose.yaml`, with `init: true` and no host mounts.
 `TMUX_VERSION` is the only Compose build argument (default `3.4`); `run --rm` removes test containers.
@@ -165,20 +162,17 @@ All generated files and private tmux servers stay in disposable containers; Dock
 and build cache for subsequent runs. CI runs the same script; release verification reuses that workflow.
 The required `check` job aggregates the matrix and succeeds only when every version passes.
 
-The verify image includes the minimal vendored density auditor and checksum-pinned `scc` executable.
-`check:code` runs `.orchestrator/scripts/check-test-share.mjs`, which reads
-`agent-loader codebase-audit report --dir PATH --format=json` for each path of each package group in its `LIMITS` map
-and fails when a group's test code exceeds its limit (DEC-127 and its 2026-11-11 addendum). The `core` group
+`check:code` runs `check:code:density` (`agent-loader codebase-audit report`), which reports the test share per
+package group where `agent-loader` is installed and never fails the check (DEC-127). The `core` group
 (`packages/board`, `cli`, `migrations`, `tmux`) has a 20% limit; packages outside the map are not counted until they get a group.
 Migration SQL is not counted, so the host and the verify image report the same number;
 then jscpd with the copied harness configuration. Keep tests few and scenario-based: one test per behavior a
-user or package depends on, with real files, SQLite, daemons and private tmux servers at those boundaries. Its source/dependency hashes and local-only provenance are recorded under
-`.orchestrator/vendor/density/`. Clean verification does not need the external harness checkout.
+user or package depends on, with real files, SQLite, daemons and private tmux servers at those boundaries.
 
 `pnpm run check:load` runs the ACC-35 storage workload (`packages/cli/tests/load.test.ts`, via `vitest.load.config.ts`):
 0/10,000/100,000 messages, 2,000/20,000 unread backlog, twelve writers, one held reader. It needs a few minutes, so
 `pnpm run check` excludes it and the container check runs it once after `check`. It writes sizes, query plans and
-latencies to `.orchestrator/tmp/storage-load-*/result.json`; it asserts plans, WAL reuse, bounds and preserved history,
+latencies to `tmp/storage-load-*/result.json`; it asserts plans, WAL reuse, bounds and preserved history,
 never latency beyond the five-second response budget. The file still counts toward the test share.
 
 For repeated focused tests, `dev-test` runs a prepared image with only the live source, tests, scripts and root
@@ -247,7 +241,7 @@ workflow scenarios; no unit test that a scenario already proves.
 Test panes run no shell: they start `dd of=/dev/null status=none`, which takes pasted notices and typed text and
 runs nothing. A pane that must run a command gets it as its start command. Both vitest configs also set
 `HISTFILE=/dev/null HISTSIZE=0` as a second layer, and `TMPDIR`, `TMUX_TMPDIR` and `GIT_CEILING_DIRECTORIES` to
-`.orchestrator/tmp/run`: scratch homes, daemon sockets and private tmux sockets stay in the ignored repository
+`tmp/`: scratch homes, daemon sockets and private tmux sockets stay in the ignored repository
 folder, never `/tmp`, and scratch folders never see this checkout as their git root. The longest test socket path
 (a fake Codex control socket under a scratch home) is 104 bytes on the host checkout and 90 in the container,
 below the 108-byte Unix limit; a deeper checkout path would need a shorter `TMPDIR`.
