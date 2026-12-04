@@ -195,11 +195,11 @@ The product stage installs the checksum-pinned pnpm release archive because Node
 Test execution sets `PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=false` after the frozen build so runs stay fast and repeatable; build-time
 checks remain enabled. The exact tsdown 0.23.2 release-age exception is recorded in `pnpm-workspace.yaml`.
 
-The package `bin` points at `src/ttt.ts`, so `pnpm add -g .` in `packages/cli` puts a `ttt` on your PATH
+The root package `bin` points at `packages/cli/src/ttt.ts`, so `pnpm add -g .` at the root puts a `ttt` on your PATH
 that runs the current source. Edit, save, run: no build. `publishConfig.bin` swaps to `dist/ttt.mjs` for
 `pnpm pack` and publishing.
 
-`pnpm build` uses tsdown (`packages/cli/tsdown.config.ts`) for the single public CLI, the internal store
+`pnpm build` uses tsdown (root `tsdown.config.ts`) for the single public CLI, the internal store
 module and the daemon worker (`dist/daemon-worker.mjs`, a separate build beside `dist/ttt.mjs`). Store
 and worker code bundle Drizzle. Generated Board SQL/snapshot assets ship under the package's
 `migrations/` directory and resolve relative to the module, not the caller's working directory.
@@ -358,7 +358,7 @@ a window with no registered agent is an unknown target; mail queued before regis
 ## Release
 
 Releases are owner-gated in two steps: publishing a GitHub Release (tag `vX.Y.Z`, matching
-`packages/cli` version) runs `.github/workflows/release.yml`, which verifies version sync and the
+the root `package.json` version) runs `.github/workflows/release.yml`, which verifies the tag version and the
 tag's exact checkout SHA, runs the full containerized tmux verification matrix, then *stages* the
 package on npm via OIDC trusted publishing. A maintainer then approves it
 (`pnpm stage approve <id>` with 2FA, or the Approve button on npmjs.com) and only then does the version
@@ -366,30 +366,30 @@ go live. Merging to `main` never publishes; neither does a bare tag push without
 are skipped by the workflow and never reach npm. The trusted publisher entry is stage-only on purpose:
 CI can stage, only humans can ship. First-ever publish is manual
 (the package must exist before a trusted publisher can be attached):
-`pnpm --filter @tasarren/ttt publish --access public` from a clean checkout, then attach the trusted
+`pnpm publish --access public` from a clean checkout, then attach the trusted
 publisher (repo `tasarren/ttt`, workflow `release.yml`, no environment) on the package page. Never
 publish from a dev machine after that.
 
-`@tasarren/tmux` is pack-ready (own tsdown build, `pnpm pack --dry-run` proves the tarball) but has
-no release path yet: the release workflow is not extended, and nothing goes to npm from this
-branch. Its `prepack` copies `docs/tmux-api.md` as the package README, so that file *is* the
-published README — keep it a reference.
+The root `package.json` is the published `@tasarren/ttt`; `packages/*` are private workspace packages
+bundled into it. `@ttt/tmux` is not published separately.
 
-One version, three places: `packages/cli/package.json` is the single source;
-`packages/cli/src/version.ts` (generated; inlined into the bundle, which has no package.json next
-to it) and the `skills/ttt/SKILL.md` frontmatter must match it. `pnpm run version:check` (part of
-`pnpm run check`) asserts this; `pnpm run version:sync` rewrites them after a bump.
+The root `package.json` version is the source. `packages/cli/src/version.ts` imports it (tsdown inlines
+it into the bundle). Bump every package with one command, then edit the `version:` line in
+`skills/ttt/SKILL.md` by hand; `ttt tmux doctor` reports a skill version that differs from the binary:
+
+```sh
+pnpm -r --include-workspace-root exec pnpm version X.Y.Z --no-git-tag-version
+```
 
 ```sh
 pnpm run check
-# bump packages/cli version, merge via PR, then press Publish on a GitHub Release
+# bump the version, merge via PR, then press Publish on a GitHub Release
 # (or: gh release create vX.Y.Z --generate-notes)
 ```
 
 Local tarball check (no registry involved):
 
 ```sh
-cd packages/cli
 pnpm pack --dry-run             # asserts dist/ttt.mjs + README + LICENSE land in the tarball
 pnpm pack                       # tasarren-ttt-<version>.tgz with bin -> dist/ttt.mjs
 pnpm add -g ./tasarren-ttt-*.tgz  # install the tarball anywhere

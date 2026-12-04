@@ -1,23 +1,50 @@
 {
-  "name": "@ttt/workspace",
-  "version": "0.1.0",
-  "private": true,
+  "name": "@tasarren/ttt",
+  "version": "0.2.4-rc.1",
+  "description": "ttt — durable, batched messaging between agents in a tmux session",
+  "private": false,
   "type": "module",
+  "engines": {
+    "node": ">=26.12.1"
+  },
+  "sideEffects": false,
+  "license": "MIT",
+  "author": "tasarren",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tasarren/ttt.git"
+  },
+  "homepage": "https://github.com/tasarren/ttt#readme",
+  "bugs": "https://github.com/tasarren/ttt/issues",
+  "files": [
+    "dist",
+    "migrations",
+    "opencode-plugin",
+    "skills",
+    "README.md",
+    "LICENSE"
+  ],
+  "bin": {
+    "ttt": "./packages/cli/src/ttt.ts"
+  },
+  "publishConfig": {
+    "access": "public",
+    "bin": {
+      "ttt": "./dist/ttt.mjs"
+    }
+  },
   "scripts": {
     "ttt": "node packages/cli/src/ttt.ts",
-    "build": "pnpm --filter @ttt/tmux build && pnpm --filter @tasarren/ttt build",
+    "build": "tsdown",
+    "prepack": "pnpm build",
     "typecheck": "tsc -p tsconfig.json",
     "lint": "eslint packages *.ts *.mjs",
     "test": "vitest run",
-    "check": "pnpm run version:check && pnpm run typecheck && pnpm run lint && pnpm run check:code && pnpm run test && pnpm run build",
+    "check": "pnpm run typecheck && pnpm run lint && pnpm run check:code && pnpm run test && pnpm run build",
     "check:load": "vitest run --config vitest.load.config.ts",
     "check:code:density": "agent-loader codebase-audit report",
     "check:code:duplicity": "jscpd ./packages",
-    "check:code": "pnpm run check:code:density || true && pnpm run check:code:duplicity",
-    "version:check": "node .orchestrator/scripts/sync-version.mjs",
-    "version:sync": "node .orchestrator/scripts/sync-version.mjs --write",
-    "prepack": "pnpm --filter @tasarren/ttt run prepack",
-    "postpack": "pnpm --filter @tasarren/ttt run postpack"
+    "check:code": "pnpm run check:code:density || true && pnpm run check:code:duplicity"
   },
   "devDependencies": {
     "@eslint/js": "catalog:devTools",
@@ -34,10 +61,11 @@
     "typescript-eslint": "catalog:devTools",
     "vitest": "catalog:devTools"
   },
-  "dependencies": {
-    "@tasarren/ttt": "link:packages/cli"
-  },
-  "publishConfig": {
-    "directory": "packages/cli"
-  }
+  "keywords": [
+    "tmux",
+    "agents",
+    "messaging",
+    "agent-skills",
+    "skills"
+  ]
 }

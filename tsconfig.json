@@ -5,5 +5,5 @@
     "skipLibCheck": true,
     "resolveJsonModule": true
   },
-  "include": ["packages/*/src/**/*.ts", "packages/*/tests/**/*.ts", "packages/*/tsdown.config.ts", "vitest.config.ts", "vitest.load.config.ts"]
+  "include": ["packages/*/src/**/*.ts", "packages/*/tests/**/*.ts", "tsdown.config.ts", "vitest.config.ts", "vitest.load.config.ts"]
 }

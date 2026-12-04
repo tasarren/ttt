@@ -7,6 +7,7 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 
 ### Changed
 
+- Package is built and packed from the repository root.
 - The daemon alone now loads and validates `config.jsonc`/`config.json` at startup and serves its active
   in-memory snapshot to CLI commands until `ttt daemon restart`. Editing or corrupting the file on disk no
   longer disrupts active commands, and `ttt daemon restart` validates the file before stopping the running

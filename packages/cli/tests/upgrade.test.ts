@@ -139,7 +139,7 @@ test("the packed candidate ships its assets, upgrades older stores and survives 
     for (const path of [pack, candidate]) await mkdir(path)
     // TTT_TARBALL proves an existing `pnpm pack` output; otherwise the test packs the checkout itself.
     const given = process.env["TTT_TARBALL"]
-    if (given === undefined) await exec("pnpm", ["--filter", "@tasarren/ttt", "pack", "--pack-destination", pack], { cwd: root })
+    if (given === undefined) await exec("pnpm", ["pack", "--pack-destination", pack], { cwd: root })
     const tarball = given ?? (await readdir(pack)).filter((name) => name.endsWith(".tgz")).map((name) => join(pack, name))[0]
     assert.ok(tarball !== undefined)
     const entries = (await exec("tar", ["-tzf", tarball])).stdout.split("\n")

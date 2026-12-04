@@ -1,6 +1,6 @@
 {
   "name": "@ttt/board",
-  "version": "0.1.0",
+  "version": "0.2.4-rc.1",
   "private": true,
   "type": "module",
   "sideEffects": false,

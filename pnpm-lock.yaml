@@ -57,16 +57,11 @@ catalogs:
       version: 3.3.1
 
 overrides:
-  '@tasarren/ttt': link:packages/cli
   source-map-js@1.2.1: 1.2.2
 
 importers:
 
   .:
-    dependencies:
-      '@tasarren/ttt':
-        specifier: link:packages/cli
-        version: link:packages/cli
     devDependencies:
       '@eslint/js':
         specifier: catalog:devTools
@@ -107,7 +102,6 @@ importers:
       vitest:
         specifier: catalog:devTools
         version: 5.1.0(@types/node@26.3.0)(jsdom@27.4.0)(vite@8.3.1(@types/node@26.3.0)(esbuild@0.28.2)(jiti@2.7.0))
-    publishDirectory: packages/cli
 
   packages/board:
     dependencies:

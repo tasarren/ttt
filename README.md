@@ -44,7 +44,6 @@ From a checkout, with no build step (the bin runs the TypeScript source directly
 
 ```sh
 pnpm install
-cd packages/cli
 pnpm add -g .
 ttt --help
 ```
@@ -58,11 +57,11 @@ Build the package for machines without the checkout:
 
 ```sh
 pnpm build                 # writes the CLI, internal store module and schema assets
-node packages/cli/dist/ttt.mjs --help
+node dist/ttt.mjs --help
 ```
 
-`pnpm pack` (at the root or in `packages/cli`) writes `packages/cli/tasarren-ttt-VERSION.tgz`, installable
-with `pnpm add -g ./packages/cli/tasarren-ttt-VERSION.tgz`. The tarball has one `ttt` bin at `dist/ttt.mjs`, an internal
+`pnpm pack` at the repository root writes `tasarren-ttt-VERSION.tgz`, installable
+with `pnpm add -g ./tasarren-ttt-VERSION.tgz`. The tarball has one `ttt` bin at `dist/ttt.mjs`, an internal
 `dist/database.mjs` module, the daemon worker `dist/daemon-worker.mjs`, a shared `dist/database2.mjs` chunk and
 generated SQL/snapshot files under `migrations/`. Keep the complete package
 directory together; copying only `ttt.mjs` does not include the store resources. The internal module is
