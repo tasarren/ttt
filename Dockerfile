@@ -1,55 +1,115 @@
-FROM node:26.12.1-bookworm-slim@sha256:1884ec272c7c06aba7696262fb822dc602f8fa5eb978d03617d6bfe487d7ebac AS base
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git procps libevent-core-2.1-7 libncursesw6 \
-    && rm -rf /var/lib/apt/lists/*
-WORKDIR /workspace
-# Node 26 images ship no corepack: install the pinned pnpm release binary, checked by SHA-256.
-ADD --checksum=sha256:55b5ed0092bd11176c1669598e231ae52e7cedac59de6efd0d415730f37d0598 \
-    https://github.com/pnpm/pnpm/releases/download/v12.15.0/pnpm-linux-x64.tar.gz /tmp/pnpm.tar.gz
-RUN mkdir /tmp/pnpm && tar -xzf /tmp/pnpm.tar.gz -C /tmp/pnpm \
-    && install -m 0755 "$(find /tmp/pnpm -type f -name pnpm | head -n 1)" /usr/local/bin/pnpm \
-    && rm -rf /tmp/pnpm /tmp/pnpm.tar.gz && pnpm --version
+ARG PNPM_VERSION=12.15.0
 
-FROM base AS tmux-build
-RUN apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config bison curl libevent-dev libncurses-dev \
-    && rm -rf /var/lib/apt/lists/*
-COPY .orchestrator/scripts/build-tmux.sh .orchestrator/scripts/tmux-checksums.sha256 .orchestrator/scripts/
-ARG TMUX_VERSION=3.4
-RUN sh .orchestrator/scripts/build-tmux.sh "$TMUX_VERSION"
+ARG USER_ID=1000
+ARG GROUP_ID=1000
+ARG USER_NAME=node
+FROM node:26.12.1-bookworm-slim AS node-base
+# Re-declared so they are in scope in this stage only; the ENV values below are what the later
+# stages consume, so no other stage needs the user ARGs.
+ARG PNPM_VERSION
+ARG USER_ID
+ARG GROUP_ID
+ARG USER_NAME
 
-FROM base AS dependencies
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-COPY packages/board/package.json packages/board/
-COPY packages/cli/package.json packages/cli/
-COPY packages/migrations/package.json packages/migrations/
-COPY packages/tmux/package.json packages/tmux/
+ENV TMPDIR=/tmp
+ENV CI=true
+ENV SHELL=/bin/bash
+ENV USER_NAME="${USER_NAME}"
+ENV USER_HOME="/home/${USER_NAME}"
+
+# Outside USER_HOME on purpose
+ENV PNPM_HOME="/opt/pnpm"
+ENV PATH="${PNPM_HOME}/bin:${PATH}"
+
+RUN apt-get update \
+  && apt-get install --yes --no-install-recommends \
+    ca-certificates git procps libevent-core-2.1-7 libncursesw6 \
+    curl git hyperfine openssh-client openssh-server procps jq \
+  && rm -rf /var/lib/apt/lists/*
+
+RUN npm install -g corepack && \
+  corepack enable && \
+  corepack install -g "pnpm@${PNPM_VERSION}"
+
+# Normalize the base image's node:node 1000:1000 identity to the requested name/uid/gid and give
+# it a home. groupmod/usermod reuse the existing account, so no stray user is left behind.
+RUN groupmod --gid "${GROUP_ID}" --new-name "${USER_NAME}" node \
+  && usermod --uid "${USER_ID}" --gid "${GROUP_ID}" \
+       --login "${USER_NAME}" --home "${USER_HOME}" --shell /bin/bash node \
+  && passwd --delete "${USER_NAME}" \
+  && mkdir -p "${PNPM_HOME}" \
+  && chown -R "${USER_NAME}:${USER_NAME}" "${USER_HOME}" "${PNPM_HOME}"
+
+# Docker derives HOME from the passwd entry, but state it here so `~` and os.homedir() stay
+# correct for an overridden USER_NAME.
+ENV HOME="${USER_HOME}"
+
+# Everything from here runs as the configured user; /app belongs to them.
+RUN mkdir -p /app
+RUN touch /app/.gitignore && chown -R "${USER_NAME}:${USER_NAME}" /app
+
+WORKDIR /app
+
+FROM node-base AS manifests
+COPY --chown=${USER_NAME}:${USER_NAME} package.json pnpm-workspace.yaml pnpm-lock.yaml /app/
+COPY --chown=${USER_NAME}:${USER_NAME} --parents packages/**/package.json /app/
 RUN pnpm install --frozen-lockfile
 
-FROM dependencies AS verify
-COPY --from=tmux-build /usr/local/bin/tmux /usr/local/bin/tmux
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json tsconfig.base.json eslint.config.mjs vitest.config.ts vitest.load.config.ts .jscpd.json README.md LICENSE ./
-COPY packages/ packages/
-COPY docs/ docs/
-COPY skills/ skills/
-COPY .orchestrator/scripts/ .orchestrator/scripts/
-COPY .orchestrator/vendor/density/ /opt/density/
-RUN node /workspace/.orchestrator/scripts/verification/density/verify-artifacts.mjs \
-    && node /workspace/.orchestrator/scripts/verification/density/download-scc.mjs
-ENV PATH=/opt/density:$PATH
-ENV TMPDIR=/workspace/.orchestrator/tmp
-RUN mkdir -p "$TMPDIR"
-CMD ["sh", ".orchestrator/scripts/check-container.sh"]
+FROM node-base AS sources
+# Source last: an edit to any of these rebuilds only the layers after this point.
+COPY --chown=${USER_NAME}:${USER_NAME} --parents packages/**/tsdown.config.ts /app/
+COPY --chown=${USER_NAME}:${USER_NAME} --parents packages/**/tsconfig.* /app/
+COPY --chown=${USER_NAME}:${USER_NAME} --parents packages/**/src/** /app/
+COPY --chown=${USER_NAME}:${USER_NAME} --parents packages/**/migrations/** /app/
+COPY --chown=${USER_NAME}:${USER_NAME} skills/ /app/skills/
+COPY --chown=${USER_NAME}:${USER_NAME} README.md LICENSE /app/
 
-# Developer-only stage: bundle the pinned local auditor sources from an extra build context.
-# Usage: docker build --build-context agl=/opt/coding/agl-harness --target density .
-FROM dependencies AS density
-ARG AGL_REVISION=unrecorded
-ENV AGL_REVISION=${AGL_REVISION}
-COPY --from=agl packages/auditors /agl/packages/auditors
-COPY --from=agl packages/core /agl/packages/core
-COPY .orchestrator/scripts/verification/density/ /density/
-RUN mkdir -p /density/app /out && cd /density/app \
-    && pnpm add --config.node-linker=hoisted execa@9.6.1 zod@4.1.8 gray-matter@4.0.3 yaml@2.9.0 drizzle-orm@1.0.0-rc.4 @modelcontextprotocol/sdk@1.29.0 rolldown@1.2.15 \
-    && ln -s /density/app/node_modules /density/node_modules \
-    && cp /density/build-auditor.mjs /density/app/ \
-    && node /density/app/build-auditor.mjs \
-    && node /density/record-inventory.mjs
+FROM node-base AS tests
+COPY --chown=${USER_NAME}:${USER_NAME} --parents vitest.* /app/
+COPY --chown=${USER_NAME}:${USER_NAME} --parents packages/tests/** /app/
+
+FROM scratch AS full-source
+COPY --from=manifests /app/ /
+COPY --from=sources /app/ /
+
+FROM node-base AS app-build
+COPY --chown=${USER_NAME}:${USER_NAME} --from=full-source / /app/
+RUN pnpm build && pnpm pack --pack-destination "/app/pack"
+
+FROM node-base AS tmux-build
+ARG TMUX_VERSION=3.4
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential pkg-config bison curl libevent-dev libncurses-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY docker/scripts/build-tmux.sh /app/scripts/
+RUN /app/scripts/build-tmux.sh "${TMUX_VERSION}"
+
+FROM node-base AS app-base
+USER ${USER_NAME}:${USER_NAME}
+# Install Harnesses to validate our workflows
+RUN pnpm add -g --allow-build=@anthropic-ai/claude-code --allow-build=@opencode/cli \
+    @anthropic-ai/claude-code \
+    @openai/codex \
+    @opencode/cli
+
+# Cursor and Grok
+RUN curl -fsSL https://x.ai/cli/unified/install.sh | bash
+RUN curl -fsSL https://grok.com/product/build/install.sh | bash
+RUN curl -fsSL https://antigravity.google/cli/install.sh | bash
+
+COPY --from=tmux-build --chown=${USER_NAME}:${USER_NAME} /usr/local/bin/tmux /usr/local/bin/tmux
+COPY --chown=${USER_NAME}:${USER_NAME} docker/scripts/ /app/scripts/
+COPY --chown=${USER_NAME}:${USER_NAME} docker/entrypoint.sh /entrypoint.sh
+
+COPY --from=lab --chown=${USER_NAME}:${USER_NAME} home/ "${USER_HOME}/"
+COPY --from=lab --chown=${USER_NAME}:${USER_NAME} lab/ /app/lab/
+
+ENTRYPOINT ["/entrypoint.sh"]
+
+FROM app-base AS verify
+COPY --from=app-build --chown=${USER_NAME}:${USER_NAME} /app/ /app/
+RUN /app/scripts/check-container.sh
+
+FROM app-base AS app-dev
+WORKDIR /workspace
+

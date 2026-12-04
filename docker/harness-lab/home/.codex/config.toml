@@ -1,0 +1,8 @@
+model = "nan/qwen3.8-flash"
+model_provider = "9router"
+
+[model_providers.local]
+name = "local"
+base_url = "https://proxy.local/v1"
+env_key = "AI_ROUTER_KEY"
+wire_api = "responses"

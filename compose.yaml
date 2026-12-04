@@ -1,38 +1,32 @@
+x-data:
+  env: &env
+    AI_ROUTER_KEY: "${AI_ROUTER_KEY:?}"
 services:
   verify:
-    image: ttt-verify:tmux-${TMUX_VERSION:-3.4}
+    image: tasarren/ttt:tmux-${TMUX_VERSION:-3.4}
     build:
       context: .
       target: verify
+      additional_contexts:
+        lab: ./docker/harness-lab
       args:
         TMUX_VERSION: ${TMUX_VERSION:-3.4}
+    extra_hosts:
+      - proxy.local=${LOCAL_PROXY_URL:?}
     init: true
-
-  # Developer focused-test loop over the live worktree. Only source, tests, scripts and root config are
-  # bind-mounted, so dependencies, build output and scratch space stay inside the container.
-  # Start once with `docker compose up -d dev-test`, then repeat `docker compose exec dev-test ...`.
-  # Rebuild the image after a manifest or lock change.
-  dev-test:
-    image: ${DEV_TEST_IMAGE:-ttt-verify:tmux-${TMUX_VERSION:-3.4}}
-    init: true
-    working_dir: /workspace
     environment:
-      # The image already holds the frozen dependency tree; never reinstall during a run.
-      PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: "false"
+      <<: *env
+
+  dev:
+    extends:
+      service: verify
+    image: tasarren/ttt:dev
+    build:
+      target: app-dev
     volumes:
-      - ./package.json:/workspace/package.json
-      - ./tsconfig.json:/workspace/tsconfig.json
-      - ./tsconfig.base.json:/workspace/tsconfig.base.json
-      - ./eslint.config.mjs:/workspace/eslint.config.mjs
-      - ./.jscpd.json:/workspace/.jscpd.json
-      - ./.orchestrator/scripts:/workspace/.orchestrator/scripts
-      - ./packages/board/src:/workspace/packages/board/src
-      - ./packages/board/tests:/workspace/packages/board/tests
-      - ./packages/board/migrations:/workspace/packages/board/migrations
-      - ./packages/cli/src:/workspace/packages/cli/src
-      - ./packages/cli/tests:/workspace/packages/cli/tests
-      - ./packages/migrations/src:/workspace/packages/migrations/src
-      - ./packages/migrations/tests:/workspace/packages/migrations/tests
-      - ./packages/tmux/src:/workspace/packages/tmux/src
-      - ./packages/tmux/tests:/workspace/packages/tmux/tests
-    command: ["sleep", "infinity"]
+      - target: /app
+        source: ./
+        type: bind
+        bind:
+          create_host_path: false
+    command: ["tail", "-f", "/dev/null"]

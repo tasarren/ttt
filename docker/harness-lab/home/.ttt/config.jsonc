@@ -1,0 +1,6 @@
+// Lab ttt settings: fast notices and pacing so the run does not wait on defaults.
+{
+  "notifySeconds": 1,
+  "staleMinutes": 15,
+  "tmux": { "enabled": true, "inputSettleMs": 50, "postPasteMs": 50, "enterPresses": 1, "postSendMs": 50 }
+}
