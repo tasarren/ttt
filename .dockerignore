@@ -5,8 +5,8 @@
 !package.json
 !pnpm-lock.yaml
 !pnpm-workspace.yaml
-!tsconfig.json
-!tsconfig.base.json
+!tsconfig*.json
+!tsdown.config.ts
 !eslint.config.mjs
 !vitest.config.ts
 !vitest.load.config.ts
@@ -15,5 +15,8 @@
 !packages/**
 !skills/
 !skills/**
+!opencode-plugin/
+!opencode-plugin/**
 !docker/
 !docker/**
+**/node_modules

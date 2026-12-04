@@ -17,14 +17,13 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with: { version: 11.24.0 }
       - uses: actions/setup-node@v4
-        with: { node-version: "24.11.0", cache: pnpm, registry-url: "https://registry.npmjs.org" }
+        with: { node-version: "26", registry-url: "https://registry.npmjs.org" }
+      - run: npm install -g corepack && corepack enable && corepack install -g pnpm@12.15.0
       - run: pnpm install --frozen-lockfile
-      - run: node .orchestrator/scripts/verify-release.mjs "$RELEASE_TAG"
+      - run: test "$RELEASE_TAG" = "v$(node -p 'require("./package.json").version')"
         env: { RELEASE_TAG: "${{ github.event.release.tag_name }}" }
-      - run: pnpm --filter @tasarren/ttt stage publish --access public --no-git-checks
+      - run: pnpm stage publish --access public --no-git-checks
         # Staged publishing: CI uploads, a maintainer approves on npmjs.com (or `pnpm stage approve`).
         # The trusted publisher entry is stage-only on purpose. --no-git-checks: release checkouts are
         # detached-HEAD by design; the tag==version guard above is the real safety check.

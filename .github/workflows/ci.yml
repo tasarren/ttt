@@ -17,7 +17,9 @@ jobs:
         tmux: ["3.2", "3.4", "3.8"]
     steps:
       - uses: actions/checkout@v4
-      - run: sh .orchestrator/scripts/verify-container.sh "$TMUX_VERSION"
+      - run: docker compose build test
+        env: { TMUX_VERSION: "${{ matrix.tmux }}" }
+      - run: docker compose run --rm test
         env: { TMUX_VERSION: "${{ matrix.tmux }}" }
   check:
     if: always()

@@ -1,32 +1,26 @@
-x-data:
-  env: &env
-    AI_ROUTER_KEY: "${AI_ROUTER_KEY:?}"
 services:
-  verify:
-    image: tasarren/ttt:tmux-${TMUX_VERSION:-3.4}
-    build:
-      context: .
-      target: verify
-      additional_contexts:
-        lab: ./docker/harness-lab
-      args:
-        TMUX_VERSION: ${TMUX_VERSION:-3.4}
-    extra_hosts:
-      - proxy.local=${LOCAL_PROXY_URL:?}
+  test:
+    image: tasarren/ttt:test-tmux-${TMUX_VERSION:-3.4}
+    build: { context: ., target: test, args: { TMUX_VERSION: "${TMUX_VERSION:-3.4}" } }
     init: true
-    environment:
-      <<: *env
-
-  dev:
-    extends:
-      service: verify
-    image: tasarren/ttt:dev
-    build:
-      target: app-dev
+  verify:
+    image: tasarren/ttt:verify
+    build: { context: ., target: verify, additional_contexts: { lab: ./docker/harness-lab } }
+    init: true
+    env_file: [{ path: .env, required: false }]
+    tmpfs: ["/tmp"]                        # lab scratch: homes, sockets, chats; gone at exit
     volumes:
-      - target: /app
+      - { type: volume, source: lab-out, target: /app/out }
+  dev:
+    extends: { service: verify }
+    image: tasarren/ttt:dev
+    build: { target: app-dev }
+    working_dir: /workspace
+    volumes:
+      - type: bind
         source: ./
-        type: bind
-        bind:
-          create_host_path: false
+        target: /workspace
+        bind: { create_host_path: false }
+      - { type: volume, source: dev-node-modules, target: /workspace/node_modules }
     command: ["tail", "-f", "/dev/null"]
+volumes: { lab-out: {}, dev-node-modules: {} }
