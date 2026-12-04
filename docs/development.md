@@ -140,7 +140,8 @@ pnpm ttt --help      # run the CLI from source
 ## Dev loop
 
 Scratch files, audit logs, downloads, and disposable checkouts belong in the ignored root `tmp/` directory.
-Record user-facing changes in root `CHANGELOG.md`.
+Record user-facing changes in root `CHANGELOG.md`. IDs such as `DEC-146` in code and tests are defined in
+[GLOSSARY.md](GLOSSARY.md); add the entry before citing a new ID.
 CI uses the same multi-stage Docker verification as local release checks: Node `26.12.1`, pnpm
 `12.15.0`, and a tmux matrix covering `3.2` (supported minimum), `3.4` (Ubuntu runner baseline),
 and `3.8` (current upstream release). Each version runs the full workspace check.

@@ -31,6 +31,7 @@ before changing a package.
   migrations, tmux; a new package needs its own group). Tests are minimal: e2e, real validation, workflow scenarios;
   no unit test that a scenario already proves.
 - Deliberate shortcuts carry a `// ponytail:` comment naming the ceiling.
+- Cite a plan ID (`DEC-`, `REQ-`, `ACC-`, `FND-`, `TASK-`) in code only with its entry in `docs/GLOSSARY.md`.
 
 ## Before closing a change
 
