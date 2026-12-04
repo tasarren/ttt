@@ -5,17 +5,21 @@ services:
     init: true
   verify:
     image: tasarren/ttt:verify
-    build: { context: ., target: verify, additional_contexts: { lab: ./docker/harness-lab } }
+    build: { context: ., target: verify }
     init: true
-    env_file: [{ path: .env, required: false }]
-    tmpfs: ["/tmp"]                        # lab scratch: homes, sockets, chats; gone at exit
+    env_file: [{ path: docker/secrets/lab.env, required: false }]  # keys stay under the folder dev masks
+    # Lab home and scratch live in memory and are gone at exit: copied sign-in files, configs, sockets, chats.
+    # exec: OpenCode maps its Bun library from /tmp. Corepack keeps the image's pnpm.
+    environment: { HOME: /home/lab, COREPACK_HOME: /home/node/.cache/node/corepack }
+    tmpfs: ["/tmp:exec", "/home/lab:exec,uid=1000,gid=1000,mode=0700"]
     volumes:
       - { type: volume, source: lab-out, target: /app/out }
   dev:
-    extends: { service: verify }
     image: tasarren/ttt:dev
-    build: { target: app-dev }
+    build: { context: ., target: app-dev }
+    init: true
     working_dir: /workspace
+    tmpfs: ["/tmp:exec", "/workspace/docker/secrets:uid=1000,gid=1000,mode=0700"]  # masks the sign-in files under the checkout
     volumes:
       - type: bind
         source: ./

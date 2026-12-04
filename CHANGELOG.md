@@ -8,6 +8,10 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 ### Changed
 
 - Package is built and packed from the repository root.
+- `docker compose run --rm test` runs the suite in CI's container; `docker compose run --rm verify` drives
+  real harness TUIs against the packed CLI. Optional lab variables (`TTT_LAB_HARNESSES`, `TTT_LAB_PROXY_URL`,
+  `TTT_LAB_PROXY_KEY`, `TTT_LAB_MODEL_*`) are listed in `docker/lab.env.example`; harness sign-in files attach as Compose
+  secrets from the ignored `docker/secrets/`.
 - The daemon alone now loads and validates `config.jsonc`/`config.json` at startup and serves its active
   in-memory snapshot to CLI commands until `ttt daemon restart`. Editing or corrupting the file on disk no
   longer disrupts active commands, and `ttt daemon restart` validates the file before stopping the running

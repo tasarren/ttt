@@ -132,13 +132,21 @@ until `ttt db restore --resume` either completes the install or puts the origina
 See [CHANGELOG.md](https://github.com/tasarren/ttt/blob/main/CHANGELOG.md) for release history,
 unreleased changes, and upgrade notes.
 
-Check a checkout with the same isolated Docker matrix as CI (no host Node/tmux setup needed):
+Docker checks (no host Node or tmux setup needed; details in [development](docs/development.md)):
 
 ```sh
-TMUX_VERSION=3.4 docker compose run --build --rm verify # one tmux version; CI runs 3.2, 3.4, 3.8
+TMUX_VERSION=3.4 docker compose run --build --rm test # CI: build + test suite; CI runs tmux 3.2, 3.4, 3.8
+docker compose run --build --rm verify                # local harness lab, needs model access
+docker compose up -d dev                              # local: checkout mounted at /workspace, use exec
 ```
 
-Each container runs `pnpm run check` and packed CLI tests; see [development](docs/development.md).
+`verify` installs the packed CLI beside the latest Claude Code, Codex, OpenCode and Antigravity CLIs,
+then drives each real TUI in tmux: setup, join, notices, read and reply, mid-turn notices, native wake,
+urgent steer, `ttt tmux create`, leave and setup removal. Each harness signs in with your own OAuth file
+(a Compose secret from the ignored `docker/secrets/`), a native key in `docker/secrets/lab.env` (copy `docker/lab.env.example`), or an
+optional proxy (not Antigravity), in that order; see [development](docs/development.md#dev-loop).
+It prints live progress, then each harness's route and one `PASS`, `FAIL step` or `n/a` line per case.
+
 Tmux machine output uses UTF-8 even when the invoking environment uses the C locale.
 On older tmux, detached `doctor` checks omit the unavailable client message log and still report
 session/profile/skill findings.
@@ -304,13 +312,15 @@ New mail can start a turn in an idle, joined chat without a keystroke, a pane pa
 `ttt read --wait`. With `wake.enabled` on (the default), the daemon tries the addressed chat's wake
 route first. A wake sends a notice, not the message subject or body. Run `ttt read` to get the mail.
 
-The Docker harness lab verified two idle wakes per CLI:
+Earlier host lab runs verified two idle wakes per CLI at the versions below. The Docker `verify` lab
+reruns idle wake, mid-turn notices and urgent steer against the latest CLI releases and reports each
+case in its summary:
 
 | Tested CLI | What wake needs | While the chat is busy |
 |---|---|---|
 | OpenCode 2.2.7 | A registered shared background service that serves the chat. Native wake does not support `--standalone`, `--server`, or a disabled service. | Normal notices queue for the next turn; once all referenced mail is read, cancelled, superseded or expired, the daemon makes a best-effort, bounded attempt to withdraw a notice OpenCode has not delivered yet (including across daemon restart, with no stored secrets). Urgent notices steer the running turn. |
 | Codex 0.167.2 | A loaded thread on the shared app-server daemon, with a control socket at `<CODEX_HOME>/app-server-control/app-server-control.sock`. `--no-daemon` is not supported. | Normal notices queue for the next turn; TTT cannot withdraw accepted Codex queue entries, so a queued notice can still carry stale text if mail is read before that turn runs. Urgent notices steer the running turn. If `turn/start` fails while the wake attempt is still active, TTT tries to queue the urgent notice. |
-| Antigravity CLI (`agy`), host lab only, not the Docker lab | `ttt setup antigravity` (the `Stop` hook marks an idle chat) and a `ttt join` or any later `ttt` command run by the agent, which saves the agy server address. The daemon runs `~/.gemini/antigravity-cli/bin/agentapi send-message`. | Normal notices go only to an idle chat; a busy chat gets them from its hooks. Urgent notices always go and steer the running turn at its next model call. |
+| Antigravity CLI (`agy`) | `ttt setup antigravity` (the `Stop` hook marks an idle chat) and a `ttt join` or any later `ttt` command run by the agent, which saves the agy server address. The daemon runs `~/.gemini/antigravity-cli/bin/agentapi send-message`. | Normal notices go only to an idle chat; a busy chat gets them from its hooks. Urgent notices always go and steer the running turn at its next model call. |
 | Claude Code 2.1.322 | Run `ttt setup claude` to install the wake hooks. If you ran setup before, rerun it in the same scope. Use a trusted workspace with hooks enabled. The chat's `SessionStart` hook must register its wake file. | TTT uses the same hook for normal and urgent notices. In one lab run, both reached a chat during a tool call. TTT does not request steering. |
 
 Codex can accept a queued notice for a thread that is not loaded. The notice waits until you open

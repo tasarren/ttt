@@ -93,7 +93,7 @@ RUN pnpm pack --pack-destination /app/pack
 FROM node-base AS verify
 COPY --from=tmux /usr/local/bin/tmux /usr/local/bin/tmux
 USER ${USER_NAME}:${USER_NAME}
-# Harnesses are latest on purpose; verify.sh prints every version into the result.
+# Harnesses are latest on purpose; verify.ts prints every version into the result.
 RUN pnpm add -g --allow-build=@anthropic-ai/claude-code --allow-build=@opencode/cli \
     @anthropic-ai/claude-code \
     @openai/codex \
@@ -105,12 +105,10 @@ RUN curl -fsSL https://antigravity.google/cli/install.sh | bash
 
 COPY --from=pack --chown=${USER_NAME}:${USER_NAME} /app/pack/ /app/pack/
 COPY --chown=${USER_NAME}:${USER_NAME} docker/scripts/ /app/scripts/
-COPY --chown=${USER_NAME}:${USER_NAME} docker/entrypoint.sh /entrypoint.sh
-COPY --from=lab --chown=${USER_NAME}:${USER_NAME} home/ "${USER_HOME}/"
-COPY --from=lab --chown=${USER_NAME}:${USER_NAME} lab/ /app/lab/
 RUN mkdir -p /app/out
-ENTRYPOINT ["/entrypoint.sh"]
-CMD ["/app/scripts/verify.sh"]
+ENV PATH="${USER_HOME}/.local/bin:${PATH}"
+# verify.ts writes every harness config into the in-memory HOME at run time.
+CMD ["node", "/app/scripts/verify.ts"]
 
 FROM test AS app-dev
 WORKDIR /workspace

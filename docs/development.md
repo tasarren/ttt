@@ -142,26 +142,53 @@ pnpm ttt --help      # run the CLI from source
 Scratch files, audit logs, downloads, and disposable checkouts belong in the ignored root `tmp/` directory.
 Record user-facing changes in root `CHANGELOG.md`. IDs such as `DEC-146` in code and tests are defined in
 [GLOSSARY.md](GLOSSARY.md); add the entry before citing a new ID.
-CI uses the same multi-stage Docker verification as local release checks: Node `26.12.1`, pnpm
-`12.15.0`, and a tmux matrix covering `3.2` (supported minimum), `3.4` (Ubuntu runner baseline),
-and `3.8` (current upstream release). Each version runs the full workspace check.
+Three Compose services, one `Dockerfile` (Node base image digest-pinned, tmux archives SHA-256 checked):
+
+| Service | Where | Does |
+| --- | --- | --- |
+| `test` | CI and local | builds the package and runs the test suite against one tmux build (`TMUX_VERSION`: `3.2` supported minimum, `3.4` default, `3.8` current). CI runs all three. No host mounts, no keys. |
+| `verify` | local only | packs the CLI, installs it beside the latest Claude Code, Codex, OpenCode and Antigravity CLIs and drives each real TUI in tmux (`docker/scripts/`). Needs model access (below). |
+| `dev` | local only | the `test` image with the checkout bind-mounted at `/workspace`; run any check through `exec` without rebuilding. |
 
 ```sh
-TMUX_VERSION=3.4 docker compose build verify       # build without running checks
-TMUX_VERSION=3.4 docker compose run --build --rm verify # build + check one version
+TMUX_VERSION=3.2 docker compose run --build --rm test
+docker compose run --build --rm verify
+docker compose up -d dev && docker compose exec dev pnpm install
+docker compose exec dev pnpm exec vitest run packages/cli/tests/recovery.test.ts
+docker compose down
 ```
 
-`Dockerfile` has `base`, `tmux-build`, `dependencies`, and `verify` stages. Tmux release archives
-are SHA-256 checked in the `Dockerfile`; pnpm installs the frozen
-lockfile; the Node base image is digest-pinned. Add new tmux versions to the `Dockerfile` and the
-CI matrix together. Checks run with `LC_ALL=C` to catch locale-dependent machine-output bugs. The script builds
-images tagged `ttt-verify:tmux-VERSION` through `compose.yaml`, with `init: true` and no host mounts.
-`TMUX_VERSION` is the only Compose build argument (default `3.4`); `run --rm` removes test containers.
-Builds download dependencies; test containers have normal network access, so live-harness checks can run in them.
-User config, `.git`, host dependencies, and build/scratch output are excluded by `.dockerignore`.
-All generated files and private tmux servers stay in disposable containers; Docker retains images
-and build cache for subsequent runs. CI runs the same script; release verification reuses that workflow.
-The required `check` job aggregates the matrix and succeeds only when every version passes.
+`verify` model access, never committed. Each harness takes one route, the first that applies:
+
+1. Sign-in (OAuth) file: copy it into the ignored `docker/secrets/` and attach it as a Compose secret (below).
+2. Native key in `docker/secrets/lab.env` (copy `docker/lab.env.example`).
+3. The optional OpenAI/Anthropic-compatible proxy (`TTT_LAB_PROXY_URL`, `TTT_LAB_PROXY_KEY`); not Antigravity.
+
+| Harness | Sign-in file (host source) | Native key |
+| --- | --- | --- |
+| Claude Code | `claude-credentials.json` (`~/.claude/.credentials.json`) | `ANTHROPIC_API_KEY` |
+| Codex | `codex-auth.json` (`~/.codex/auth.json`) | `OPENAI_API_KEY` |
+| OpenCode | `opencode-auth.json` (`~/.local/share/opencode/auth.json`) | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY` |
+| Antigravity | `antigravity-oauth-token` (Linux keyring: `secret-tool lookup service gemini username antigravity`) | `GEMINI_API_KEY` |
+
+The lab starts each TUI without the credentials of the other routes, so a native key never reaches the proxy and a
+selected credential that fails is reported as a failure, never replaced. A harness with no route fails; pick fewer
+with `TTT_LAB_HARNESSES`. Sign-in files reach `verify` only, through an untracked `compose.override.yaml` (Compose
+loads it automatically), and are copied into the container's in-memory home, so token refreshes never touch the
+host copy. `dev` masks `docker/secrets/`, keys included. The same file holds `extra_hosts` for a proxy host your DNS does not resolve:
+
+```yaml
+services:
+  verify:
+    secrets: [antigravity-oauth-token]
+secrets:
+  antigravity-oauth-token: { file: ./docker/secrets/antigravity-oauth-token }
+```
+
+`verify` prints live progress, versions, each harness's route, then one `PASS`, `FAIL step` or `n/a` line per case.
+Only those lines reach stdout and the `lab-out` volume, built from lab-owned names and redacted. Raw command
+logs, screens and model answers can hold a refreshed token, so they stay in the container's memory and are gone at
+exit; to read them, run the lab inside `docker compose run --rm --entrypoint bash verify`. Rebuild `dev` only after a `Dockerfile` change.
 
 `check:code` runs `check:code:density` (`agent-loader codebase-audit report`), which reports the test share per
 package group where `agent-loader` is installed and never fails the check (DEC-127). The `core` group
@@ -172,29 +199,9 @@ user or package depends on, with real files, SQLite, daemons and private tmux se
 
 `pnpm run check:load` runs the ACC-35 storage workload (`packages/cli/tests/load.test.ts`, via `vitest.load.config.ts`):
 0/10,000/100,000 messages, 2,000/20,000 unread backlog, twelve writers, one held reader. It needs a few minutes, so
-`pnpm run check` excludes it and the container check runs it once after `check`. It writes sizes, query plans and
+`pnpm run check` excludes it. It writes sizes, query plans and
 latencies to `tmp/storage-load-*/result.json`; it asserts plans, WAL reuse, bounds and preserved history,
 never latency beyond the five-second response budget. The file still counts toward the test share.
-
-For repeated focused tests, `dev-test` runs a prepared image with only the live source, tests, scripts and root
-configuration bind-mounted. Dependencies, build output and scratch space stay in the image, so the host
-repository and host `node_modules` stay untouched. Start it once, then repeat commands through `exec`:
-
-```sh
-docker compose up -d dev-test
-docker compose exec dev-test pnpm exec vitest run packages/cli/tests/recovery.test.ts
-docker compose exec dev-test pnpm run typecheck
-docker compose down
-```
-
-`DEV_TEST_IMAGE` selects a different prepared image (for example a locally built full-gate image) without
-changing the default `ttt-verify:tmux-<version>` tag. Rebuild the image
-and rerun `up -d dev-test` after a manifest or lock change. The `verify` service remains the clean,
-no-host-mount check.
-
-The product stage installs the checksum-pinned pnpm release archive because Node 26 does not bundle Corepack.
-Test execution sets `PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=false` after the frozen build so runs stay fast and repeatable; build-time
-checks remain enabled. The exact tsdown 0.23.2 release-age exception is recorded in `pnpm-workspace.yaml`.
 
 The root package `bin` points at `packages/cli/src/ttt.ts`, so `pnpm add -g .` at the root puts a `ttt` on your PATH
 that runs the current source. Edit, save, run: no build. `publishConfig.bin` swaps to `dist/ttt.mjs` for

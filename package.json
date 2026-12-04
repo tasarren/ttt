@@ -38,7 +38,7 @@
     "build": "tsdown",
     "prepack": "pnpm build",
     "typecheck": "tsc -p tsconfig.json",
-    "lint": "eslint packages *.ts *.mjs",
+    "lint": "eslint packages docker *.ts *.mjs",
     "test": "vitest run",
     "check": "pnpm run typecheck && pnpm run lint && pnpm run check:code && pnpm run test && pnpm run build",
     "check:load": "vitest run --config vitest.load.config.ts",
