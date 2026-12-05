@@ -15,6 +15,7 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 - A repeated `ttt ack ID` prints `already acked ID` and changes nothing.
 - The open-thread hint after `ttt send` is shorter.
 - The `ttt` skill tells agents what a context compression summary must keep and how to recover.
+- The `ttt` skill tells agents to finish the current step before one batched `ttt read`, and to batch sends.
 - The README leads with cross-harness orchestration, adds a quick start without tmux, and restores
   the Ko-fi badge.
 - The `ttt` skill separates harness chats from tmux operations, documents pane input and explicit

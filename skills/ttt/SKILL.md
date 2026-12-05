@@ -29,7 +29,8 @@ a session. If join fails, report the error to the owner.
 
 ## Read and reply
 
-1. A notice says `Run: ttt read`. Run `ttt read` once. If no unread mail remains, do not retry.
+1. A notice says `Run: ttt read`. If it arrives mid-task, finish your current step first, then run one
+   `ttt read` for all waiting mail. Each read is a full model request. If no unread mail remains, do not retry.
 2. For each message, follow its `reply:` line:
    - It shows a reply command: `ttt reply MESSAGE_ID -- 'answer'`. Do not ack it.
    - `reply: none needed`: `ttt ack MESSAGE_ID -- 'short note'`. An ack sends nothing.
@@ -41,6 +42,8 @@ a session. If join fails, report the error to the owner.
 ```sh
 ttt send NAME -- 'request first, context second'
 ```
+
+Batch your sends: one message per finished unit of work, not one per fact.
 
 - `--wait`: block until NAME replies. Use it when you need the answer to continue. Never use it if NAME may be waiting on you.
 - `--no-reply`: nobody needs to answer. Use it for information.
