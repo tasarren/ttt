@@ -38,7 +38,7 @@ agents:
   ttt read --gui                                stamp this pane as a GUI seat; no pastes land here
   ttt ack MESSAGE_ID ['NOTE']                   ttt ack --all [-- 'NOTE']
   ttt cancel MESSAGE_ID... | ttt cancel --replace KEY
-  ttt thread MESSAGE_ID [--headers-only]        messages plus each recipient's receipt
+  ttt thread MESSAGE_ID [--headers-only|--full] newest message with receipts (--full: all)
   ttt thread MESSAGE_ID --title TEXT | --close | --reopen
   ttt threads [--session S] [--state open|closed|stale] [--with NAME] [--op NAME] [--max N] [--json]
 

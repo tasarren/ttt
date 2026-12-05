@@ -104,7 +104,11 @@ async function notice(harness: string, chat: string, binPath: string, remind: bo
       : found.bindings.find((item) => item.teammateId === held?.id && item.kind === "tmux")
     if (binding === undefined) return seat === null ? reminder : ""
     const { bindings: [result] } = await query<NoticesData>(ctx, { op: "notices", input: { bindings: [binding.id], max: NOTICE_THREADS } })
-    const mail = result?.state === "active" && result.eligible > 0 ? render(result) : ""
+    const active = result?.state === "active" ? result : undefined
+    // OpenCode's plugin keeps the first line in the system prompt on every request: it must never change while
+    // joined, so it names the teammate and no counts. It also survives a context compression.
+    const joined = harness === "opencode" && active !== undefined ? `ttt: joined as ${noticeLabel(active.actor)}\n` : ""
+    const mail = joined + (active !== undefined && active.eligible > 0 ? render(active) : "")
     // Only the prompt notice shows the sender's warnings; a Claude wake fires for mail, not for them.
     const sessionId = found.teammates.find((item) => item.id === binding.teammateId)?.sessionId
     // The board checks the binding is still active and marks only the lines that fit beside the mail.
@@ -191,9 +195,7 @@ async function claudeTitle(chat: string, old: unknown): Promise<string | undefin
 /** Plain text, at most NOTICE_BYTES (the header is bounded, thread lines stop 100 bytes short for the footer): who, how many, which threads, and the read command. */
 function render(notice: Extract<NoticesData["bindings"][number], { state: "active" }>): string {
   const { actor, eligible, threads, remainingThreads } = notice
-  // Names have no length limit; a long label is shortened so the count and the read command always fit.
-  const label = `${actor.session}:${actor.teammate}`
-  let out = `ttt: ${eligible} unread for ${label.length > LABEL_CHARS ? `${label.slice(0, LABEL_CHARS - 3)}...` : label}. Run: ttt read\n`
+  let out = `ttt: ${eligible} unread for ${noticeLabel(actor)}. Run: ttt read\n`
   let shown = 0
   for (const thread of threads) {
     const line = `- thread ${thread.threadId}: ${thread.unread} unread, first ${thread.firstMessageId}\n`
@@ -203,4 +205,10 @@ function render(notice: Extract<NoticesData["bindings"][number], { state: "activ
   }
   const more = threads.length - shown + remainingThreads
   return more > 0 ? `${out}- ${more} more threads with unread mail remain\n` : out
+}
+
+/** SESSION:NAME; names have no length limit, so a long label is shortened to keep the notice within budget. */
+function noticeLabel(actor: { session: string; teammate: string }): string {
+  const label = `${actor.session}:${actor.teammate}`
+  return label.length > LABEL_CHARS ? `${label.slice(0, LABEL_CHARS - 3)}...` : label
 }

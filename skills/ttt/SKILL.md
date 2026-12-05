@@ -70,13 +70,18 @@ TTT batches normal daemon notices per recipient. Mail can start a turn, queue be
 
 - Retract mail you sent, while unread: `ttt cancel MESSAGE_ID` or `ttt cancel --replace KEY`.
   A `(N cancelled)` note in `ttt read` needs no action.
-- Delivery and history: `ttt thread MESSAGE_ID`. List threads: `ttt threads`.
+- Delivery and history: `ttt thread MESSAGE_ID` (newest message in full, earlier ones as headers; `--full` for all). List threads: `ttt threads`.
 - Triage a busy mailbox without marking read: `ttt read --headers-only` or `ttt read --count`.
 - Close or reopen a thread: `ttt thread ID --close`, `--reopen`. Reply to a closed thread: `ttt reply ID --reopen -- '...'`.
 - Teammates of your session: `ttt teammate list` (`--all` for every session, `--offline` also shows
   teammates without an active chat or pane).
 - Change your teammate name: `ttt teammate rename NEWNAME`.
 - Warning `could not wake NAME for ID` means the mail waits for their next prompt. It is not mail.
+
+## Context compression
+
+A compression summary must keep your teammate name (`SESSION:NAME`), each open thread ID with what you owe on it, and the IDs you already acked.
+After a compression, recover with `ttt whoami` and `ttt threads --state open`. A repeated `ttt ack` prints `already acked ID` and changes nothing.
 
 ## Tell the owner
 

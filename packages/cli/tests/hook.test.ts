@@ -57,6 +57,31 @@ test("ACC-49/50 ttt hook prints one bounded notice for the resolved caller only,
     assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "b" }, "join", "Demo", "--name", "B")).code, 0)
     assert.equal((await hook(home, outside, "claude", JSON.stringify({ session_id: "b", session_title: "b-1" }))).stdout, "")
     assert.equal((await tttEnv(home, { ...outside, CODEX_THREAD_ID: "x", CODEX_HOME: join(home, "none") }, "join", "Demo", "--name", "X")).code, 0)
+    // OpenCode keeps a stable first line while joined, with or without mail, so its system prompt never changes.
+    assert.equal((await tttEnv(home, { ...outside, OPENCODE_SESSION_ID: "o" }, "join", "Demo", "--name", "O")).code, 0)
+    // The shipped plugin, run as OpenCode runs its context hook: mail goes to the tail, never into the system prompt.
+    const shim = join(home, "bin")
+    await mkdir(shim)
+    await writeFile(join(shim, "ttt"), `#!/bin/sh\nTTT_HOME='${home}' exec '${process.execPath}' '${BIN}' "$@"\n`, { mode: 0o755 })
+    const plugin = ((await import(new URL("../../../opencode-plugin/index.mjs", import.meta.url).href)) as { default: { setup: (context: unknown) => Promise<void> } }).default
+    let contextHook = (_event: unknown): Promise<void> => Promise.resolve()
+    await plugin.setup({ session: { hook: (_kind: string, fn: typeof contextHook) => { contextHook = fn; return Promise.resolve() } } })
+    type Event = { sessionID: string; system: { text: string }[]; messages: { role: string; content: { text?: string }[] }[] }
+    const opencode = async(messages: Event["messages"]): Promise<Event> => {
+      const event = { sessionID: "o", system: [], messages }
+      const path = process.env["PATH"]
+      process.env["PATH"] = `${shim}:${path}`
+      try { await contextHook(event) } finally { process.env["PATH"] = path }
+      return event
+    }
+    const quiet = await opencode([{ role: "user", content: [{ text: "hi" }] }])
+    assert.deepEqual([quiet.system, quiet.messages], [[{ type: "text", text: "ttt: joined as Demo:O" }], [{ role: "user", content: [{ text: "hi" }] }]])
+    assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "b" }, "send", "Demo:O", "--", "to-o")).code, 0)
+    const user = await opencode([{ role: "user", content: [{ text: "hi" }] }])
+    const tool = await opencode([{ role: "assistant", content: [{ text: "calling" }] }])
+    assert.deepEqual([user.system, tool.system], [quiet.system, quiet.system], "the system prompt stays byte-identical")
+    assert.match(user.messages[0]?.content[1]?.text ?? "", /^ttt: 1 unread for Demo:O\. Run: ttt read\n- thread /)
+    assert.deepEqual(tool.messages.map((message) => [message.role, message.content.length]), [["assistant", 1], ["user", 1]], "never added to an assistant turn")
     const sent = await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "b" }, "send", "A:A", "--", "to-a")
     assert.equal(sent.code, 0, sent.stderr)
     const before = receipts()

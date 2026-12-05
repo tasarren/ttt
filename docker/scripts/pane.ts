@@ -194,7 +194,7 @@ export class Pane {
 
   /** The thread of message `id` holds this teammate's reply to it, carrying `word`. */
   async replied(id: string, word: string): Promise<true | undefined> {
-    const blocks = (await this.ttt(["thread", id])).stdout.split("\n---")
+    const blocks = (await this.ttt(["thread", id, "--full"])).stdout.split("\n---")
     return blocks.some((block) => block.includes(` ${this.name} -> `) && block.includes(`re: ${id}`) && block.includes(word)) || undefined
   }
 

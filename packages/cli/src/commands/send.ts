@@ -123,7 +123,7 @@ async function deliver(
   if (payload.priority === MessagePriority.Urgent) process.stdout.write(`sent URGENT ${message.messageId} -> ${to}${thread}${listening}\n`)
   else process.stdout.write(`queued ${message.messageId} -> ${to}${thread}${listening}\n`)
   if (priorThread !== null && outcome.outcome === "committed") {
-    process.stderr.write(`ttt: note: open thread ${priorThread} already has unread mail to an overlapping recipient; use \`ttt reply ${priorThread}\` for the same work or \`--replace KEY\` for superseding progress updates\n`)
+    process.stderr.write(`ttt: open thread ${priorThread} has unread mail to them; same work: ttt reply ${priorThread}, status updates: --replace KEY\n`)
   }
   if (data.wait !== undefined && waitSeconds !== undefined) {
     await awaitReply(ctx, data.wait.waitId, data.wait.deadline, waitSeconds)

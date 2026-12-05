@@ -160,6 +160,8 @@ export const ack: Handler = async(argv, ctx) => {
   if (messageId === undefined) throw usageError("usage: ttt ack MESSAGE_ID [-- NOTE]")
   const note = [...bareNote, ...(body ?? [])].join(" ") || null
   const prior = await receiptFor(ctx, messageId).catch(() => undefined)
+  // A repeated ack (common after a context compression) changes nothing and sends no note.
+  if (prior?.state === "acked") { process.stdout.write(`already acked ${messageId}\n`); return }
   const wasUnread = prior?.state === "unread"
   // Ack is for messages that need no reply. When the caller holds an ackable receipt for an unanswered one,
   // the note becomes its reply, sent first so a failed ack never loses the answer. A failed check stops here.
@@ -207,6 +209,7 @@ async function ackAll(ctx: Context, note: string | undefined): Promise<void> {
 
 const THREAD_OPTIONS = {
   "headers-only": { type: "boolean", default: false },
+  full: { type: "boolean", default: false },
   title: { type: "string" },
   close: { type: "boolean", default: false },
   reopen: { type: "boolean", default: false },
@@ -215,18 +218,21 @@ const THREAD_OPTIONS = {
 export const thread: Handler = async(argv, ctx) => {
   const { values, positionals } = parseCommandArgs(argv, THREAD_OPTIONS)
   const [messageId, ...extra] = positionals
-  if (messageId === undefined || extra.length > 0) throw usageError("usage: ttt thread MESSAGE_ID [--title TEXT | --close | --reopen] [--headers-only]")
+  if (messageId === undefined || extra.length > 0) throw usageError("usage: ttt thread MESSAGE_ID [--title TEXT | --close | --reopen] [--headers-only | --full]")
   const actions = [values.title !== undefined, values.close, values.reopen].filter(Boolean).length
   if (actions > 1) throw usageError("use only one of --title, --close, or --reopen")
-  if (actions > 0 && values["headers-only"]) throw usageError("--headers-only shows a thread and cannot change it")
+  if (actions > 0 && (values["headers-only"] || values.full)) throw usageError("--headers-only and --full show a thread and cannot change it")
+  if (values["headers-only"] && values.full) throw usageError("use only one of --headers-only or --full")
   if (values.title !== undefined && !values.title.trim()) throw usageError("--title cannot be empty")
   if (actions === 0) {
     const result = await queryThread(ctx, messageId, values["headers-only"])
     const messages = result.messages.map((item) => shown(item, new Map(), ctx.session))
     const members = [...new Set(messages.flatMap((message) => [message.from, ...message.recipients]))]
+    // Default: earlier messages as header lines, the newest in full; --full shows every body and receipt.
+    const full = values.full ? messages : messages.slice(-1)
     const formatted = values["headers-only"]
       ? formatThreadHeaders(messages, members, result.subject, result.state)
-      : formatThread(messages, members, result.subject, result.state, await receiptLines(ctx, messages))
+      : formatThread(messages, members, result.subject, result.state, await receiptLines(ctx, full), new Set(full))
     process.stdout.write(`${formatted}\n`)
     return
   }
@@ -359,16 +365,19 @@ function topicOf(root: ShownMessage, subject: string | null = null): string {
   return preview === "" ? "untitled" : `untitled: ${preview}`
 }
 
-function formatThread(messages: ShownMessage[], members: string[], subject: string | null, state: string, receipts: Map<string, string[]>): string {
+/** Messages in `full` show body, reply hint and receipts; the rest show one header line with a preview. */
+function formatThread(messages: ShownMessage[], members: string[], subject: string | null, state: string, receipts: Map<string, string[]>, full: Set<ShownMessage>): string {
   const first = messages[0]
   if (!first) return "ttt: empty thread."
   const lines = [`thread ${first.threadId} (${plural(messages.length, "message")}) topic: ${topicOf(first, subject)} state: ${state} members: ${members.join(", ")}`,
     "receipt stamps: q queued, n notified, r read, a acked"]
   for (const message of messages) {
+    const header = `${shortStamp(message.timestamp)} ${message.from} -> ${message.recipients.join(", ")} [${message.messageId}]${message.inReplyTo ? ` re: ${message.inReplyTo}` : ""}`
+    if (!full.has(message)) { lines.push(`${header}: ${previewBody(message.body, 80)}`); continue }
     const reply = message.replyExpected ? `reply: ttt reply ${message.messageId} -- 'MESSAGE'` : "reply: none needed"
-    lines.push("", `${shortStamp(message.timestamp)} ${message.from} -> ${message.recipients.join(", ")} [${message.messageId}]${message.inReplyTo ? ` re: ${message.inReplyTo}` : ""}`,
-      reply, message.body, ...(receipts.get(message.messageId) ?? []).map((line) => `  ${line}`), "---")
+    lines.push("", header, reply, message.body, ...(receipts.get(message.messageId) ?? []).map((line) => `  ${line}`), "---")
   }
+  if (full.size < messages.length) lines.push(`${plural(messages.length - full.size, "earlier message")} shown as headers; full history: ttt thread ${first.threadId} --full`)
   return lines.join("\n")
 }
 

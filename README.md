@@ -194,7 +194,7 @@ ttt read
 ttt reply ttt-20260902-173355-a1b2c3d4 -- 'on it'
 
 # in window A
-ttt thread ttt-20260902-173355-a1b2c3d4   # messages plus each recipient's receipt
+ttt thread ttt-20260902-173355-a1b2c3d4   # newest message with receipts; --full for all
 ```
 
 When the mailbox fills up, look before you read. Triage shows headers and one-line previews and
@@ -463,7 +463,7 @@ Ways to catch up. Reading marks messages read; triage does not:
 | `ttt read --headers-only` | Headers + one-line previews. No bodies, no state change. |
 | `ttt read --gui` | Stamp this pane as a GUI seat (`@ttt_gui`) to suppress notification pastes. Does not disable native wake. |
 | `ttt read --count` | Print only the unread number. Any [sender warnings](#sender-warnings) go to stderr. |
-| `ttt ack MESSAGE_ID [NOTE]` | Mark a message handled. The note needs no `--`. Board state only, except for an unanswered reply-expected message: the note is sent as the reply first (warning on stderr), and without a note the ack is refused (exit 1). |
+| `ttt ack MESSAGE_ID [NOTE]` | Mark a message handled. The note needs no `--`. An already acked message prints `already acked ID` and changes nothing. Board state only, except for an unanswered reply-expected message: the note is sent as the reply first (warning on stderr), and without a note the ack is refused (exit 1). |
 | `ttt ack --all [-- NOTE]` | Ack every unacked message in your mailbox at once. Unanswered reply-expected messages are skipped and listed with their `ttt reply` command; exit 1 when any were skipped. |
 
 Ways to check what happened to something you sent, or to look at another agent's screen:
@@ -471,7 +471,7 @@ Ways to check what happened to something you sent, or to look at another agent's
 | Command | What it does |
 |---|---|
 | `ttt cancel MESSAGE_ID...` / `ttt cancel --replace KEY` | Retract messages you sent that the recipient has not read. Sender-only; replies included; the same `--replace KEY` you sent with retracts every pending one. A recipient who already read it is reported, not changed. An already-pasted line cannot be un-pasted. |
-| `ttt thread MESSAGE_ID [--headers-only]` | Every message in the thread, oldest first, with `topic:` and `members:` header and the thread state. An untitled thread shows its first body line as a fallback. Under each message body, one indented line per recipient gives the receipt state and short stamps (`q/n/r/a` = queued/notified/read/acked; a cancelled receipt shows `cancelled` and when), with `by NAME` (the acting teammate) when someone else read, acked, or cancelled, and `expired` for mail past its TTL. `--headers-only` triages without bodies or receipts. |
+| `ttt thread MESSAGE_ID [--headers-only \| --full]` | The thread, oldest first: earlier messages as one header line with a body preview, the newest in full; `--full` shows every message in full. The first line gives `topic:`, `members:` and the thread state. An untitled thread shows its first body line as a fallback. Under each full message body, one indented line per recipient gives the receipt state and short stamps (`q/n/r/a` = queued/notified/read/acked; a cancelled receipt shows `cancelled` and when), with `by NAME` (the acting teammate) when someone else read, acked, or cancelled, and `expired` for mail past its TTL. `--headers-only` triages without bodies or receipts. |
 | `ttt thread MESSAGE_ID --title TEXT \| --close \| --reopen` | Set the title (last writer wins), close or reopen the thread. Any participant may; others fail `NOT_PARTICIPANT`. Repeating the current state succeeds with no change. |
 | `ttt threads [--session S] [--state open\|closed\|stale] [--with NAME] [--op NAME] [--max N] [--json]` | Threads of the session, newest activity first, with state, message and unread counts, the original poster and participants. `stale` means no message for `staleMinutes`. `--with` filters by participant, `--op` by original poster. |
 | `ttt tmux capture TARGET [--lines N] [--raw] [--grep PATTERN] [--around PATTERN] [--context N]` | Last N lines of the agent's seat (the pane their name resolves to, never the focused one). TUI chrome (borders, spinners, padding) is cleaned; `--raw` skips the cleanup and keeps tmux line wrapping. `--grep` keeps matching lines. `--around` keeps matches plus N context lines each side (default 3). |
@@ -481,7 +481,7 @@ Ways to check what happened to something you sent, or to look at another agent's
 | `ttt join [SESSION] [--name NAME] [--replace] [--harness claude\|codex\|opencode\|antigravity]` | Bind this chat to a teammate; see [Join a chat](#join-a-chat). Prints `joined as S:T` (`already joined as S:T` on a repeat). A plain shell with no chat ID also gets `export TTT_CHAT=<id>`. Several chat IDs without `--harness`: exit 2. |
 | `ttt leave [--handoff PATH]` | End this teammate's chat and pane bindings; see [Join a chat](#join-a-chat). Prints `left S:N`, plus `(handoff PATH)` with `--handoff`; the next join prints `handoff: PATH`. A missing `PATH`: exit 2. |
 | `ttt setup [claude\|codex\|opencode\|antigravity] [--project] [--remove]` (admin) | Add or remove TTT entries. No harness: every installed harness (`skipped NAME: not installed` for others), or all four with `--project`. `--project` writes at the top folder of the current git checkout. Entries: three hooks for Claude Code, one hook for Codex, a plugin entry for OpenCode, or a `ttt` hook group for Antigravity CLI. The OpenCode entry names a copy at `<TTT_HOME>/opencode-plugin`, so upgrades keep it valid; entries from earlier setups are replaced. Prints `updated PATH` or `unchanged` (`unchanged PATH` per harness with no harness given). Refuses a file it cannot parse. Claude `--remove` also deletes `<TTT_HOME>/wake/`, even if no settings changed or `--project` is set. |
-| `ttt hook claude\|codex\|antigravity` (hook JSON on stdin) / `ttt hook opencode SESSION_ID` | Prompt hook commands, not for manual use. Print unread notices and sender warnings for the joined chat or pane, or a join reminder for an unjoined chat. Exit 0. |
+| `ttt hook claude\|codex\|antigravity` (hook JSON on stdin) / `ttt hook opencode SESSION_ID` | Prompt hook commands, not for manual use. Print unread notices and sender warnings for the joined chat or pane, or a join reminder for an unjoined chat. For OpenCode the first line is always `ttt: joined as S:T` while joined; the plugin keeps that line in the system prompt and adds the mail lines at the end of the messages, so the cached prompt prefix stays unchanged. Exit 0. |
 | `ttt hook claude --watch` / `ttt hook claude --wake` | Claude Code hook commands, not for manual use. See [Join a chat](#join-a-chat) for their events, output, and exit codes. |
 
 Ways to clean up and to move the board forward across versions:
