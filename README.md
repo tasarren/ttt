@@ -190,7 +190,7 @@ ttt send B -- 'hello from A'
 # ttt: 1 new from A(1); 1 unread. Run: ttt read (none left means already read)
 
 # in window B
-ttt read
+ttt read      # ends with `open: ID (peers, title), ...`: your 5 newest open threads in this session
 ttt reply ttt-20260902-173355-a1b2c3d4 -- 'on it'
 
 # in window A

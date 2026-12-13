@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 
 import { wakeWarningLine } from "@ttt/board"
-import type { ActorRef, MessageHeaderV1, MessageViewV1, ObservedResultV1, ReceiptViewV1, RetainedResultV1, ThreadSummaryV1, WaitPolicyV1 } from "@ttt/board"
+import type { ActorRef, MessageHeaderV1, MessageViewV1, ObservedResultV1, ReceiptViewV1, RetainedResultV1, ThreadSummaryV1, ThreadsDataV1, WaitPolicyV1 } from "@ttt/board"
 import { OptionScope, UserOption } from "@ttt/tmux"
 
 import { boundedInt, parseCommandArgs, splitAtTerminator } from "../args.ts"
@@ -128,6 +128,25 @@ export const read: Handler = async(argv, ctx) => {
   const messages = data.items.map((item) => shown(item.message, bodies, ctx.session))
   process.stdout.write(`${formatBatch(messages, data.remaining, false, cancelledNote(data.cancelled))}\n`)
   await executed.complete()
+  process.stdout.write(await openLine(ctx))
+}
+
+const OPEN_MAX = 5
+
+/** Newest open threads the caller takes part in, so a reader recovers them without `ttt threads`. */
+async function openLine(ctx: Context): Promise<string> {
+  const actor = await actorOfOptional(ctx)
+  if (actor === null) return ""
+  // ponytail: lists threads created in the caller's session only (the `threads` op scope); cross-session threads need `ttt threads --session`.
+  const data = await query<ThreadsDataV1>(ctx, { op: "threads", input: { actor, session: ctx.session, state: "open",
+    participant: ctx.senderName, poster: null, max: OPEN_MAX, staleMinutes: ctx.settings.staleMinutes } })
+  if (data.threads.length === 0) return ""
+  const items = data.threads.map((thread) => {
+    const peers = thread.participants.filter((p) => p.teammateId !== actor.teammateId).map((p) => p.teammate)
+    const title = thread.subject ?? previewBody(thread.fallback ?? "untitled", 40)
+    return `${thread.threadId} (${peers.join(", ") || "self"}, ${title})`
+  })
+  return `open: ${items.join(", ")}${data.remaining > 0 ? `, +${data.remaining} more` : ""}\n`
 }
 
 /**

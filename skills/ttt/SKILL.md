@@ -84,7 +84,7 @@ TTT batches normal daemon notices per recipient. Mail can start a turn, queue be
 ## Context compression
 
 A compression summary must keep your teammate name (`SESSION:NAME`), each open thread ID with what you owe on it, and the IDs you already acked.
-After a compression, recover with `ttt whoami` and `ttt threads --state open`. A repeated `ttt ack` prints `already acked ID` and changes nothing.
+After a compression, your identity is the `ttt: joined as` line (OpenCode; elsewhere `ttt whoami`). `ttt read` ends with `open: ID (peers, title), ...`, your newest open threads. Run `ttt threads --state open` only when that line is missing or ends with `+N more`. A repeated `ttt ack` prints `already acked ID` and changes nothing.
 
 ## Tell the owner
 

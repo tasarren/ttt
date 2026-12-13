@@ -58,7 +58,7 @@ test("mail flow: batched notice, badge, read, ack, reply, urgent, cancel and ref
   assert.match(await ttt("A", "send", "B", "--no-reply", "--", "second message"), /^queued ttt-/)
   await shows(panes["B"]!, "ttt: 2 new from A(2); 2 unread. Run: ttt read")
   assert.equal(await option("work:B", "@ttt_unread"), "2")
-  assert.match(await ttt("B", "read"), /^ttt: 2 messages[^]*hello from A[^]*second message[^]*0 unread messages remain\.$/)
+  assert.match(await ttt("B", "read"), /^ttt: 2 messages[^]*hello from A[^]*second message[^]*0 unread messages remain\.\nopen: ttt-\S+ \(A, second message\), ttt-\S+ \(A, hello from A\)$/)
   assert.equal(await option("work:B", "@ttt_unread"), "")
   assert.match(await ttt("B", "reply", id, "--", "on it"), new RegExp(`-> A \\(thread ${id}\\)$`))
   assert.match(await ttt("A", "thread", id), /\(2 messages\)[^]*\]: hello from A\n\n[^]*on it\n {2}A: unread [^]*1 earlier message shown as headers; full history: ttt thread \S+ --full$/)
@@ -109,7 +109,7 @@ test("mail flow: batched notice, badge, read, ack, reply, urgent, cancel and ref
   await ttt("B", "ack", newer)
   const retract = sent(await ttt("A", "send", "B", "--no-reply", "--", "please ignore"))
   assert.equal(await ttt("A", "cancel", retract), `cancelled ${retract} -> B`)
-  assert.equal(await ttt("B", "read"), "ttt: no unread messages (2 cancelled).")
+  assert.match(await ttt("B", "read"), /^ttt: no unread messages \(2 cancelled\)\.\nopen: (ttt-\S+ \(A, [^)]+\), ){5}\+6 more$/)
   assert.match(await ttt("A", "thread", retract), /^ {2}B: cancelled\b[^]*\bby A\b/m)
   await assert.rejects(ttt("A", "send", "A", "--", "me"), /refusing to send a message to yourself/)
   await assert.rejects(ttt("A", "send", "ZZZ", "--", "x"), /unknown target: ZZZ/)
@@ -272,7 +272,7 @@ test("a killed waiter leaves a recoverable envelope; show reads the retained res
   assert.match(await ttt("A", "recover", "show", id!), /"kind":"retained"|"outcome":"observed"/)
   assert.equal((await call("A", ["recover", "retry", id!])).stderr, "", "a replayed send prints no overlap hint")
   const batch = await ttt("B", "read")
-  assert.equal((batch.match(/killed wait/g) ?? []).length, 1)
+  assert.equal((batch.match(/^killed wait$/gm) ?? []).length, 1)
 })
 
 test("losing the daemon mid-wait exits 3 with the saved request id", async() => {
