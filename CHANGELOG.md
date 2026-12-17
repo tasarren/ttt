@@ -23,6 +23,8 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 - A resumed chat rejoins its old teammate by itself (Claude and Codex `SessionStart`, the OpenCode TUI showing a
   session) unless another chat holds that teammate. `ttt setup codex` adds a `SessionStart` hook;
   the OpenCode plugin gains a TUI part.
+- A resumed Antigravity chat rejoins its old teammate at its first model call (agy has no resume hook).
+
 - `ttt read` ends with one `open:` line listing your five newest open threads in the session, so recovery after
   a context compression needs no extra `ttt threads` call.
 - The README leads with cross-harness orchestration, adds a quick start without tmux, and restores
@@ -64,6 +66,9 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 - On tmux 3.2, `ttt tmux create` readiness and `ttt tmux wait` now match patterns ending in `$`. tmux 3.2
   pads joined captured lines with trailing spaces, so a harness ready line such as `^ready$` never matched.
   Matching and the line `wait` prints now drop trailing ASCII spaces; `ttt tmux capture` output is unchanged.
+- Codex native wake reaches a thread whose TUI closed: TTT resumes the unloaded thread over the shared app-server and
+  starts a turn, where `codex queue` waited for the chat to open again and urgent `turn/start` failed with
+  `thread not found`. Idle threads get a turn for normal mail too; busy threads still queue normal mail.
 
 ## [0.2.4] - 2026-11-24
 

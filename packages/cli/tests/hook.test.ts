@@ -228,6 +228,13 @@ test("a pane border names its chat; a resumed chat rejoins its teammate; a held 
     assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "c2" }, "join", "L", "--name", "Lee")).code, 0)
     assert.equal((await start("c1", "t")).code, 0)
     assert.deepEqual([await border(), online()], [`${number} | -`, ["Lee c2"]])
+    // agy fires no SessionStart on resume: its first main-chat model call rejoins instead of showing the reminder.
+    const agy = { ...outside, ANTIGRAVITY_CONVERSATION_ID: "g1" }
+    assert.equal((await tttEnv(home, agy, "join", "L", "--name", "Gee")).code, 0)
+    assert.equal((await tttEnv(home, agy, "leave")).code, 0)
+    const call = await hook(home, outside, "antigravity", JSON.stringify({ conversationId: "g1", hookEventName: "PreInvocation", lastUserInput: "hi" }))
+    assert.deepEqual([call.stdout, sql(home, "select t.name from runtime_bindings b join teammates t on t.id = b.teammate_id where b.active = 1 and b.descriptor = 'g1'")],
+      ["{}\n", ["Gee"]], "rejoined silently: no reminder, no mail")
   } finally {
     await dispose(home)
   }

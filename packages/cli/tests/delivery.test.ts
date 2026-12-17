@@ -284,11 +284,15 @@ test("ACC-62/63/66 a routed chat is woken instead of pasted; a refusal logs once
   })
   await new Promise<void>((resolve) => service.listen(0, "127.0.0.1", resolve))
   const fake = join(home, "fake")
-  // ACC-68 (TASK-61): the control socket speaks WebSocket JSON-RPC; turn/start answers a turn id or, when `rpcFail`, an error.
-  const rpcs: { method: string; params?: { threadId?: string; input?: { text: string }[] } }[] = []
+  // ACC-68 (TASK-61): the control socket speaks WebSocket JSON-RPC. thread/read answers `thread` status, turn/start a
+  // turn id or, when `rpcFail`, an error.
+  const rpcs: { method: string; params?: { threadId?: string; cwd?: string; input?: { text: string }[] } }[] = []
   let rpcFail = false
+  let thread = "notLoaded"
   const control = codexControlServer((rpc) => {
     rpcs.push(rpc)
+    if (rpc.method === "thread/read") return { result: { thread: { status: { type: thread } } } }
+    if (rpc.method === "thread/resume") { thread = "idle"; return { result: {} } }
     return rpc.method === "turn/start" && rpcFail ? { error: { code: -32600, message: "thread not found: t1" } } : { result: { turn: { id: "turn-1" } } }
   })
   const path = process.env["PATH"]
@@ -376,24 +380,33 @@ test("ACC-62/63/66 a routed chat is woken instead of pasted; a refusal logs once
     assert.equal((await screenOf(socket, a)).match(/ttt: 1 new from Bob/g)?.length, 2, "refused wakes fall back to the pane")
     assert.deepEqual(await log(), ["ttt: wake for Alice refused: OpenCode service answered HTTP 500"], "logged once per binding")
 
-    // ACC-63: codex queue with the stored CODEX_HOME and cwd; exit 1 and a missing control socket refuse.
+    // ACC-63: an unloaded thread (TUI closed) is resumed in the stored cwd and gets a turn; an idle one gets a turn; a busy
+    // one queues normal mail and steers urgent mail; a failed turn/start queues; exit 1 and a missing socket refuse.
     chat("codex", "t1", { codexHome: fake, cwd: "/work" })
     await new Promise<void>((resolve) => control.listen(join(fake, "app-server-control", "app-server-control.sock"), resolve))
+    const rpcCalls = (): string[] => rpcs.splice(0).map((r) => r.method).filter((m) => !m.startsWith("initialize"))
     await notified(await postTo(ALICE))
+    assert.deepEqual(rpcs.find((r) => r.method === "thread/resume")?.params, { threadId: "t1", cwd: "/work", excludeTurns: true })
+    assert.deepEqual(rpcCalls(), ["thread/read", "thread/resume", "turn/start"], "unloaded: resume, then a turn")
+    await notified(await postTo(ALICE))
+    assert.deepEqual(rpcCalls(), ["thread/read", "turn/start"], "idle: a turn")
+    thread = "active"
+    await notified(await postTo(ALICE))
+    assert.deepEqual(rpcCalls(), ["thread/read"], "busy normal mail queues")
     await notified(await postTo(ALICE, "urgent"))
+    assert.deepEqual(rpcCalls(), ["thread/read", "turn/start"], "busy urgent mail steers")
     rpcFail = true
     await notified(await postTo(ALICE, "urgent"))
-    assert.deepEqual(rpcs.map((r) => [r.method, r.params?.threadId, r.params?.input?.[0]?.text.startsWith("ttt: URGENT from Bob")]),
-      Array(2).fill([["initialize", undefined, undefined], ["initialized", undefined, undefined], ["turn/start", "t1", true]]).flat(), "urgent steers by turn/start")
+    assert.deepEqual(rpcCalls(), ["thread/read", "turn/start"])
     await writeFile(join(fake, "fail"), "")
     await notified(await postTo(ALICE))
     await new Promise((resolve) => control.close(resolve))
     await notified(await postTo(ALICE))
     assert.deepEqual((await readFile(join(fake, "calls"), "utf8")).split("\n").filter(Boolean).map((line) => line.replace(/--message .*/, "--message")),
-      Array(3).fill(`${fake} queue --thread t1 --cd /work --message`), "a failed turn/start queues; no call without the control socket")
+      Array(3).fill(`${fake} queue --thread t1 --cd /work --message`), "busy and failed wakes queue; no call without the control socket")
     assert.deepEqual((await log()).slice(1), ["ttt: wake for Alice refused: codex queue failed (1)", `ttt: wake for Alice refused: no Codex app-server control socket at ${join(fake, "app-server-control", "app-server-control.sock")}`])
     const logged = await readFile(join(home, "logs", "daemon.log"), "utf8")
-    assert.match(logged, /ttt: codex turn\/start failed \(turn\/start: thread not found: t1\); queueing the urgent wake/)
+    assert.match(logged, /ttt: codex turn\/start failed \(turn\/start: thread not found: t1\); queueing the wake/)
     assert.ok(!/pw-secret|BODY-SECRET/.test(logged), "no secret or body in the log")
 
     // agy: agentapi with the route file's server; normal mail only when the Stop hook marked the chat idle.

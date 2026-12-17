@@ -125,9 +125,12 @@ async function upgradesStore(bin: string, version: number): Promise<void> {
   } finally { await rm(home, { recursive: true, force: true }) }
 }
 
-test("ACC-40/61 older schema stores and their backups upgrade once on daemon start and keep every row", async() => {
-  for (const version of OLDER) await upgradesStore(BIN, version)
-})
+// One test per schema: each runs several daemon starts, so a shared 60 s budget times out on a loaded machine.
+for (const version of OLDER) {
+  test(`ACC-40/61 a schema ${version} store and its backup upgrade once on daemon start and keep every row`, async() => {
+    await upgradesStore(BIN, version)
+  })
+}
 
 test("the packed candidate ships its assets, upgrades older stores and survives backup, restore and recovery", { timeout: 300_000 }, async() => {
   await mkdir(join(root, "tmp"), { recursive: true })

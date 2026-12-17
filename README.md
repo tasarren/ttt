@@ -280,7 +280,8 @@ A Claude Code, Codex, OpenCode v2 or Antigravity CLI (`agy`) chat, or a plain sh
 3. A teammate holds one joined chat. The replaced chat gets no notices until it joins again. Claude
    `/clear` and forks start a new session ID, so run `ttt join --name NAME --replace` there.
    A resumed chat rejoins by itself: when a chat opens (Claude and Codex `SessionStart`, the OpenCode TUI
-   showing a session; not Antigravity, whose resume fires no `SessionStart`) and its binding had ended, TTT joins the same teammate again with a fresh wake route,
+   showing a session, the first Antigravity model call that would show the join reminder; agy fires no
+   `SessionStart` on resume) and its binding had ended, TTT joins the same teammate again with a fresh wake route,
    unless another chat holds that teammate now. Then the chat stays unjoined and shows the join reminder.
 4. Before you close a chat, run `ttt leave [--handoff PATH]`. Its chat and pane bindings end, the pane
    loses its `@ttt_agent` stamp, and the teammate keeps its name and mail. It prints `left S:N` (`left S:N (handoff PATH)` with `--handoff`).
@@ -361,7 +362,7 @@ case in its summary:
 | Tested CLI | What wake needs | While the chat is busy |
 |---|---|---|
 | OpenCode 2.2.7 | A registered shared background service that serves the chat. Native wake does not support `--standalone`, `--server`, or a disabled service. | Normal notices queue for the next turn; once all referenced mail is read, cancelled, superseded or expired, the daemon makes a best-effort, bounded attempt to withdraw a notice OpenCode has not delivered yet (including across daemon restart, with no stored secrets). Urgent notices steer the running turn. |
-| Codex 0.167.2 | A loaded thread on the shared app-server daemon, with a control socket at `<CODEX_HOME>/app-server-control/app-server-control.sock`. `--no-daemon` is not supported. | Normal notices queue for the next turn; TTT cannot withdraw accepted Codex queue entries, so a queued notice can still carry stale text if mail is read before that turn runs. Urgent notices steer the running turn. If `turn/start` fails while the wake attempt is still active, TTT tries to queue the urgent notice. |
+| Codex 0.167.2 | The shared app-server daemon, with a control socket at `<CODEX_HOME>/app-server-control/app-server-control.sock`. `--no-daemon` is not supported. | TTT reads the thread's status over the control socket. An idle thread gets a turn with the notice. A thread the app-server unloaded after its TUI closed is resumed in the chat's working folder first, so it still wakes. A busy thread queues normal notices for its next turn (TTT cannot withdraw accepted Codex queue entries, so a queued notice can carry stale text if mail is read before that turn) and steers urgent ones into the running turn. If the call fails, TTT queues the notice. |
 | Antigravity CLI (`agy`) | `ttt setup antigravity` (the `Stop` hook marks an idle chat) and a `ttt join` or any later `ttt` command run by the agent, which saves the agy server address. The daemon runs `~/.gemini/antigravity-cli/bin/agentapi send-message`. | Normal notices go only to an idle chat; a busy chat gets them from its hooks. Urgent notices always go and steer the running turn at its next model call. |
 | Claude Code 2.1.322 | Run `ttt setup claude` to install the wake hooks. If you ran setup before, rerun it in the same scope. Use a trusted workspace with hooks enabled. The chat's `SessionStart` hook must register its wake file. | TTT uses the same hook for normal and urgent notices. In one lab run, both reached a chat during a tool call. TTT does not request steering. |
 

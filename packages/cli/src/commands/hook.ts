@@ -11,7 +11,7 @@ import { chatTitle, claudeTitleMarker } from "../chat-title.ts"
 import { boundTeammate, chatSeat, directoryOf, query, seatContext, withBase } from "../context.ts"
 import { loadClientSettings } from "../daemon/start.ts"
 import { callerEnv, daemonHome, wakePath } from "../settings.ts"
-import { ChatEvent, chatSession } from "./chat-session.ts"
+import { ChatEvent, chatSession, resumeChat } from "./chat-session.ts"
 import { wakeWarnings } from "./inbox.ts"
 import { errorMessage } from "../cli-error.ts"
 
@@ -90,10 +90,22 @@ export async function hook(argv: string[], binPath: string): Promise<void> {
   }
 }
 
+function reminderOf(harness: string): string {
+  return `ttt: this ${harness} chat has not joined a teammate. Run: ttt join --name NAME\n`
+}
+
+/** `resumeChat` with no pane label, for a prompt-path hook; true when the chat now has a teammate. */
+async function rejoinOnly(harness: ChatKind, chat: string, binPath: string): Promise<boolean> {
+  // ponytail: a teammate held by another chat makes every model call of this chat retry one refused join.
+  if (!existsSync(join(callerEnv().home, "ttt.sqlite"))) return false
+  const client = await loadClientSettings(callerEnv(), binPath)
+  return withBase(client, new Tmux(client.settings.tmux), binPath, async(ctx) => await resumeChat(ctx, harness, chat) !== null)
+}
+
 /** The caller's notice, or with `remind` the join reminder for an unjoined chat; "" when there is nothing to say. */
 async function notice(harness: string, chat: string, binPath: string, remind: boolean): Promise<string> {
   const env = callerEnv()
-  const reminder = remind ? `ttt: this ${harness} chat has not joined a teammate. Run: ttt join --name NAME\n` : ""
+  const reminder = remind ? reminderOf(harness) : ""
   // A home without a store holds no caller; never start the daemon just to learn that.
   if (!existsSync(join(env.home, "ttt.sqlite"))) return chat === "" ? "" : reminder
   if (chat === "" && env.currentPane === undefined) return ""
@@ -139,7 +151,11 @@ async function antigravity(input: ReturnType<typeof hookInput>, chat: string, bi
   const stop = input.hookEventName === "Stop"
   const idle = join(folder, `antigravity-${chat}.idle`)
   if (!stop) await rm(idle, { force: true })
-  const found = await notice("antigravity", chat, binPath, !stop && input.lastUserInput !== "")
+  const main = !stop && input.lastUserInput !== ""
+  let found = await notice("antigravity", chat, binPath, main)
+  // agy fires no SessionStart on resume: a main-chat model call that would show the join reminder first tries to
+  // rejoin the chat's old teammate. Prompt path, so no tmux call (no pane label).
+  if (main && found.startsWith(reminderOf("antigravity")) && await rejoinOnly("antigravity", chat, binPath)) found = await notice("antigravity", chat, binPath, true)
   const last = join(folder, `antigravity-${chat}.last`)
   if (found === "") await rm(last, { force: true })
   const hash = createHash("sha256").update(found).digest("hex")

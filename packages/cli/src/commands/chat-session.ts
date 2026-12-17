@@ -26,8 +26,7 @@ export async function chatSession(ctx: Context, tmux: Tmux, input: { event: Chat
   const { event, harness, chat } = input
   let teammate: IdentityViewV1 | null = null
   if (event === ChatEvent.Start) {
-    const last = await query<{ teammate: IdentityViewV1 | null; active: boolean }>(ctx, { op: "last-chat", input: { kind: harness, descriptor: chat } })
-    teammate = last.active ? last.teammate : last.teammate === null ? null : await rejoin(ctx, harness, chat, last.teammate)
+    teammate = await resumeChat(ctx, harness, chat)
   } else if (input.endsBinding) {
     const found = await directoryOf(ctx, null)
     const binding = chatSeat(found, harness, chat)
@@ -37,6 +36,12 @@ export async function chatSession(ctx: Context, tmux: Tmux, input: { event: Chat
   const title = input.title ?? (event === ChatEvent.Start ? await storedTitle(ctx, harness, chat) : undefined)
   await labelPane(ctx.settings, tmux, { harness, teammate: teammate?.teammate ?? null, title, ended: event === ChatEvent.End })
   return teammate
+}
+
+/** The chat's teammate: its active one, else the one it had, rejoined unless another chat holds it; null otherwise. */
+export async function resumeChat(ctx: Context, harness: ChatKind, chat: string): Promise<IdentityViewV1 | null> {
+  const last = await query<{ teammate: IdentityViewV1 | null; active: boolean }>(ctx, { op: "last-chat", input: { kind: harness, descriptor: chat } })
+  return last.active ? last.teammate : last.teammate === null ? null : rejoin(ctx, harness, chat, last.teammate)
 }
 
 /** A plain join of the old name; a conflict (someone else holds it, name now reserved) leaves the chat unjoined. */

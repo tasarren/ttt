@@ -20,8 +20,8 @@ set the chat title. If join prints `handoff: PATH`, read that file before work.
   has no message subject or body.
   - OpenCode needs a registered shared service that serves the chat. Native wake does not support
     `--standalone`, `--server`, or a disabled service.
-  - Codex needs the shared app-server control socket and a loaded thread. Native wake does not support
-    `--no-daemon`. A notice accepted by `codex queue` for an unloaded thread waits until the thread opens again.
+  - Codex needs the shared app-server control socket. Native wake does not support `--no-daemon`. A thread whose
+    TUI closed is resumed and gets a turn; a busy thread gets normal notices queued for its next turn.
   - Antigravity needs `ttt setup antigravity`. An idle chat wakes through `agentapi`; a busy one gets the
     notice at its next model call. See [Antigravity](antigravity.md).
   - For Claude Code, install the wake hooks with `ttt setup claude`. If you ran setup before, rerun it

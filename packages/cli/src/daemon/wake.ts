@@ -92,10 +92,10 @@ async function opencode(registration: string, path: string, method: string, body
 }
 
 /**
- * Without the daemon's control socket `codex queue` starts an embedded server and reports a false success.
- * Urgent mail asks the daemon for `turn/start`, which steers a running turn; if that fails, it queues (DEC-156).
+ * The shared Codex app-server control socket. Without it `codex queue` starts an embedded server and reports a
+ * false success, so a wake refuses. Every wake tries `codexTurnStart`; a busy thread (normal mail) or a failed call
+ * queues the notice for the next turn (DEC-156).
  */
-/** The shared Codex app-server control socket. */
 export function codexSocket(codexHome: string): string {
   return join(codexHome, "app-server-control", "app-server-control.sock")
 }
@@ -103,14 +103,11 @@ export function codexSocket(codexHome: string): string {
 async function codex(codexHome: string, cwd: string, chat: string, text: string, urgent: boolean, signal: AbortSignal): Promise<void> {
   const socket = codexSocket(codexHome)
   if (!(await stat(socket).catch(() => null))?.isSocket()) throw new Error(`no Codex app-server control socket at ${socket}`)
-  if (urgent) {
-    try {
-      await codexTurnStart(socket, chat, text, signal)
-      return
-    } catch(error) {
-      if (signal.aborted) throw error
-      process.stderr.write(`ttt: codex turn/start failed (${errorMessage(error)}); queueing the urgent wake\n`)
-    }
+  try {
+    if (await codexTurnStart(socket, chat, cwd, text, urgent, signal)) return
+  } catch(error) {
+    if (signal.aborted) throw error
+    process.stderr.write(`ttt: codex turn/start failed (${errorMessage(error)}); queueing the wake\n`)
   }
   let stdout: string
   try {
@@ -158,11 +155,21 @@ function agentapiError(stdout: string | undefined): string {
 
 interface Rpc { id?: unknown; result?: unknown; error?: { message?: unknown } }
 
-/** `turn/start` starts a turn when the chat is idle and steers the running one when busy. */
-async function codexTurnStart(socket: string, chat: string, text: string, signal: AbortSignal): Promise<void> {
-  await codexControl(socket, signal, async(call) => {
+/**
+ * Starts a turn on the shared app-server; false when a normal wake finds the thread busy, so it queues instead.
+ * The thread's status decides: an unloaded thread (its TUI closed and the app-server let it go) is resumed first,
+ * since `turn/start` alone answers `thread not found` and `codex queue` waits for the chat to open again; an idle one
+ * gets a turn; a busy one is steered only by urgent mail.
+ */
+async function codexTurnStart(socket: string, chat: string, cwd: string, text: string, urgent: boolean, signal: AbortSignal): Promise<boolean> {
+  return codexControl(socket, signal, async(call) => {
+    const read = await call("thread/read", { threadId: chat, includeTurns: false }) as { thread?: { status?: { type?: unknown } } } | undefined
+    const status = read?.thread?.status?.type
+    if (status === "active" && !urgent) return false
+    if (status === "notLoaded") await call("thread/resume", { threadId: chat, cwd, excludeTurns: true })
     const result = await call("turn/start", { threadId: chat, input: [{ type: "text", text }] }) as { turn?: { id?: unknown } } | undefined
     if (typeof result?.turn?.id !== "string") throw new Error("turn/start returned no turn id")
+    return true
   })
 }
 
