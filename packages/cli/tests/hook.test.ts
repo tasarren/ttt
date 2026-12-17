@@ -48,9 +48,9 @@ test("ACC-49/50 ttt hook prints one bounded notice for the resolved caller only,
   const json = (id: string): string => JSON.stringify({ session_id: id, prompt: "hi" })
   const receipts = (): unknown => sql(home, "select message_id, recipient_id, state, read_at from receipts order by message_id")
   try {
-    // An empty home holds no caller: a chat gets the join reminder, no store is created and no daemon starts.
-    const remind = "ttt: this claude chat has not joined a teammate. Run: ttt join --name NAME\n"
-    assert.deepEqual(await hook(home, outside, "claude", json("b")).then((r) => [r.code, r.stdout, r.stderr]), [0, remind, ""])
+    // An empty home holds no caller: a chat outside ttt gets nothing, no store is created and no daemon starts.
+    assert.deepEqual(await hook(home, outside, "claude", json("b")).then((r) => [r.code, r.stdout, r.stderr]), [0, "", ""])
+    assert.equal(existsSync(join(home, "ttt.sqlite")), false)
     assert.equal((await tttEnv(home, inPane, "whoami")).code, 0)
     assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "b" }, "join", "Demo", "--name", "B")).code, 0)
     // The join left a title for the next prompt: once, with the old title kept; a rejoin title stays.
@@ -89,11 +89,11 @@ test("ACC-49/50 ttt hook prints one bounded notice for the resolved caller only,
     const before = receipts()
 
     // ACC-49: pane A without a chat ID gets one notice naming A; joined chat B (no mail) gets nothing;
-    // unjoined chat U gets the reminder, inside pane A too (the chat ID decides, DEC-144).
+    // unjoined chat U gets nothing, inside pane A too (the chat ID decides, DEC-144).
     const a = await hook(home, inPane, "claude", "")
     assert.deepEqual([a.code, a.stderr], [0, ""])
     assert.match(a.stdout, /^ttt: 1 unread for A:A\. Run: ttt read\n- thread ttt-\S+: 1 unread, first ttt-\S+\n$/)
-    for (const [env, id, out] of [[outside, "b", ""], [outside, "u", remind], [inPane, "u", remind]] as const) {
+    for (const [env, id, out] of [[outside, "b", ""], [outside, "u", ""], [inPane, "u", ""]] as const) {
       assert.deepEqual(await hook(home, env, "claude", json(id)).then((r) => [r.code, r.stdout, r.stderr]), [0, out, ""])
     }
     assert.deepEqual(receipts(), before, "receipt-neutral")
@@ -125,9 +125,8 @@ test("ACC-49/50 ttt hook prints one bounded notice for the resolved caller only,
     assert.match(JSON.stringify(await agy("Stop")), /^\{"decision":"continue","reason":"ttt: 2 unread for Demo:G\./)
     assert.deepEqual(await agy("Stop"), {})
     assert.deepEqual(receipts(), afterG, "receipt-neutral")
-    // An unjoined chat gets the join reminder once; a subagent (empty lastUserInput) never.
+    // An unjoined chat and a subagent (empty lastUserInput) get nothing.
     assert.deepEqual(await agy("PreInvocation", "sub", ""), {})
-    assert.match(JSON.stringify(await agy("PreInvocation", "new")), /has not joined a teammate/)
     assert.deepEqual(await agy("PreInvocation", "new"), {})
 
     // ACC-50: malformed and empty input print nothing; a stopped daemon autostarts within the deadline.
@@ -234,7 +233,7 @@ test("a pane border names its chat; a resumed chat rejoins its teammate; a held 
     assert.equal((await tttEnv(home, agy, "leave")).code, 0)
     const call = await hook(home, outside, "antigravity", JSON.stringify({ conversationId: "g1", hookEventName: "PreInvocation", lastUserInput: "hi" }))
     assert.deepEqual([call.stdout, sql(home, "select t.name from runtime_bindings b join teammates t on t.id = b.teammate_id where b.active = 1 and b.descriptor = 'g1'")],
-      ["{}\n", ["Gee"]], "rejoined silently: no reminder, no mail")
+      ["{}\n", ["Gee"]], "rejoined silently: no mail, no text")
   } finally {
     await dispose(home)
   }

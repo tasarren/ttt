@@ -27,7 +27,7 @@ const LABEL_CHARS = 200
 /**
  * `ttt hook claude|codex|opencode|antigravity [SESSION_ID]`: one receipt-neutral notice of the caller's eligible unread mail
  * for a harness prompt hook (REQ-28). Claude, Codex and Antigravity pass hook JSON on stdin; the OpenCode plugin passes the
- * chat ID. The chat ID decides (DEC-144); an unjoined chat gets one join reminder on every prompt (DEC-146).
+ * chat ID. The chat ID decides (DEC-144); an unjoined chat gets nothing: a chat outside ttt sees no ttt text.
  * Without a chat ID the registered pane decides. The prompt notice also shows the caller's wake warnings (REQ-39)
  * and marks them shown. Never registers, never changes receipt states, and always exits 0: a failure is one stderr
  * line, so the prompt always continues.
@@ -90,24 +90,24 @@ export async function hook(argv: string[], binPath: string): Promise<void> {
   }
 }
 
-function reminderOf(harness: string): string {
-  return `ttt: this ${harness} chat has not joined a teammate. Run: ttt join --name NAME\n`
-}
-
-/** `resumeChat` with no pane label, for a prompt-path hook; true when the chat now has a teammate. */
-async function rejoinOnly(harness: ChatKind, chat: string, binPath: string): Promise<boolean> {
-  // ponytail: a teammate held by another chat makes every model call of this chat retry one refused join.
-  if (!existsSync(join(callerEnv().home, "ttt.sqlite"))) return false
+/**
+ * `resumeChat` with no pane label, for a prompt-path hook. A chat that never joined costs one `last-chat` read.
+ * ponytail: a teammate held by another chat makes every model call of this chat retry one refused join.
+ */
+async function rejoinOnly(harness: ChatKind, chat: string, binPath: string): Promise<void> {
+  if (!existsSync(join(callerEnv().home, "ttt.sqlite"))) return
   const client = await loadClientSettings(callerEnv(), binPath)
-  return withBase(client, new Tmux(client.settings.tmux), binPath, async(ctx) => await resumeChat(ctx, harness, chat) !== null)
+  await withBase(client, new Tmux(client.settings.tmux), binPath, async(ctx) => { await resumeChat(ctx, harness, chat) })
 }
 
-/** The caller's notice, or with `remind` the join reminder for an unjoined chat; "" when there is nothing to say. */
-async function notice(harness: string, chat: string, binPath: string, remind: boolean): Promise<string> {
+/**
+ * The caller's notice; "" when there is nothing to say, including for a chat or pane outside ttt. With `prompt`, the
+ * notice also carries the caller's sender warnings.
+ */
+async function notice(harness: string, chat: string, binPath: string, prompt: boolean): Promise<string> {
   const env = callerEnv()
-  const reminder = remind ? reminderOf(harness) : ""
   // A home without a store holds no caller; never start the daemon just to learn that.
-  if (!existsSync(join(env.home, "ttt.sqlite"))) return chat === "" ? "" : reminder
+  if (!existsSync(join(env.home, "ttt.sqlite"))) return ""
   if (chat === "" && env.currentPane === undefined) return ""
   const client = await loadClientSettings(env, binPath)
   const { settings } = client
@@ -121,7 +121,7 @@ async function notice(harness: string, chat: string, binPath: string, remind: bo
     const binding = seat === null
       ? chatSeat(found, harness, chat)
       : found.bindings.find((item) => item.teammateId === held?.id && item.kind === "tmux")
-    if (binding === undefined) return seat === null ? reminder : ""
+    if (binding === undefined) return ""
     const { bindings: [result] } = await query<NoticesData>(ctx, { op: "notices", input: { bindings: [binding.id], max: NOTICE_THREADS } })
     const active = result?.state === "active" ? result : undefined
     // OpenCode's plugin keeps the first line in the system prompt on every request: it must never change while
@@ -131,7 +131,7 @@ async function notice(harness: string, chat: string, binPath: string, remind: bo
     // Only the prompt notice shows the sender's warnings; a Claude wake fires for mail, not for them.
     const sessionId = found.teammates.find((item) => item.id === binding.teammateId)?.sessionId
     // The board checks the binding is still active and marks only the lines that fit beside the mail.
-    return remind && sessionId !== undefined
+    return prompt && sessionId !== undefined
       ? mail + await wakeWarnings(ctx, { sessionId, teammateId: binding.teammateId }, binding.id, NOTICE_BYTES - Buffer.byteLength(mail))
       : mail
   })
@@ -142,7 +142,7 @@ async function notice(harness: string, chat: string, binPath: string, remind: bo
  * notice goes out only when its text differs from the last one sent to this chat (`antigravity-CHAT.last`, a
  * hash). PreInvocation injects a system message and clears the idle marker; Stop continues the turn once with the
  * notice, else marks the chat idle (`antigravity-CHAT.idle`) for the daemon's wake. A subagent call (empty
- * `lastUserInput`) gets no join reminder.
+ * `lastUserInput`) never rejoins and shows no sender warnings.
  * ponytail: the text names counts and first IDs per thread, not every unread ID, so a read and an arrival in
  * one thread that keep both can stay silent until the next change.
  */
@@ -152,10 +152,10 @@ async function antigravity(input: ReturnType<typeof hookInput>, chat: string, bi
   const idle = join(folder, `antigravity-${chat}.idle`)
   if (!stop) await rm(idle, { force: true })
   const main = !stop && input.lastUserInput !== ""
-  let found = await notice("antigravity", chat, binPath, main)
-  // agy fires no SessionStart on resume: a main-chat model call that would show the join reminder first tries to
-  // rejoin the chat's old teammate. Prompt path, so no tmux call (no pane label).
-  if (main && found.startsWith(reminderOf("antigravity")) && await rejoinOnly("antigravity", chat, binPath)) found = await notice("antigravity", chat, binPath, true)
+  // agy fires no SessionStart on resume: a main-chat model call first rejoins the chat's old teammate when its binding
+  // ended. Prompt path, so no tmux call (no pane label).
+  if (main) await rejoinOnly("antigravity", chat, binPath)
+  const found = await notice("antigravity", chat, binPath, main)
   const last = join(folder, `antigravity-${chat}.last`)
   if (found === "") await rm(last, { force: true })
   const hash = createHash("sha256").update(found).digest("hex")

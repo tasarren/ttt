@@ -249,7 +249,7 @@ A Claude Code, Codex, OpenCode v2 or Antigravity CLI (`agy`) chat, or a plain sh
      To upgrade a setup from an earlier version (`PreInvocation` only), rerun `ttt setup antigravity`
      in the same scope. A new notice arrives once as a system message
      at the next model call, also mid-turn. At the end of a turn, `Stop` continues the turn once with a
-     notice the chat has not seen. Subagents get no join reminder. An idle chat gets a
+     notice the chat has not seen. An idle chat gets a
      [native wake](#native-wake). [Antigravity CLI](docs/antigravity.md) lists the hook events,
      the delivery flow and the limits.
 2. In the chat, run `ttt join [SESSION] [--name NAME] [--replace] [--harness claude|codex|opencode|antigravity]`.
@@ -280,9 +280,8 @@ A Claude Code, Codex, OpenCode v2 or Antigravity CLI (`agy`) chat, or a plain sh
 3. A teammate holds one joined chat. The replaced chat gets no notices until it joins again. Claude
    `/clear` and forks start a new session ID, so run `ttt join --name NAME --replace` there.
    A resumed chat rejoins by itself: when a chat opens (Claude and Codex `SessionStart`, the OpenCode TUI
-   showing a session, the first Antigravity model call that would show the join reminder; agy fires no
-   `SessionStart` on resume) and its binding had ended, TTT joins the same teammate again with a fresh wake route,
-   unless another chat holds that teammate now. Then the chat stays unjoined and shows the join reminder.
+   showing a session, an Antigravity model call; agy fires no `SessionStart` on resume) and its binding had ended, TTT joins the same teammate again with a fresh wake route,
+   unless another chat holds that teammate now. Then the chat stays outside ttt.
 4. Before you close a chat, run `ttt leave [--handoff PATH]`. Its chat and pane bindings end, the pane
    loses its `@ttt_agent` stamp, and the teammate keeps its name and mail. It prints `left S:N` (`left S:N (handoff PATH)` with `--handoff`).
    `PATH` must exist; TTT stores its absolute path and never reads the file. The next join that binds
@@ -317,9 +316,8 @@ Before each prompt the hook runs `ttt hook HARNESS`. The notice is at most 8,000
 [sender warnings](#sender-warnings). The unread-mail section starts with
 `ttt: N unread for SESSION:TEAMMATE. Run: ttt read`, followed by thread IDs. The notice contains names,
 counts and IDs, not message subjects or bodies.
-For a chat that has not joined, the hook prints one line on every prompt instead:
-`ttt: this <harness> chat has not joined a teammate. Run: ttt join --name NAME`. It suggests
-no name. The prompt hook never registers anyone or changes receipt states. It exits 0 within 15 s.
+A chat that has not joined sees nothing: an agent outside ttt gets no ttt text. The prompt hook never registers
+anyone or changes receipt states (a resumed chat's rejoin is the session hook's job). It exits 0 within 15 s.
 On failure it prints one line to stderr.
 
 Setup configures three more Claude Code hooks. All take hook JSON on stdin. Setup sets a 20-second
@@ -500,7 +498,7 @@ Ways to check what happened to something you sent, or to look at another agent's
 | `ttt join [SESSION] [--name NAME] [--replace] [--harness claude\|codex\|opencode\|antigravity]` | Bind this chat to a teammate; see [Join a chat](#join-a-chat). Prints `joined as S:T` (`already joined as S:T` on a repeat). A plain shell with no chat ID also gets `export TTT_CHAT=<id>`. Several chat IDs without `--harness`: exit 2. |
 | `ttt leave [--handoff PATH]` | End this teammate's chat and pane bindings; see [Join a chat](#join-a-chat). Prints `left S:N`, plus `(handoff PATH)` with `--handoff`; the next join prints `handoff: PATH`. A missing `PATH`: exit 2. |
 | `ttt setup [claude\|codex\|opencode\|antigravity] [--project] [--remove]` (admin) | Add or remove TTT entries. No harness: every installed harness (`skipped NAME: not installed` for others), or all four with `--project`. `--project` writes at the top folder of the current git checkout. Entries: four hooks for Claude Code, two for Codex, a plugin entry for OpenCode, or a `ttt` hook group for Antigravity CLI. The OpenCode entry names a copy at `<TTT_HOME>/opencode-plugin`, so upgrades keep it valid; entries from earlier setups are replaced. Prints `updated PATH` or `unchanged` (`unchanged PATH` per harness with no harness given). Refuses a file it cannot parse. Claude `--remove` also deletes `<TTT_HOME>/wake/`, even if no settings changed or `--project` is set. |
-| `ttt hook claude\|codex\|antigravity [--start\|--end]` (hook JSON on stdin) / `ttt hook opencode [--start\|--end] SESSION_ID [TITLE]` | Hook commands, not for manual use. `--start`/`--end` report a chat opening or ending (rejoin, pane label). Print unread notices and sender warnings for the joined chat or pane, or a join reminder for an unjoined chat. For OpenCode the first line is always `ttt: joined as S:T` while joined; the plugin keeps that line in the system prompt and adds the mail lines at the end of the messages, so the cached prompt prefix stays unchanged. Exit 0. |
+| `ttt hook claude\|codex\|antigravity [--start\|--end]` (hook JSON on stdin) / `ttt hook opencode [--start\|--end] SESSION_ID [TITLE]` | Hook commands, not for manual use. `--start`/`--end` report a chat opening or ending (rejoin, pane label). Print unread notices and sender warnings for the joined chat or pane; nothing for a chat outside ttt. For OpenCode the first line is always `ttt: joined as S:T` while joined; the plugin keeps that line in the system prompt and adds the mail lines at the end of the messages, so the cached prompt prefix stays unchanged. Exit 0. |
 | `ttt hook claude --watch` / `ttt hook claude --wake` | Claude Code hook commands, not for manual use. See [Join a chat](#join-a-chat) for their events, output, and exit codes. |
 
 Ways to clean up and to move the board forward across versions:

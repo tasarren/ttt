@@ -63,8 +63,8 @@ the chat has no server address, so it sets no title.
 
 ## Known limits
 
-- Subagents: they run hooks with their own chat ID and an empty `lastUserInput`. They get no join
-  reminder. Their notices are not mail for the parent chat.
+- Subagents: they run hooks with their own chat ID and an empty `lastUserInput`. They never rejoin.
+  Their notices are not mail for the parent chat.
 - GUI: the Antigravity App is not tested. Hook events, environment variables, `agentapi` and exit
   detection there are unknown.
 - Notice dedup: the hash covers the notice text, which names counts and the first IDs per thread.

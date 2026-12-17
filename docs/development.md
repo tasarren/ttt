@@ -230,8 +230,8 @@ and worker code bundle Drizzle. Generated Board SQL/snapshot assets ship under t
    binding in one non-retained writer operation and never touches the pane binding.
 6. Only a caller with no chat ID uses the registered pane, verified through `Identity.evidence` (server
    generation, session object, pane membership) before any request. With neither, exit 2. `ttt hook`
-   resolves the same way, reads the `notices` query and prints names, counts and IDs only, or the join
-   reminder for an unbound chat.
+   resolves the same way, reads the `notices` query and prints names, counts and IDs only; an unbound chat
+   gets nothing.
 
 ## Blocking reads (`--wait`)
 

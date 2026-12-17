@@ -24,6 +24,8 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
   session) unless another chat holds that teammate. `ttt setup codex` adds a `SessionStart` hook;
   the OpenCode plugin gains a TUI part.
 - A resumed Antigravity chat rejoins its old teammate at its first model call (agy has no resume hook).
+- Prompt hooks say nothing to a chat that has not joined: the per-prompt `ttt: this <harness> chat has not joined a
+  teammate` reminder is gone. Agents join when their instructions or the owner ask them to.
 
 - `ttt read` ends with one `open:` line listing your five newest open threads in the session, so recovery after
   a context compression needs no extra `ttt threads` call.

@@ -200,7 +200,7 @@ test("tmux.enabled false refuses tmux work before any effect; joined chats join,
     }
     assert.match((await hook("c2")).stdout, /^ttt: 1 unread for Off:B\. Run: ttt read\n/)
     assert.match((await call("A", ["read"], chat("c2"))).stdout, /no tmux/)
-    assert.match((await hook("c3")).stdout, /has not joined a teammate/)
+    assert.equal((await hook("c3")).stdout, "", "a chat outside ttt sees no ttt text")
     await assert.rejects(call("A", ["read"], chat("c3")), (error: { code?: number; stderr?: string }) => error.code === 2 && /run ttt join/.test(error.stderr ?? ""))
     await call("A", ["daemon", "stop"], chat("c1"))
   } finally { await rm(off, { recursive: true, force: true }) }

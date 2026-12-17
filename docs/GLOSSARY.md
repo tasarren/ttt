@@ -73,7 +73,7 @@ Main files: `packages/cli/src/context.ts`, `packages/cli/src/commands/hook.ts`.
 
 ### DEC-146 — Join each chat explicitly
 
-`ttt join [SESSION] [--name NAME] [--replace]` binds the chat, not its pane. Inside tmux the session can come from tmux. Outside tmux supply the session for a new join. A different chat must use `--replace` to take over an occupied chat binding. Standalone shells get `TTT_CHAT`; registered pane shells keep their pane identity. A prompt hook reminds unjoined chats to join. There is no `--as`.
+`ttt join [SESSION] [--name NAME] [--replace]` binds the chat, not its pane. Inside tmux the session can come from tmux. Outside tmux supply the session for a new join. A different chat must use `--replace` to take over an occupied chat binding. Standalone shells get `TTT_CHAT`; registered pane shells keep their pane identity. A prompt hook says nothing to an unjoined chat (owner, 2026-12-17: an agent outside ttt sees no ttt text). There is no `--as`.
 Explicit joins prevent an agent from taking a pane's or another chat's mailbox by accident.
 
 Main files: `packages/cli/src/commands/join.ts`, `packages/cli/src/commands/hook.ts`, `packages/board/src/operations/identities.ts`.
