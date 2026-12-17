@@ -5,6 +5,8 @@
   "type": "module",
   "main": "./index.mjs",
   "exports": {
-    ".": "./index.mjs"
+    ".": "./index.mjs",
+    "./server": "./index.mjs",
+    "./tui": "./tui.mjs"
   }
 }

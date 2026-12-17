@@ -16,6 +16,13 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 - The open-thread hint after `ttt send` is shorter.
 - The `ttt` skill tells agents what a context compression summary must keep and how to recover.
 - The `ttt` skill tells agents to finish the current step before one batched `ttt read`, and to batch sends.
+- Inside tmux, pane borders read `15 | opencode | Senior @ chat title` for the chat shown in the pane and `15 | -`
+  otherwise. Join, chat start or switch and OpenCode renames update it; a quit or crash clears it. Prompt hooks still
+  make no tmux call. Rerun `ttt setup` for the new hooks. A plain `tmux new` session works too: the labelled pane gets the border
+  format and the window's border line turns on when it is off.
+- A resumed chat rejoins its old teammate by itself (Claude and Codex `SessionStart`, the OpenCode TUI showing a
+  session) unless another chat holds that teammate. `ttt setup codex` adds a `SessionStart` hook;
+  the OpenCode plugin gains a TUI part.
 - `ttt read` ends with one `open:` line listing your five newest open threads in the session, so recovery after
   a context compression needs no extra `ttt threads` call.
 - The README leads with cross-harness orchestration, adds a quick start without tmux, and restores

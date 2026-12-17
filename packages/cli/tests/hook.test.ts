@@ -9,6 +9,8 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
 
+import { PANE_BORDER_FORMAT } from "@ttt/tmux"
+
 import { acquireOwnership } from "../src/daemon/ownership.ts"
 import { connect, dispose, send, status, tempHome, ttt, tttAs, tttEnv } from "./fixtures/daemon.ts"
 import type { Run } from "./fixtures/daemon.ts"
@@ -195,6 +197,37 @@ test("ACC-64/70 Claude wake: the daemon writes the trigger, only the own hook's 
     await writeFile(join(wake, "k2"), "x\n")
     assert.equal((await tttEnv(home, { HOME: home }, "setup", "claude", "--remove")).code, 0)
     assert.equal(existsSync(wake), false, "remove deletes the wake folder")
+  } finally {
+    await dispose(home)
+  }
+}, 120_000)
+
+test("a pane border names its chat; a resumed chat rejoins its teammate; a held teammate is not taken", async() => {
+  const home = await tempHome()
+  const { pane, inPane } = await shellPane("L")
+  const border = async(): Promise<string> => (await exec("tmux", ["-L", SOCKET, "list-panes", "-t", pane, "-F", PANE_BORDER_FORMAT])).stdout.trim()
+  const claude = { ...inPane, CLAUDE_CODE_SESSION_ID: "c1" }
+  const start = (id: string, title: string) => hook(home, inPane, "claude --watch", JSON.stringify({ session_id: id, hook_event_name: "SessionStart", source: "resume", session_title: title }))
+  const online = (): string[] => sql(home, "select t.name, b.descriptor from runtime_bindings b join teammates t on t.id = b.teammate_id where b.active = 1 and b.kind = 'claude'")
+  const number = pane.slice(1)
+  try {
+    assert.equal(await border(), `${number} | -`, "nothing joined")
+    assert.equal((await tttEnv(home, claude, "join", "L", "--name", "Lee")).code, 0)
+    assert.equal(await border(), `${number} | claude | Lee`, "join labels the pane; Claude takes its title at the next prompt")
+    const shown = (args: string[]): Promise<string> => exec("tmux", ["-L", SOCKET, "show-options", "-v", ...args]).then((r) => r.stdout.trim())
+    assert.deepEqual([await shown(["-p", "-t", pane, "pane-border-format"]), await shown(["-w", "-t", pane, "pane-border-status"])],
+      [PANE_BORDER_FORMAT, "top"], "a plain tmux session gets the border on that pane only")
+    assert.equal((await hook(home, inPane, "claude --end", JSON.stringify({ session_id: "c1" }))).code, 0)
+    assert.deepEqual([await border(), online()], [`${number} | -`, []], "end frees the label and the chat binding")
+    assert.equal((await start("c1", "Lee-171226_1200-fix #labels")).code, 0)
+    assert.deepEqual([await border(), online()], [`${number} | claude | Lee @ fix #labels`, ["Lee c1"]], "resume rejoins with the old name")
+    await exec("tmux", ["-L", SOCKET, "set-option", "-p", "-t", pane, "@ttt_label_cmd", "other"])
+    assert.equal(await border(), `${number} | -`, "another program in the pane hides the label")
+    // Another chat took Lee meanwhile: the resumed chat stays unjoined and gets no label.
+    assert.equal((await hook(home, inPane, "claude --end", JSON.stringify({ session_id: "c1" }))).code, 0)
+    assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "c2" }, "join", "L", "--name", "Lee")).code, 0)
+    assert.equal((await start("c1", "t")).code, 0)
+    assert.deepEqual([await border(), online()], [`${number} | -`, ["Lee c2"]])
   } finally {
     await dispose(home)
   }

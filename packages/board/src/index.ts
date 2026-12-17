@@ -25,7 +25,7 @@ export type { RegistrationClaimV1, RegistrationV1, ResolvedRefsV1, TmuxServerEvi
 export { decodeResult, decodeRetained } from "./operations/results.ts"
 export { decodeObserved } from "./operations/queries.ts"
 export { bodyReferences } from "./operations/views.ts"
-export type { ActorRef, AuditV1, BodyReferenceV1, MessageHeaderV1, MessageViewV1, OperationReply, ReceiptViewV1, RequestV1, RetainedResultV1, ThreadSummaryV1 } from "./operations/boundary.ts"
+export type { ActorRef, AuditV1, IdentityViewV1, BodyReferenceV1, MessageHeaderV1, MessageViewV1, OperationReply, ReceiptViewV1, RequestV1, RetainedResultV1, ThreadSummaryV1 } from "./operations/boundary.ts"
 export type { DirectoryDataV1, QueryV1, ObservedResultV1 } from "./operations/queries.ts"
 export { ThreadFilterState } from "./operations/threads.ts"
 export type { ThreadListItemV1, ThreadsDataV1 } from "./operations/threads.ts"

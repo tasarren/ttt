@@ -16,7 +16,7 @@ import { required } from "./waits.ts"
 import type { WaitContext } from "./waits.ts"
 import { bodyReferences, fitResult, fitsResult, identity, messageView, receiptView as storedReceipt } from "./views.ts"
 
-const QueryName = { Peek: "peek", Inbox: "inbox", Status: "status", Thread: "thread", Threads: "threads", Notices: "notices", Directory: "directory", AckCheck: "ack-check", Overlap: "overlap" } as const
+const QueryName = { Peek: "peek", Inbox: "inbox", Status: "status", Thread: "thread", Threads: "threads", Notices: "notices", Directory: "directory", AckCheck: "ack-check", Overlap: "overlap", LastChat: "last-chat" } as const
 type QueryName = (typeof QueryName)[keyof typeof QueryName]
 /** Receipt-neutral identity directory: names and IDs only, never a body or a receipt transition. */
 type DirectorySessionV1 = { id: string; name: string; key: string }
@@ -38,6 +38,7 @@ type QueryInput =
   | { op: "directory"; input: { session: string | null } }
   | { op: "ack-check"; input: { actor: ActorRef; messageId: string } }
   | { op: "overlap"; input: { actor: ActorRef; targets: ActorRef[] } }
+  | { op: "last-chat"; input: { kind: string; descriptor: string } }
 export type QueryV1 = QueryInput & { v: 1; queryVersion: 1; callId: string; incarnation: string }
 type PeekItem = { message: MessageViewV1 | MessageHeaderV1; receipt: ReceiptViewV1 }
 type StatusItem = { position: number; recipient: IdentityViewV1; receipt: ReceiptViewV1 | null }
@@ -53,6 +54,8 @@ type ObservedData =
   | { op: "ack-check"; data: { actor: IdentityViewV1; messageId: string; sender: IdentityViewV1; owed: boolean } }
   /** Newest open thread where `actor` still has an unread, unexpired receipt to any of `targets`. */
   | { op: "overlap"; data: { threadId: string | null } }
+  /** The teammate of the chat's newest binding, active or ended; null when the chat never joined. */
+  | { op: "last-chat"; data: { teammate: IdentityViewV1 | null; active: boolean } }
 export type ObservedResultV1 = ObservedData & { queryVersion: 1; kind: "snapshot" | "body-refs" }
 type OrderedMessage = { id: string; created_at: string; seq: number; body_bytes: number }
 
@@ -121,6 +124,11 @@ export function parseQuery(value: unknown): QueryV1 {
       const targets = unique(array(i["targets"], actorRef), (ref) => ref.teammateId)
       if (targets.length === 0) fail(OperationCode.InvalidRequest, "overlap requires at least one target")
       query = { ...common, op, input: { actor: actorRef(i["actor"]), targets } }
+      break
+    }
+    case QueryName.LastChat: {
+      const i = parseObject(o["input"], ["kind", "descriptor"])
+      query = { ...common, op, input: { kind: text(i["kind"]), descriptor: text(i["descriptor"]) } }
       break
     }
   }
@@ -282,6 +290,11 @@ export function decodeObserved(value: unknown, query: QueryV1): ObservedResultV1
       result = { queryVersion: 1, op: query.op, kind, data: { threadId: nullable(d["threadId"], messageId) } }
       break
     }
+    case QueryName.LastChat: {
+      const d = parseObject(o["data"], ["teammate", "active"])
+      result = { queryVersion: 1, op: query.op, kind, data: { teammate: nullable(d["teammate"], identityView), active: boolean(d["active"]) } }
+      break
+    }
   }
   const references = bodyReferences(result)
   if (kind === "body-refs" ? references.length === 0 : references.length !== 0) fail(OperationCode.InvalidRequest, "kind differs from body references")
@@ -314,7 +327,19 @@ export function querySnapshot(tx: BoardTransaction, query: QueryV1, now: string,
     case QueryName.Directory: return directory(tx, query, now)
     case QueryName.AckCheck: return ackCheck(tx, query, now)
     case QueryName.Overlap: return overlap(tx, query, now)
+    case QueryName.LastChat: return lastChat(tx, query)
   }
+}
+
+/** The newest binding of one chat, so a resumed chat can rejoin the teammate it had. */
+function lastChat(tx: BoardTransaction, query: Extract<QueryV1, { op: "last-chat" }>): ObservedResultV1 {
+  const row = tx.get<{ teammate_id: string; session_id: string; active: number }>(sql`select b.teammate_id, t.session_id, b.active
+    from runtime_bindings b join teammates t on t.id = b.teammate_id
+    where b.kind = ${query.input.kind} and b.descriptor = ${query.input.descriptor} order by b.active desc, b.created_at desc limit 1`)
+  const output: ObservedResultV1 = { queryVersion: 1, op: QueryName.LastChat, kind: "snapshot", data: {
+    teammate: row === undefined ? null : identity(tx, { sessionId: row.session_id, teammateId: row.teammate_id }), active: row?.active === 1 } }
+  fitResult(output, query.incarnation, null)
+  return output
 }
 
 /** Receipts that `ack` and `ack --all` may still change: read, or unread and not expired. */

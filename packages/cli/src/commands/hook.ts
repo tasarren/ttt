@@ -1,5 +1,5 @@
-import { NAME_RE, NATIVE_HARNESSES } from "@ttt/board"
-import type { NoticesData } from "@ttt/board"
+import { CHAT_KINDS, NAME_RE, NATIVE_HARNESSES } from "@ttt/board"
+import type { ChatKind, NoticesData } from "@ttt/board"
 import { Tmux } from "@ttt/tmux"
 import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
@@ -11,8 +11,8 @@ import { chatTitle, claudeTitleMarker } from "../chat-title.ts"
 import { boundTeammate, chatSeat, directoryOf, query, seatContext, withBase } from "../context.ts"
 import { loadClientSettings } from "../daemon/start.ts"
 import { callerEnv, daemonHome, wakePath } from "../settings.ts"
+import { ChatEvent, chatSession } from "./chat-session.ts"
 import { wakeWarnings } from "./inbox.ts"
-import { dispatch } from "./messages.ts"
 import { errorMessage } from "../cli-error.ts"
 
 /** Whole-run budget including autostart (FND-127); the installed hook timeout is 20 s. */
@@ -45,9 +45,11 @@ export async function hook(argv: string[], binPath: string): Promise<void> {
   process.exitCode = 0
   try {
     const [harness, ...rest] = argv
-    if (!(NATIVE_HARNESSES as readonly (string | undefined)[]).includes(harness)) throw new Error(`usage: ttt hook ${NATIVE_HARNESSES.join("|")} [--watch|--wake|--end]`)
-    const mode = harness === "claude" ? rest[0] : undefined
-    const input = harness === "opencode" ? { chat: rest[0]?.trim() ?? "" } : hookInput(process.stdin.isTTY ? "" : await text(process.stdin))
+    if (!(NATIVE_HARNESSES as readonly (string | undefined)[]).includes(harness)) throw new Error(`usage: ttt hook ${NATIVE_HARNESSES.join("|")} [--watch|--wake|--start|--end]`)
+    const mode = rest[0]?.startsWith("--") === true ? rest[0] : undefined
+    // OpenCode passes `[--start|--end] CHAT [TITLE]` as arguments; the others pass hook JSON on stdin.
+    const args = mode === undefined ? rest : rest.slice(1)
+    const input = harness === "opencode" ? { chat: args[0]?.trim() ?? "", sessionTitle: args[1] } : hookInput(process.stdin.isTTY ? "" : await text(process.stdin))
     const { chat } = input
     const trigger = NAME_RE.test(chat) ? wakePath(daemonHome(), chat) : ""
     if (mode === "--watch") {
@@ -55,9 +57,14 @@ export async function hook(argv: string[], binPath: string): Promise<void> {
       // A watcher on a missing folder may never see the trigger appear.
       await mkdir(wakePath(daemonHome()), { recursive: true })
       process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", watchPaths: [trigger] } })}\n`)
+      await chatEvent(String(harness), chat, ChatEvent.Start, input.sessionTitle, binPath)
       return
     }
-    if (mode === "--end") { await endChat(chat, binPath); return }
+    if (mode === "--start") {
+      await chatEvent(String(harness), chat, ChatEvent.Start, input.sessionTitle, binPath)
+      return
+    }
+    if (mode === "--end") { await chatEvent(String(harness), chat, ChatEvent.End, undefined, binPath); return }
     if (mode === "--wake") {
       // The trigger's removal (a replaced join) also changes the file; only a write wakes.
       if (trigger === "" || input.file !== trigger || input.event === "unlink") return
@@ -147,18 +154,18 @@ async function antigravity(input: ReturnType<typeof hookInput>, chat: string, bi
   return fresh ? { injectSteps: [{ systemMessage: { systemMessage: found.trimEnd() } }] } : {}
 }
 
-/** `claude --end` (SessionEnd): only this chat's binding ends. The pane binding and any handoff stay. */
-async function endChat(chat: string, binPath: string): Promise<void> {
+/**
+ * A session hook (Claude `--watch`/`--end`, Codex `--start`) or the OpenCode TUI plugin reports a chat opened or ended
+ * in this process. Only Claude's end ends the binding (its process is gone); an OpenCode chat stays wakeable in the
+ * shared service. A store-less home does nothing. The pane binding and any handoff stay.
+ */
+async function chatEvent(harness: string, chat: string, event: ChatEvent, title: unknown, binPath: string): Promise<void> {
   const env = callerEnv()
-  if (chat === "" || !existsSync(join(env.home, "ttt.sqlite"))) return
+  if (!NAME_RE.test(chat) || !(CHAT_KINDS as readonly string[]).includes(harness) || !existsSync(join(env.home, "ttt.sqlite"))) return
   const client = await loadClientSettings(env, binPath)
-  return withBase(client, new Tmux(client.settings.tmux), binPath, async(ctx) => {
-    const found = await directoryOf(ctx, null)
-    const binding = chatSeat(found, "claude", chat)
-    const teammate = found.teammates.find((item) => item.id === binding?.teammateId)
-    if (teammate === undefined) return
-    const { complete } = await dispatch(ctx, "leave", { actor: { sessionId: teammate.sessionId, teammateId: teammate.id }, handoff: null, chat })
-    await complete()
+  const tmux = new Tmux(client.settings.tmux)
+  await withBase(client, tmux, binPath, async(ctx) => {
+    await chatSession(ctx, tmux, { event, harness: harness as ChatKind, chat, title: typeof title === "string" && title.trim() !== "" ? title : undefined, endsBinding: harness === "claude" })
   })
 }
 

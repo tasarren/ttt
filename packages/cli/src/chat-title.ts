@@ -28,49 +28,55 @@ export function claudeTitleMarker(home: string, chat: string): string {
 }
 
 /**
- * Names the joined chat after its teammate with `chatTitle`. Every harness is best effort and silent: a failure,
+ * Names the joined chat after its teammate with `chatTitle` and returns the chat's title (new or kept). Every harness is best effort and silent: a failure,
  * a missing service or an unknown answer leaves the title as it is, and join never fails here.
  */
-export async function titleChat(settings: Settings, harness: string, chat: string, route: Record<string, string> | null, name: string, now = new Date()): Promise<void> {
+export async function titleChat(settings: Settings, harness: string, chat: string, route: Record<string, string> | null, name: string, now = new Date()): Promise<string | undefined> {
   try {
     switch (harness) {
-      case "opencode": if (route?.["registration"] !== undefined) await opencode(route["registration"], chat, name, now); return
-      case "codex": await codex(settings.routeHomes.codexHome, chat, name, now); return
-      case "antigravity": await antigravity(settings, chat, name, now); return
+      case "opencode": return route?.["registration"] === undefined ? undefined : await opencode(route["registration"], chat, name, now)
+      case "codex": return await codex(settings.routeHomes.codexHome, chat, name, now)
+      case "antigravity": return await antigravity(settings, chat, name, now)
       case "claude":
-        if (!NAME_RE.test(chat)) return
+        if (!NAME_RE.test(chat)) return undefined
         await mkdir(wakePath(settings.home), { recursive: true })
         await writeFile(claudeTitleMarker(settings.home, chat), `${JSON.stringify({ name, at: now.toISOString() })}\n`)
-        return
-      default: return
+        return undefined
+      default: return undefined
     }
   } catch {
     // ponytail: no retry; the next join with a new name tries again.
+    return undefined
   }
 }
 
 /** GET the session title, then POST `/rename` (OpenCode 2.4.2), PATCH when that route is missing. */
-async function opencode(registration: string, chat: string, name: string, now: Date): Promise<void> {
+async function opencode(registration: string, chat: string, name: string, now: Date): Promise<string | undefined> {
   const path = `/api/session/${encodeURIComponent(chat)}`
   const call = (method: string, at: string, body: object | null): Promise<Response> => opencodeFetch(registration, at, method, body, AbortSignal.timeout(TIMEOUT_MS))
   const found = await call("GET", path, null)
-  if (!found.ok) { await found.body?.cancel(); return }
+  if (!found.ok) { await found.body?.cancel(); return undefined }
   const answer = await found.json() as { data?: { title?: unknown }; title?: unknown }
   const raw = answer.data?.title ?? answer.title
-  const title = chatTitle(name, typeof raw === "string" ? raw : "", now)
-  if (title === undefined) return
+  const old = typeof raw === "string" ? raw : ""
+  const title = chatTitle(name, old, now)
+  if (title === undefined) return old
   const renamed = await call("POST", `${path}/rename`, { title })
   await renamed.body?.cancel()
   if (renamed.status === 404) await (await call("PATCH", path, { title })).body?.cancel()
+  return title
 }
 
 /** `thread/read` then `thread/name/set` over the shared app-server's control socket; no daemon, no title. */
-async function codex(codexHome: string, chat: string, name: string, now: Date): Promise<void> {
+async function codex(codexHome: string, chat: string, name: string, now: Date): Promise<string | undefined> {
   const socket = codexSocket(codexHome)
-  await codexControl(socket, AbortSignal.timeout(TIMEOUT_MS), async(call) => {
+  return codexControl(socket, AbortSignal.timeout(TIMEOUT_MS), async(call) => {
     const read = await call("thread/read", { threadId: chat, includeTurns: false }) as { thread?: { name?: unknown } } | undefined
-    const title = chatTitle(name, typeof read?.thread?.name === "string" ? read.thread.name : "", now)
-    if (title !== undefined) await call("thread/name/set", { threadId: chat, name: title })
+    const old = typeof read?.thread?.name === "string" ? read.thread.name : ""
+    const title = chatTitle(name, old, now)
+    if (title === undefined) return old
+    await call("thread/name/set", { threadId: chat, name: title })
+    return title
   })
 }
 
@@ -79,9 +85,9 @@ async function codex(codexHome: string, chat: string, name: string, now: Date): 
  * language server, whose address and CSRF token only the agent's tool shell has.
  * ponytail: undocumented agy 1.5.20 RPC; a changed service answers non-OK and the title stays.
  */
-async function antigravity(settings: Settings, chat: string, name: string, now: Date): Promise<void> {
+async function antigravity(settings: Settings, chat: string, name: string, now: Date): Promise<string | undefined> {
   const server = settings.antigravityServer
-  if (server === null) return
+  if (server === null) return undefined
   let old = ""
   try {
     const db = new DatabaseSync(join(settings.routeHomes.antigravityHome, "conversation_summaries.db"), { readOnly: true })
@@ -93,11 +99,12 @@ async function antigravity(settings: Settings, chat: string, name: string, now: 
     // No summary yet: the chat has no title to keep.
   }
   const title = chatTitle(name, old, now)
-  if (title === undefined) return
+  if (title === undefined) return old
   const response = await fetch(`http://${server.address}/exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations`, {
     method: "POST", signal: AbortSignal.timeout(TIMEOUT_MS),
     headers: { "content-type": "application/json", "connect-protocol-version": "1", "x-codeium-csrf-token": server.token },
     body: JSON.stringify({ cascadeId: chat, annotations: { title }, mergeAnnotations: true }),
   })
   await response.body?.cancel()
+  return response.ok ? title : old
 }

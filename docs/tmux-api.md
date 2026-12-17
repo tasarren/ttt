@@ -172,7 +172,7 @@ Identity evidence: `ServerIdentity` `{ socketPath, bootId, pid, startTime }`, `S
 | Export | Kind | Purpose |
 |---|---|---|
 | `OptionScope` | vocabulary | `as const`: `server`, `session`, `window`, `pane`. |
-| `UserOption` | vocabulary | `as const`: `Agent` `@ttt_agent` (pane: owning agent's window name), `Harness` `@ttt_harness` (pane), `Command` `@ttt_command` (pane), `Title` `@ttt_title` (pane: helper-pane title), `Unread` `@ttt_unread` (window: badge count), `Setup` `@ttt_setup` (session). |
+| `UserOption` | vocabulary | `as const`: `Agent` `@ttt_agent` (pane: owning agent's window name), `Harness` `@ttt_harness` (pane), `Command` `@ttt_command` (pane), `Title` `@ttt_title` (pane: helper-pane title), `Label` `@ttt_label` and `LabelCommand` `@ttt_label_cmd` (pane: display-only chat label and the command that wrote it), `Unread` `@ttt_unread` (window: badge count), `Setup` `@ttt_setup` (session). |
 | `PREVIOUS_PREFIX` | constant | `"@ttt_prev_"` — where `pin` saves previous values. |
 | `previousKey` | function | `(key) => string` — the saved copy's name for a key. |
 | `OptionRef` | type | `{ scope, target?, key }` — target is a session name/id, window id, or pane id; ignored for `server`. |
@@ -237,7 +237,7 @@ settings file may override `bin`/`ready` and declare more.
 | `AGENTS_PROFILE` | constant | The built-in `agents` profile: rename off, `remain-on-exit` on, `synchronize-panes` off, border and status formats, index 1, `renumber-windows`, `history-limit` 10000, `destroy-unattached`/`detach-on-destroy` off, bells off, `status` on, `aggressive-resize` assert, `escape-time` lower-only, `focus-events` on. |
 | `PROFILES` | constant | Profiles by name (`agents` today). |
 | `FURNITURE_MARK` | constant | `"·"` — trailing mark on a window tab whose panes carry no `@ttt_agent` stamp (unregistered: nothing there has run ttt yet, the first pane receives). |
-| `PANE_BORDER_FORMAT`, `WINDOW_STATUS_FORMAT`, `WINDOW_STATUS_CURRENT_FORMAT` | constants | The exact border and tab formats (tabs carry the unread badge; the current tab is bold). The tab dot marks an unregistered window via `#{P:#{@ttt_agent}}` (joins every pane's stamp; empty plus `FURNITURE_MARK` — the export name stays, the concept is "nothing registered here yet"). The border names the pane first — agent name, else pane title, else `pane N · command` — then the harness when ttt started one there, the cwd, and a dead marker. |
+| `PANE_BORDER_FORMAT`, `WINDOW_STATUS_FORMAT`, `WINDOW_STATUS_CURRENT_FORMAT` | constants | The exact border and tab formats (tabs carry the unread badge; the current tab is bold). The tab dot marks an unregistered window via `#{P:#{@ttt_agent}}` (joins every pane's stamp; empty plus `FURNITURE_MARK` — the export name stays, the concept is "nothing registered here yet"). The border shows the pane number (`pane_id` without `%`), then `@ttt_label` while `pane_current_command` equals `@ttt_label_cmd`, else the helper title, else `-`, then a dead marker. |
 
 ## setup.ts
 

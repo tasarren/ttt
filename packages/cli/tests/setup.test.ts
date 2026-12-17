@@ -71,7 +71,7 @@ async function installedEquals(paths: SetupPaths, harness: "claude" | "codex" | 
     const data = JSON.parse(installed) as { hooks: Record<string, { hooks: { command: string; timeout: number }[] }[]> }
     assert.deepEqual(data.hooks["UserPromptSubmit"]?.at(-1)?.hooks[0], { type: "command", command: `ttt hook ${harness}`, timeout: 20 })
     // REQ-41: Claude also watches its trigger at SessionStart and wakes on FileChanged.
-    assert.deepEqual(Object.keys(data.hooks), harness === "claude" ? ["UserPromptSubmit", "SessionStart", "FileChanged", "SessionEnd"] : ["UserPromptSubmit"])
+    assert.deepEqual(Object.keys(data.hooks), harness === "claude" ? ["UserPromptSubmit", "SessionStart", "FileChanged", "SessionEnd"] : ["UserPromptSubmit", "SessionStart"])
     if (harness === "claude") {
       assert.match(installed, /\{"hooks":\[\{"type":"command","command":"ttt hook claude --watch","timeout":20\}\]\}/)
       assert.match(installed, /\{"hooks":\[\{"type":"command","command":"ttt hook claude --wake","timeout":20,"asyncRewake":true\}\]\}/)

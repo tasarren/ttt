@@ -1,6 +1,7 @@
 import type { LivePane } from "./inventory.ts"
 import { OptionScope, UserOption } from "./options.ts"
-import type { Options } from "./options.ts"
+import { PANE_BORDER_FORMAT } from "./profile.ts"
+import type { OptionRef, Options } from "./options.ts"
 import type { TmuxRunner } from "./runner.ts"
 
 /** Where an agent's messages land: its window and pane. */
@@ -102,6 +103,35 @@ export class Panes {
       }
     }
     await Promise.all(writes)
+  }
+
+  /**
+   * Sets the pane's display label, tied to the command running there now, or clears it with null. Writes only on
+   * change. A `#[` becomes `[`, so a chat title cannot inject border styles.
+   */
+  async label(paneId: string, text: string | null): Promise<void> {
+    const shown = await this.run(["display-message", "-p", "-t", paneId, `#{${UserOption.Label}}\t#{pane_current_command}\t#{${UserOption.LabelCommand}}`])
+    const [current = "", command = "", stored = ""] = shown.replace(/\n$/, "").split("\t")
+    const pane = (key: string): OptionRef => ({ scope: OptionScope.Pane, target: paneId, key })
+    if (text === null) {
+      if (current !== "") await Promise.all([this.options.unset(pane(UserOption.Label)), this.options.unset(pane(UserOption.LabelCommand))])
+      return
+    }
+    const value = text.replaceAll("#[", "[")
+    if (current === value && command === stored) return
+    await Promise.all([this.options.set(pane(UserOption.Label), value), this.options.set(pane(UserOption.LabelCommand), command), this.showBorder(paneId)])
+  }
+
+  /**
+   * A plain `tmux new` session has no ttt border: give this pane the ttt format unless it has its own, and turn the
+   * window's border line on when it is off. Other panes and global options stay as they are.
+   * ponytail: tmux without pane-scoped `pane-border-format` refuses; the pane then keeps the user's border.
+   */
+  private async showBorder(paneId: string): Promise<void> {
+    const own = await this.options.get({ scope: OptionScope.Pane, target: paneId, key: "pane-border-format" }).catch(() => undefined)
+    if (own === undefined) await this.options.set({ scope: OptionScope.Pane, target: paneId, key: "pane-border-format" }, PANE_BORDER_FORMAT).catch(() => undefined)
+    const status = await this.options.getEffective({ scope: OptionScope.Window, target: paneId, key: "pane-border-status" }).catch(() => undefined)
+    if (status === "off") await this.options.set({ scope: OptionScope.Window, target: paneId, key: "pane-border-status" }, "top").catch(() => undefined)
   }
 
   async split(input: SplitPaneInput): Promise<string> {

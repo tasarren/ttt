@@ -22,7 +22,7 @@ Use your assigned teammate name, or your role if no separate name was given. Ask
 have neither. If no session was given, omit `SESSION` and let `ttt` choose. Never search for or guess
 a session. If join fails, report the error to the owner.
 
-- Run it once per chat. A chat keeps its identity until it leaves.
+- Run it once per chat. A chat keeps its identity until it leaves. A resumed chat rejoins its teammate by itself.
 - `S:N is held by ...` means another open chat has that name. Report the exact error. Do not pick another name.
 - Add `--replace` only to reclaim your own stale binding (for example after Claude `/clear` or a fork).
 - When join prints `handoff: PATH`, read that file before starting work.

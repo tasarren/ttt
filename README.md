@@ -240,7 +240,8 @@ A Claude Code, Codex, OpenCode v2 or Antigravity CLI (`agy`) chat, or a plain sh
    (a worktree's own, else the current folder) from any folder inside it; with no harness it sets up all four.
    - **Claude Code:** Setup adds `UserPromptSubmit`, `SessionStart`, `FileChanged`, and `SessionEnd` hooks.
      If you already ran `ttt setup claude`, rerun it in the same scope to add any missing hooks.
-   - **Codex:** Run `/hooks` once to trust the hook. Use one TTT hook location. Codex loads both
+   - **Codex:** Setup adds `UserPromptSubmit` and `SessionStart` hooks. Run `/hooks` once
+     to trust them. Use one TTT hook location. Codex loads both
      `hooks.json` (what setup writes) and inline `config.toml` hooks, so a second TTT entry gives
      duplicate notices.
    - **Antigravity CLI:** Setup adds a `ttt` hook group with `PreInvocation` and `Stop` handlers to
@@ -277,8 +278,10 @@ A Claude Code, Codex, OpenCode v2 or Antigravity CLI (`agy`) chat, or a plain sh
    the pane's previous teammate keeps its mail but loses the pane. Without `TMUX_PANE` no pane moves.
    Without `--replace`, join does not change the pane binding.
 3. A teammate holds one joined chat. The replaced chat gets no notices until it joins again. Claude
-   `/clear` and forks start a new session ID, so run `ttt join --name NAME --replace` there;
-   `--resume` keeps the ID and the binding.
+   `/clear` and forks start a new session ID, so run `ttt join --name NAME --replace` there.
+   A resumed chat rejoins by itself: when a chat opens (Claude and Codex `SessionStart`, the OpenCode TUI
+   showing a session; not Antigravity, whose resume fires no `SessionStart`) and its binding had ended, TTT joins the same teammate again with a fresh wake route,
+   unless another chat holds that teammate now. Then the chat stays unjoined and shows the join reminder.
 4. Before you close a chat, run `ttt leave [--handoff PATH]`. Its chat and pane bindings end, the pane
    loses its `@ttt_agent` stamp, and the teammate keeps its name and mail. It prints `left S:N` (`left S:N (handoff PATH)` with `--handoff`).
    `PATH` must exist; TTT stores its absolute path and never reads the file. The next join that binds
@@ -290,6 +293,14 @@ A Claude Code, Codex, OpenCode v2 or Antigravity CLI (`agy`) chat, or a plain sh
    (`thread/name/set`), Antigravity through its language server from the agent shell. Claude Code takes
    the title at the next prompt, from the `UserPromptSubmit` hook. If a harness refuses or is not
    reachable, the title stays and join still succeeds.
+6. Inside tmux, the pane border names the chat it shows: `15 | opencode | Senior @ fix labels` (pane ID
+   without `%`, harness, teammate, chat title without the `NAME-DDMMYY_HHMM-` start). Join, a chat opening or
+   switching (session hooks, OpenCode TUI) and a rename (OpenCode) write it; a chat end clears it. The label
+   shows only while the program that wrote it runs in the pane, so after a quit or crash the border reads
+   `15 | -`. Prompt hooks never call tmux. Claude and Codex show a rename at the next `SessionStart`.
+   Any session works, also a plain `tmux new -s foo`: the label write sets this border format on that pane
+   only (unless the pane has its own) and turns the window's `pane-border-status` to `top` when it is off.
+   For every pane, put the `pane-border-format` from [the `agents` profile](#the-agents-profile) in `tmux.conf`.
 
 Callers resolve in this order:
 
@@ -318,7 +329,14 @@ timeout for the first two and 3 seconds for `SessionEnd`:
   own chat's trigger, the hook checks for unread mail. If it finds mail, it writes `<trigger>.fired`,
   prints the notice to stderr, and exits 2. The hook exits 0 without a notice for other paths, trigger
   removal, or no unread mail. It does not mark mail as read.
-- `SessionEnd`: `ttt hook claude --end` ends this chat's binding only. It always exits 0.
+- `SessionStart` also rejoins a resumed chat and labels the pane (steps 3 and 6 above).
+- `SessionEnd`: `ttt hook claude --end` ends this chat's binding only and clears the pane label. It always exits 0.
+
+Codex gets `SessionStart` (`ttt hook codex --start`) the same way, and no `SessionEnd`: it fires about a minute after
+a quit while the thread stays wakeable. The border hides the label once Codex leaves the pane.
+The OpenCode plugin's TUI part runs in each TUI and calls `ttt hook opencode --start ID [TITLE]` when the TUI
+shows a session or the session is renamed, and `--end ID` when it leaves it. An OpenCode end keeps the chat
+binding: the chat stays wakeable in the shared service.
 
 ttt has no accounts. Your name is what `ttt whoami` prints as `name:`; it also prints the session,
 window and pane, so agents never need raw tmux to learn them. Find agents with `ttt tmux tree`.
@@ -480,8 +498,8 @@ Ways to check what happened to something you sent, or to look at another agent's
 | `ttt teammate rename NEWNAME` | Rename yourself only. Your ID, mail, threads and bindings stay. If your teammate has a live pane on this tmux server (also when you rename from a joined chat), its stamp takes the new name, and its window too when the window carries the old name. Otherwise ttt makes no tmux call, prints `# no live tmux pane to update` and exits 0; a chat-only teammate never touches any pane. You cannot rename another teammate. Your previous name stays reserved: sending to it fails `RENAMED: OLD is now NEW (ID)` and sends nothing. A current or previous name of another teammate in the session fails `IDENTITY_CONFLICT`. You may take back your own previous name; after a second rename the oldest name is free. Renaming to your current name changes nothing. If the window rename fails after the commit, the rename stays and the error is reported. |
 | `ttt join [SESSION] [--name NAME] [--replace] [--harness claude\|codex\|opencode\|antigravity]` | Bind this chat to a teammate; see [Join a chat](#join-a-chat). Prints `joined as S:T` (`already joined as S:T` on a repeat). A plain shell with no chat ID also gets `export TTT_CHAT=<id>`. Several chat IDs without `--harness`: exit 2. |
 | `ttt leave [--handoff PATH]` | End this teammate's chat and pane bindings; see [Join a chat](#join-a-chat). Prints `left S:N`, plus `(handoff PATH)` with `--handoff`; the next join prints `handoff: PATH`. A missing `PATH`: exit 2. |
-| `ttt setup [claude\|codex\|opencode\|antigravity] [--project] [--remove]` (admin) | Add or remove TTT entries. No harness: every installed harness (`skipped NAME: not installed` for others), or all four with `--project`. `--project` writes at the top folder of the current git checkout. Entries: three hooks for Claude Code, one hook for Codex, a plugin entry for OpenCode, or a `ttt` hook group for Antigravity CLI. The OpenCode entry names a copy at `<TTT_HOME>/opencode-plugin`, so upgrades keep it valid; entries from earlier setups are replaced. Prints `updated PATH` or `unchanged` (`unchanged PATH` per harness with no harness given). Refuses a file it cannot parse. Claude `--remove` also deletes `<TTT_HOME>/wake/`, even if no settings changed or `--project` is set. |
-| `ttt hook claude\|codex\|antigravity` (hook JSON on stdin) / `ttt hook opencode SESSION_ID` | Prompt hook commands, not for manual use. Print unread notices and sender warnings for the joined chat or pane, or a join reminder for an unjoined chat. For OpenCode the first line is always `ttt: joined as S:T` while joined; the plugin keeps that line in the system prompt and adds the mail lines at the end of the messages, so the cached prompt prefix stays unchanged. Exit 0. |
+| `ttt setup [claude\|codex\|opencode\|antigravity] [--project] [--remove]` (admin) | Add or remove TTT entries. No harness: every installed harness (`skipped NAME: not installed` for others), or all four with `--project`. `--project` writes at the top folder of the current git checkout. Entries: four hooks for Claude Code, two for Codex, a plugin entry for OpenCode, or a `ttt` hook group for Antigravity CLI. The OpenCode entry names a copy at `<TTT_HOME>/opencode-plugin`, so upgrades keep it valid; entries from earlier setups are replaced. Prints `updated PATH` or `unchanged` (`unchanged PATH` per harness with no harness given). Refuses a file it cannot parse. Claude `--remove` also deletes `<TTT_HOME>/wake/`, even if no settings changed or `--project` is set. |
+| `ttt hook claude\|codex\|antigravity [--start\|--end]` (hook JSON on stdin) / `ttt hook opencode [--start\|--end] SESSION_ID [TITLE]` | Hook commands, not for manual use. `--start`/`--end` report a chat opening or ending (rejoin, pane label). Print unread notices and sender warnings for the joined chat or pane, or a join reminder for an unjoined chat. For OpenCode the first line is always `ttt: joined as S:T` while joined; the plugin keeps that line in the system prompt and adds the mail lines at the end of the messages, so the cached prompt prefix stays unchanged. Exit 0. |
 | `ttt hook claude --watch` / `ttt hook claude --wake` | Claude Code hook commands, not for manual use. See [Join a chat](#join-a-chat) for their events, output, and exit codes. |
 
 Ways to clean up and to move the board forward across versions:
@@ -711,7 +729,7 @@ report only; "lower-only" = pin only when the current value is higher.
 | `remain-on-exit` | window | on | pin | a crashed agent keeps its window; respawn revives it |
 | `synchronize-panes` | window | off | pin | a paste would hit every pane |
 | `monitor-activity` | window | off | pin | pastes are activity; the badge is the signal |
-| `pane-border-status`, `pane-border-format` | window | top, `#{?@ttt_agent,#{@ttt_agent},#{?@ttt_title,#{@ttt_title},pane #{pane_index} · #{pane_current_command}}}#{?@ttt_harness, #{@ttt_harness},} #{s\|$HOME\|~\|:pane_current_path}#{?pane_dead, [dead],}` | pin | borders name the pane's owner, then harness, cwd, dead |
+| `pane-border-status`, `pane-border-format` | window | top, `#{s/%//:pane_id} \| #{?#{&&:#{@ttt_label},#{==:#{pane_current_command},#{@ttt_label_cmd}}},#{@ttt_label},#{?@ttt_title,#{@ttt_title},-}}#{?pane_dead, [dead],}` | pin | borders show the pane number and the chat label while its program runs, else a helper title or `-` |
 | `window-status-format`, `window-status-current-format` | window | `#I:#W#{?@ttt_unread,[#{@ttt_unread}],}#{?window_flags,#{window_flags}, }` (current: bold) | pin | tabs show the unread badge |
 | `base-index` | session | 1 | pin | window numbers on the bar match `prefix+N` |
 | `pane-base-index` | window | 1 | pin | panes in existing and future windows use the same numbering |

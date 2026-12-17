@@ -15,6 +15,7 @@ import type { Context } from "../context.ts"
 import { loadClientSettings } from "../daemon/start.ts"
 import { opencodeFetch } from "../daemon/wake.ts"
 import { titleChat } from "../chat-title.ts"
+import { labelPane } from "../pane-label.ts"
 import { pickSession } from "../session-name.ts"
 import { callerEnv, wakePath } from "../settings.ts"
 import type { Settings } from "../settings.ts"
@@ -87,7 +88,9 @@ export async function join(argv: string[], binPath: string): Promise<void> {
     process.stdout.write(picked === undefined ? `export TTT_CHAT=${chat.chat}\n# ${line}\n` : `${line}\n`)
     if (data.handoff !== null) process.stdout.write(`${picked === undefined ? "# " : ""}handoff: ${data.handoff}${existsSync(data.handoff) ? "" : " (missing)"}\n`)
     if (chat.harness === "opencode" && route === null) process.stdout.write("no OpenCode service registration serves this chat; it gets no native wake\n")
-    if (picked !== undefined) await titleChat(settings, chat.harness, chat.chat, route, data.actor.teammate)
+    if (picked === undefined) return
+    const title = await titleChat(settings, chat.harness, chat.chat, route, data.actor.teammate)
+    await labelPane(settings, tmux, { harness: chat.harness, teammate: data.actor.teammate, title, ended: false })
   })
 }
 
@@ -112,7 +115,7 @@ function pickChat(chats: { harness: ChatKind; chat: string }[], harness: string 
  * The chat's wake route address (REQ-37), never a secret. OpenCode: the service registration that serves the
  * session, probed with `GET /api/session/<id>`; none (`--standalone`, `--server`) stores null.
  */
-async function routeOf(settings: Settings, harness: ChatKind, chat: string): Promise<Record<string, string> | null> {
+export async function routeOf(settings: Settings, harness: ChatKind, chat: string): Promise<Record<string, string> | null> {
   if (harness === "codex") return { codexHome: settings.routeHomes.codexHome, cwd: process.cwd() }
   // The chat ID names a file; refuse anything that could leave the wake folder.
   if (harness === "claude") return NAME_RE.test(chat) ? { trigger: wakePath(settings.home, chat) } : null

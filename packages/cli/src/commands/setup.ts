@@ -39,7 +39,9 @@ function hookEntries(harness: "claude" | "codex"): HookEntry[] {
   const entry = (event: string, command: string, asyncRewake?: true): HookEntry =>
     ({ event, hook: { type: "command", command, timeout: HOOK_TIMEOUT, ...(asyncRewake ? { asyncRewake } : {}) } })
   const prompt = entry("UserPromptSubmit", `ttt hook ${harness}`)
-  if (harness === "codex") return [prompt]
+  // SessionStart (new, resumed, cleared chat) rejoins a resumed chat and labels its pane. Codex gets no SessionEnd:
+  // it fires about a minute after a quit while the thread stays wakeable, and could clear a newer chat's label.
+  if (harness === "codex") return [prompt, entry("SessionStart", "ttt hook codex --start")]
   // SessionEnd ends only this chat's binding; Claude waits for it while closing, so it gets a short timeout.
   const end: HookEntry = { event: "SessionEnd", hook: { type: "command", command: "ttt hook claude --end", timeout: END_TIMEOUT } }
   return [prompt, entry("SessionStart", "ttt hook claude --watch"), entry("FileChanged", "ttt hook claude --wake", true), end]

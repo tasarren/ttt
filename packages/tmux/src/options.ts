@@ -19,6 +19,10 @@ export const UserOption = {
   Command: "@ttt_command",
   /** Pane: a human-readable title for a helper pane (no identity), shown in the border. */
   Title: "@ttt_title",
+  /** Pane: display-only `HARNESS | TEAMMATE @ TITLE` of the chat shown there; never read for routing. */
+  Label: "@ttt_label",
+  /** Pane: `pane_current_command` when the label was written; the border shows the label only while it still runs. */
+  LabelCommand: "@ttt_label_cmd",
   /** Pane: set when the pane seats a GUI app; the notifier pastes nothing there. */
   Gui: "@ttt_gui",
   /** Window: unread message count for the badge. */
