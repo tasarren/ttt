@@ -25,8 +25,9 @@ describe("@ttt/harnesses module", () => {
     expect(Object.keys(shipped.declared)).toContain("codex")
     expect(Object.keys(shipped.declared)).toContain("opencode")
 
-    const parsed = parseHarnesses({ codex: { default: true }, custom: { bin: "my-agent", ready: "^ready>" } }, "config.jsonc")
-    expect(parsed.defaultName).toBe("codex")
+    const parsed = parseHarnesses({ opencode2: { default: true }, custom: { bin: "my-agent", ready: "^ready>" } }, "config.jsonc")
+    expect(parsed.defaultName).toBe("opencode2")
+    expect(parsed.declared["opencode2"]?.bin).toBe("opencode2")
     expect(parsed.declared["custom"]?.bin).toBe("my-agent")
 
     // Chat titling preserves existing prefixed titles and formats new ones.

@@ -16,12 +16,13 @@ import {
   errorMessage,
   isErrno,
   outsideMarker,
+  parseHarnesses,
+  shippedHarnesses,
   wakePath,
 } from "@ttt/core"
 import type {
   CallerEnv,
   ChatKind,
-  HarnessSettings,
   QuietWindow,
   RemoteSettings,
   ResolvedHarness,
@@ -87,60 +88,6 @@ export function daemonHome(env: NodeJS.ProcessEnv = process.env): string {
   return env["TTT_HOME"] ?? join(homedir(), ".ttt")
 }
 
-function emptyHarnesses(): HarnessSettings {
-  return { declared: {}, source: "defaults" }
-}
-
-function parseHarnessesSection(raw: unknown, file: string): HarnessSettings {
-  if (raw === undefined) return emptyHarnesses()
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-    throw new CliError(`${file}: harnesses must be an object`, 2)
-  }
-  const declared: Record<string, ResolvedHarness> = {}
-  let defaultName: string | undefined
-  for (const [name, entry] of Object.entries(raw as Record<string, unknown>)) {
-    checkName(() => { assertName(name, "harness name") }, file)
-    const item = section(entry, file, `harnesses.${name}`, ["bin", "ready", "limited", "note", "default"])
-    if (typeof item["bin"] !== "string" || item["bin"] === "") {
-      throw new CliError(`${file}: harnesses.${name}.bin must be a non-empty string`, 2)
-    }
-    if (typeof item["ready"] !== "string" || item["ready"] === "") {
-      throw new CliError(`${file}: harnesses.${name}.ready must be a regex string`, 2)
-    }
-    const ready = compileRegex(item["ready"], file, `harnesses.${name}.ready`)
-    const limited = item["limited"] === undefined
-      ? undefined
-      : compileRegex(typeof item["limited"] === "string" ? item["limited"] : "", file, `harnesses.${name}.limited`)
-    if (item["note"] !== undefined && typeof item["note"] !== "string") {
-      throw new CliError(`${file}: harnesses.${name}.note must be a string`, 2)
-    }
-    if (item["default"] !== undefined && typeof item["default"] !== "boolean") {
-      throw new CliError(`${file}: harnesses.${name}.default must be true or false`, 2)
-    }
-    if (item["default"] === true) {
-      if (defaultName !== undefined) throw new CliError(`${file}: multiple harnesses marked default`, 2)
-      defaultName = name
-    }
-    declared[name] = {
-      name,
-      bin: item["bin"],
-      ready,
-      ...(limited === undefined ? {} : { limited }),
-      ...(typeof item["note"] === "string" ? { note: item["note"] } : {}),
-    }
-  }
-  return { declared, ...(defaultName === undefined ? {} : { defaultName }), source: file }
-}
-
-function compileRegex(source: string, file: string, path: string): RegExp {
-  if (source === "") throw new CliError(`${file}: ${path} must be a non-empty regex string`, 2)
-  try {
-    return new RegExp(source)
-  } catch(error) {
-    throw new CliError(`${file}: ${path}: ${errorMessage(error)}`, 2)
-  }
-}
-
 export function defaultRuntimeSettings(): RuntimeSettings {
   return {
     readMax: 10,
@@ -148,7 +95,7 @@ export function defaultRuntimeSettings(): RuntimeSettings {
     wait: { seconds: 120, maxSeconds: 300, maxIdle: 5 },
     capture: { lines: 40, maxLines: 500 },
     tmux: { ...DEFAULT_TMUX_TIMING, enabled: "auto", badges: true },
-    harnesses: emptyHarnesses(),
+    harnesses: shippedHarnesses(),
     wake: { enabled: true, warnSeconds: 300 },
   }
 }
@@ -463,7 +410,7 @@ function applySettings(defaults: RuntimeSettings, file: string, text: string): R
       maxLines: atLeastOne(capture["maxLines"], "capture.maxLines", defaults.capture.maxLines),
     },
     tmux: pacing,
-    harnesses: parseHarnessesSection(root["harnesses"], file),
+    harnesses: parseHarnesses(root["harnesses"], file),
     wake: { enabled: bool(wake["enabled"], file, "wake.enabled", defaults.wake.enabled), warnSeconds: warnSeconds(wake["warnSeconds"], file, defaults.wake.warnSeconds) },
     ...(parsedRemote === undefined ? {} : { remote: parsedRemote }),
   }

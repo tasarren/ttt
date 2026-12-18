@@ -188,3 +188,12 @@ export { parseSessionRecordText, serializeSessionRecord, sessionRecordData } fro
 export type { SessionRecord } from "./sessions/session-record.ts"
 export { SkillState, skillInstalls } from "./skill-status.ts"
 export type { SkillInstall } from "./skill-status.ts"
+export {
+  ENTRY_KEYS,
+  HARNESS_PRESETS,
+  Harness,
+  harnessPreset,
+  parseHarnesses,
+  shippedHarnesses,
+} from "./harnesses.ts"
+export type { HarnessPreset } from "./harnesses.ts"

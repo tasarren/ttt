@@ -361,5 +361,15 @@ test("config.schema.json names every setting the parser knows, with its defaults
     await writeFile(join(home, "config.jsonc"), JSON.stringify({ $schema: "https://example.invalid/config.schema.json", notifySeconds: 3, readMax: 7 }))
     const loaded = await loadDaemonConfig(home)
     assert.deepEqual([loaded.settings.readMax, loaded.deprecated], [7, ["notifySeconds"]])
+    assert.equal(loaded.settings.harnesses.source, "shipped")
+    assert.deepEqual(Object.keys(loaded.settings.harnesses.declared).sort(), ["claude", "codex", "opencode", "opencode2"])
+
+    await writeFile(join(home, "config.jsonc"), JSON.stringify({ harnesses: { opencode2: { default: true } } }))
+    const presetLoaded = await loadDaemonConfig(home)
+    assert.equal(presetLoaded.settings.harnesses.defaultName, "opencode2")
+    const oc2 = presetLoaded.settings.harnesses.declared["opencode2"]
+    assert.ok(oc2 !== undefined)
+    assert.equal(oc2.bin, "opencode2")
+    assert.equal(oc2.ready.source, "Ask anything\\u2026")
   } finally { await rm(home, { recursive: true, force: true }) }
 })
