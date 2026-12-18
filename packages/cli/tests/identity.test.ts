@@ -354,16 +354,16 @@ test("T2/T3 session create, --tmux attach, join binding, rename, session and tea
     await raw(socket, "kill-pane", "-t", await seat("Gone"))
     await run("session", "create", "--name", "Ops")
     await tttEnv(home, { ...env, CLAUDE_CODE_SESSION_ID: "c2" }, "join", "Ops", "--name", "Cy")
-    assert.equal(await run2(bee, "teammate", "list"), "NAME  HARNESS  WINDOW\nAnn   claude   -\nBee   -        Bee\nGone  -        -\n")
+    assert.equal(await run2(bee, "teammate", "list"), "NAME  STATUS  HARNESS  WINDOW\nAnn   online  claude   -\nBee   online  -        Bee\nGone  online  -        -\n")
     // An owner shell (no pane, no join) lists too.
-    assert.equal(await run("teammate", "list", "--session", "Ops", "--json"), `${JSON.stringify([{ session: "Ops", name: "Cy", harness: "claude", window: null }])}\n`)
-    assert.match(await run2(bee, "teammate", "list", "--all"), /^SESSION {2}NAME {2}HARNESS {2}WINDOW\nA {8}Ann[^]*\nOps {6}Cy {4}claude {3}-\n$/)
-    // A name with no active binding is history: --offline lists it, send --all skips it, a direct send still queues.
+    assert.equal(await run("teammate", "list", "--session", "Ops", "--json"), `${JSON.stringify([{ session: "Ops", name: "Cy", status: "online", harness: "claude", window: null }])}\n`)
+    assert.match(await run2(bee, "teammate", "list", "--all"), /^SESSION {2}NAME {2}STATUS {2}HARNESS {2}WINDOW\nA {8}Ann[^]*\nOps {6}Cy {4}online {2}claude {3}-\n$/)
+    // A teammate that ran `ttt leave` is `left`: --offline lists it, send --all skips it, a direct send still queues.
     await tttEnv(home, { ...env, CLAUDE_CODE_SESSION_ID: "c3" }, "join", "A", "--name", "Old")
     await tttEnv(home, { ...env, CLAUDE_CODE_SESSION_ID: "c3" }, "leave")
     assert.doesNotMatch(await run2(bee, "teammate", "list"), /Old/)
-    assert.match(await run2(bee, "teammate", "list", "--offline"), /\nOld {3}- {8}-\n$/)
-    assert.equal(await run("teammate", "list", "--session", "Shop"), "no joined teammates; ttt teammate list --offline shows names with no seat\n")
+    assert.match(await run2(bee, "teammate", "list", "--offline"), /\nOld {3}left {4}- {8}-\n$/)
+    assert.equal(await run("teammate", "list", "--session", "Shop"), "no online teammates; ttt teammate list --offline shows offline and left ones\n")
     const wide = await run2(bee, "send", "--all", "--no-reply", "--", "hi")
     assert.match(wide, /Ann/)
     assert.doesNotMatch(wide, /Old/)

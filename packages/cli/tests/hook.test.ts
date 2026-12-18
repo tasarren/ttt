@@ -201,7 +201,7 @@ test("ACC-64/70 Claude wake: the daemon writes the trigger, only the own hook's 
   }
 }, 120_000)
 
-test("a pane border names its chat; a resumed chat rejoins its teammate; a held teammate is not taken", async() => {
+test("a pane border names its chat; an offline teammate rejoins, a left or replaced one stays outside with one lookup", async() => {
   const home = await tempHome()
   const { pane, inPane } = await shellPane("L")
   const border = async(): Promise<string> => (await exec("tmux", ["-L", SOCKET, "list-panes", "-t", pane, "-F", PANE_BORDER_FORMAT])).stdout.trim()
@@ -227,13 +227,31 @@ test("a pane border names its chat; a resumed chat rejoins its teammate; a held 
     assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "c2" }, "join", "L", "--name", "Lee")).code, 0)
     assert.equal((await start("c1", "t")).code, 0)
     assert.deepEqual([await border(), online()], [`${number} | -`, ["Lee c2"]])
-    // agy fires no SessionStart on resume: its first main-chat model call rejoins instead of showing the reminder.
+    // A prompt hook rejoins an offline teammate silently (agy fires no SessionStart on resume); a left one stays out.
     const agy = { ...outside, ANTIGRAVITY_CONVERSATION_ID: "g1" }
+    const prompt = (id: string) => hook(home, outside, "antigravity", JSON.stringify({ conversationId: id, hookEventName: "PreInvocation", lastUserInput: "hi" }))
+    const on = (id: string): string[] => sql(home, `select t.name from runtime_bindings b join teammates t on t.id = b.teammate_id where b.active = 1 and b.descriptor = '${id}'`)
+    const status = async(): Promise<string> => (await tttEnv(home, outside, "teammate", "list", "--session", "L", "--offline")).stdout
     assert.equal((await tttEnv(home, agy, "join", "L", "--name", "Gee")).code, 0)
+    // agy's chat end is the daemon's presence-lock check; here the binding ends by hand, with the daemon stopped.
+    assert.equal((await tttEnv(home, outside, "daemon", "stop")).code, 0)
+    const db = new DatabaseSync(join(home, "ttt.sqlite"))
+    try { db.exec("update runtime_bindings set active = 0 where descriptor = 'g1'") } finally { db.close() }
+    assert.match(await status(), /Gee +offline/, "a chat gone without leave is offline")
+    assert.deepEqual([(await prompt("g1")).stdout, on("g1")], ["{}\n", ["Gee"]], "offline: rejoined silently, no text")
     assert.equal((await tttEnv(home, agy, "leave")).code, 0)
-    const call = await hook(home, outside, "antigravity", JSON.stringify({ conversationId: "g1", hookEventName: "PreInvocation", lastUserInput: "hi" }))
-    assert.deepEqual([call.stdout, sql(home, "select t.name from runtime_bindings b join teammates t on t.id = b.teammate_id where b.active = 1 and b.descriptor = 'g1'")],
-      ["{}\n", ["Gee"]], "rejoined silently: no mail, no text")
+    assert.match(await status(), /Gee +left/)
+    const marker = join(home, "wake", "outside-antigravity-g1")
+    assert.deepEqual([(await prompt("g1")).stdout, on("g1"), existsSync(marker)], ["{}\n", [], true], "left: no rejoin; one lookup leaves the marker")
+    assert.equal((await tttEnv(home, outside, "daemon", "stop")).code, 0)
+    const quiet = await prompt("g1")
+    assert.deepEqual([quiet.stdout, JSON.parse((await tttEnv(home, outside, "daemon", "status")).stdout).state], ["{}\n", "stopped"], "a marked chat never starts the daemon")
+    assert.equal((await tttEnv(home, agy, "join", "L", "--name", "Gee")).code, 0)
+    assert.equal(existsSync(marker), false, "join removes the marker")
+    assert.match(await status(), /Gee +online/)
+    // A replaced chat is outside ttt: c1 lost Lee to c2 above, so its prompt does one lookup and stays silent.
+    assert.doesNotMatch((await hook(home, outside, "claude", JSON.stringify({ session_id: "c1" }))).stdout, /ttt:|additionalContext/)
+    assert.equal(existsSync(join(home, "wake", "outside-claude-c1")), true)
   } finally {
     await dispose(home)
   }

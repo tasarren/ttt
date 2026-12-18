@@ -22,7 +22,8 @@ Use your assigned teammate name, or your role if no separate name was given. Ask
 have neither. If no session was given, omit `SESSION` and let `ttt` choose. Never search for or guess
 a session. If join fails, report the error to the owner.
 
-- Run it once per chat. A chat keeps its identity until it leaves. A resumed chat rejoins its teammate by itself.
+- Run it once per chat. A chat keeps its identity until it leaves. A resumed chat rejoins its teammate by itself
+  unless you ran `ttt leave`.
 - `S:N is held by ...` means another open chat has that name. Report the exact error. Do not pick another name.
 - Add `--replace` only to reclaim your own stale binding (for example after Claude `/clear` or a fork).
 - When join prints `handoff: PATH`, read that file before starting work.
@@ -77,7 +78,7 @@ TTT batches normal daemon notices per recipient. Mail can start a turn, queue be
 - Triage a busy mailbox without marking read: `ttt read --headers-only` or `ttt read --count`.
 - Close or reopen a thread: `ttt thread ID --close`, `--reopen`. Reply to a closed thread: `ttt reply ID --reopen -- '...'`.
 - Teammates of your session: `ttt teammate list` (`--all` for every session, `--offline` also shows
-  teammates without an active chat or pane).
+  `offline` and `left` teammates; STATUS says which).
 - Change your teammate name: `ttt teammate rename NEWNAME`.
 - Warning `could not wake NAME for ID` means the mail waits for their next prompt. It is not mail.
 
@@ -105,7 +106,8 @@ EOSP: stay joined so mail can wake you.
 3. Check for `left SESSION:NAME`, then end your turn without waiting for mail. If leave fails, report
    the error instead of claiming you left.
 
-Leave ends your bindings, not your chat or pane process. Your teammate name and mail stay.
+Leave ends your bindings, not your chat or pane process. Your teammate name and mail stay. A resumed chat
+does not rejoin after `ttt leave`; run `ttt join` again.
 
 ## tmux
 

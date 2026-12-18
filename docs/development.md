@@ -173,7 +173,10 @@ docker compose down
 
 The lab starts each TUI without the credentials of the other routes, so a native key never reaches the proxy and a
 selected credential that fails is reported as a failure, never replaced. A harness with no route fails; pick fewer
-with `TTT_LAB_HARNESSES`. Sign-in files reach `verify` only, through an untracked `compose.override.yaml` (Compose
+with `TTT_LAB_HARNESSES`, which takes any of `claude`, `codex`, `opencode`, `opencode-standalone` and `antigravity`
+(default: all). OpenCode runs every case twice: `opencode` uses the default background service (the shared-service
+path real users have, with its `service.json` registration), `opencode-standalone` runs `--standalone` (private
+server in the TUI, no registration). Sign-in files reach `verify` only, through an untracked `compose.override.yaml` (Compose
 loads it automatically), and are copied into the container's in-memory home, so token refreshes never touch the
 host copy. `dev` masks `docker/secrets/`, keys included. The same file holds `extra_hosts` for a proxy host your DNS does not resolve:
 
@@ -289,7 +292,7 @@ a window with no registered agent is an unknown target; mail queued before regis
    `packages/board/migrations/` with `drizzle-kit generate --dialect sqlite --schema ./src/schema.ts --out ./migrations --name NAME`
    (run from `packages/board`, in the verification container). Never edit a released migration. The
    `db:generate` script wipes the folder and rebuilds `initial`; do not use it for an upgrade.
-2. In `packages/board/src/database.ts`, bump `SCHEMA_VERSION` and `READER_VERSION` (now 8), set
+2. In `packages/board/src/database.ts`, bump `SCHEMA_VERSION` and `READER_VERSION` (now 10), set
    `SCHEMA_DIGEST` to the new migration's SHA-256 and keep the older digest in `MIGRATION_DIGESTS`. The
    store refuses to start when the packaged digests differ.
 3. The daemon applies the missing migrations to an older store on start, in one immediate transaction.

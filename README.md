@@ -145,7 +145,9 @@ docker compose up -d dev                              # local: checkout mounted 
 
 `verify` installs the packed CLI beside the latest Claude Code, Codex, OpenCode and Antigravity CLIs,
 then drives each real TUI in tmux: setup, join, notices, read and reply, mid-turn notices, native wake,
-urgent steer, `ttt tmux create`, leave and setup removal. Each harness signs in with your own OAuth file
+urgent steer, `ttt tmux create`, leave and setup removal. OpenCode runs in both server mode (the default
+background service) and `--standalone` mode; `TTT_LAB_HARNESSES` picks targets (`opencode` and
+`opencode-standalone` are separate). Each harness signs in with your own OAuth file
 (a Compose secret from the ignored `docker/secrets/`), a native key in `docker/secrets/lab.env` (copy `docker/lab.env.example`), or an
 optional proxy (not Antigravity), in that order; see [development](docs/development.md#dev-loop).
 It prints live progress, then each harness's route and one `PASS`, `FAIL step` or `n/a` line per case.
@@ -279,11 +281,16 @@ A Claude Code, Codex, OpenCode v2 or Antigravity CLI (`agy`) chat, or a plain sh
    Without `--replace`, join does not change the pane binding.
 3. A teammate holds one joined chat. The replaced chat gets no notices until it joins again. Claude
    `/clear` and forks start a new session ID, so run `ttt join --name NAME --replace` there.
-   A resumed chat rejoins by itself: when a chat opens (Claude and Codex `SessionStart`, the OpenCode TUI
-   showing a session, an Antigravity model call; agy fires no `SessionStart` on resume) and its binding had ended, TTT joins the same teammate again with a fresh wake route,
-   unless another chat holds that teammate now. Then the chat stays outside ttt.
+   A teammate is `online` (an active binding; OpenCode and Codex chats stay online while TTT can wake them),
+   `offline` (its chat ended without `ttt leave`: Claude `SessionEnd`, a closed pane, a reboot) or `left`
+   (`ttt leave`). A resumed chat of an `offline` teammate rejoins by itself, with a fresh wake route, when it
+   opens (Claude and Codex `SessionStart`, the OpenCode TUI showing a session) or at its next prompt hook
+   (agy fires no `SessionStart` on resume), as long as it is still that teammate's newest chat. A `left`
+   teammate comes back only through `ttt join`. Any other chat stays outside ttt: its first hook makes one
+   lookup and leaves an empty `wake/outside-HARNESS-CHAT` file, so later hooks return at once with no daemon
+   call. `ttt join` and a chat start remove that file.
 4. Before you close a chat, run `ttt leave [--handoff PATH]`. Its chat and pane bindings end, the pane
-   loses its `@ttt_agent` stamp, and the teammate keeps its name and mail. It prints `left S:N` (`left S:N (handoff PATH)` with `--handoff`).
+   loses its `@ttt_agent` stamp, and the teammate keeps its name and mail but is `left`. It prints `left S:N` (`left S:N (handoff PATH)` with `--handoff`).
    `PATH` must exist; TTT stores its absolute path and never reads the file. The next join that binds
    the teammate prints `handoff: PATH` once (`(missing)` when the file is gone). Claude Code's
    `SessionEnd` hook ends only the chat binding: the pane and the handoff stay.
@@ -317,7 +324,8 @@ Before each prompt the hook runs `ttt hook HARNESS`. The notice is at most 8,000
 `ttt: N unread for SESSION:TEAMMATE. Run: ttt read`, followed by thread IDs. The notice contains names,
 counts and IDs, not message subjects or bodies.
 A chat that has not joined sees nothing: an agent outside ttt gets no ttt text. The prompt hook never registers
-anyone or changes receipt states (a resumed chat's rejoin is the session hook's job). It exits 0 within 15 s.
+anyone or changes receipt states; its only join is the silent rejoin of an `offline` teammate (step 3 of
+[Join a chat](#join-a-chat)). It exits 0 within 15 s.
 On failure it prints one line to stderr.
 
 Setup configures three more Claude Code hooks. All take hook JSON on stdin. Setup sets a 20-second
@@ -493,7 +501,7 @@ Ways to check what happened to something you sent, or to look at another agent's
 | `ttt threads [--session S] [--state open\|closed\|stale] [--with NAME] [--op NAME] [--max N] [--json]` | Threads of the session, newest activity first, with state, message and unread counts, the original poster and participants. `stale` means no message for `staleMinutes`. `--with` filters by participant, `--op` by original poster. |
 | `ttt tmux capture TARGET [--lines N] [--raw] [--grep PATTERN] [--around PATTERN] [--context N]` | Last N lines of the agent's seat (the pane their name resolves to, never the focused one). TUI chrome (borders, spinners, padding) is cleaned; `--raw` skips the cleanup and keeps tmux line wrapping. `--grep` keeps matching lines. `--around` keeps matches plus N context lines each side (default 3). |
 | `ttt whoami` | Print `session:`, `name:`, `window:` and `pane:`. Registers an unbound pane; on that run the pane line reads `pane: %id (registered now as NAME: messages to that name land here)`. |
-| `ttt teammate list [--session S \| --all] [--offline] [--json]` | Teammates with an active pane or chat binding in your session (`--session S`: another one; `--all`: every session, with a `SESSION` column; `--offline`: also names with no seat): `NAME  HARNESS  WINDOW`. No row prints `no joined teammates; ttt teammate list --offline shows names with no seat`. HARNESS is the joined chat's kind, WINDOW the window of the teammate's live pane on this tmux server; else `-`. Without tmux, or with it disabled, WINDOW is `-`, never an error. `--json` prints `[{session,name,harness,window}]` with `null` for `-`. Read-only. |
+| `ttt teammate list [--session S \| --all] [--offline] [--json]` | `online` teammates (an active pane or chat binding) in your session (`--session S`: another one; `--all`: every session, with a `SESSION` column; `--offline`: also `offline` and `left` ones): `NAME  STATUS  HARNESS  WINDOW`. No row prints `no online teammates; ttt teammate list --offline shows offline and left ones`. STATUS is `online`, `offline` (chat ended without `ttt leave`) or `left`. HARNESS is the joined chat's kind, WINDOW the window of the teammate's live pane on this tmux server; else `-`. Without tmux, or with it disabled, WINDOW is `-`, never an error. `--json` prints `[{session,name,status,harness,window}]` with `null` for `-`. Read-only. |
 | `ttt teammate rename NEWNAME` | Rename yourself only. Your ID, mail, threads and bindings stay. If your teammate has a live pane on this tmux server (also when you rename from a joined chat), its stamp takes the new name, and its window too when the window carries the old name. Otherwise ttt makes no tmux call, prints `# no live tmux pane to update` and exits 0; a chat-only teammate never touches any pane. You cannot rename another teammate. Your previous name stays reserved: sending to it fails `RENAMED: OLD is now NEW (ID)` and sends nothing. A current or previous name of another teammate in the session fails `IDENTITY_CONFLICT`. You may take back your own previous name; after a second rename the oldest name is free. Renaming to your current name changes nothing. If the window rename fails after the commit, the rename stays and the error is reported. |
 | `ttt join [SESSION] [--name NAME] [--replace] [--harness claude\|codex\|opencode\|antigravity]` | Bind this chat to a teammate; see [Join a chat](#join-a-chat). Prints `joined as S:T` (`already joined as S:T` on a repeat). A plain shell with no chat ID also gets `export TTT_CHAT=<id>`. Several chat IDs without `--harness`: exit 2. |
 | `ttt leave [--handoff PATH]` | End this teammate's chat and pane bindings; see [Join a chat](#join-a-chat). Prints `left S:N`, plus `(handoff PATH)` with `--handoff`; the next join prints `handoff: PATH`. A missing `PATH`: exit 2. |

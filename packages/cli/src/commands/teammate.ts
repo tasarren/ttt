@@ -27,7 +27,8 @@ export const teammate: Handler = async(argv, ctx) => {
 }
 
 /**
- * `NAME  HARNESS  WINDOW` (SESSION first with `--all`) from the receipt-neutral directory. HARNESS is the active chat
+ * `NAME  STATUS  HARNESS  WINDOW` (SESSION first with `--all`) from the receipt-neutral directory. STATUS is `online`
+ * (an active binding), `offline` (bindings ended without `ttt leave`) or `left`. HARNESS is the active chat
  * kind, WINDOW the window of a tmux binding whose exact descriptor is live on this server; else `-`, never an error.
  */
 export async function listTeammates(argv: string[], binPath: string): Promise<void> {
@@ -48,19 +49,20 @@ async function list(ctx: Context, session: string | null, values: { all: boolean
   const found = await directoryOf(ctx, session)
   const windows = await liveWindows(ctx)
   const sessionName = new Map(found.sessions.map((item) => [item.id, item.name]))
-  // Default: teammates with an active binding; names kept only for history (no seat) need --offline.
+  // Default: online teammates (an active binding); --offline adds offline (binding ended) and left (`ttt leave`) ones.
   const seated = new Set(found.bindings.map((binding) => binding.teammateId))
   const rows = found.teammates.filter((item) => values.offline || seated.has(item.id)).map((item) => {
     const bindings = found.bindings.filter((binding) => binding.teammateId === item.id)
     const pane = bindings.find((binding) => binding.kind === "tmux")
     return { session: sessionName.get(item.sessionId) ?? "", name: item.name,
+      status: seated.has(item.id) ? "online" : item.left ? "left" : "offline",
       harness: bindings.find((binding) => binding.kind !== "tmux")?.kind ?? null,
       window: pane === undefined ? null : windows.get(pane.descriptor) ?? null }
   }).sort((a, b) => a.session.localeCompare(b.session) || a.name.localeCompare(b.name))
   if (values.json) { process.stdout.write(`${JSON.stringify(rows)}\n`); return }
-  if (rows.length === 0) { process.stdout.write("no joined teammates; ttt teammate list --offline shows names with no seat\n"); return }
-  const table = [[...values.all ? ["SESSION"] : [], "NAME", "HARNESS", "WINDOW"],
-    ...rows.map((row) => [...values.all ? [row.session] : [], row.name, row.harness ?? "-", row.window ?? "-"])]
+  if (rows.length === 0) { process.stdout.write("no online teammates; ttt teammate list --offline shows offline and left ones\n"); return }
+  const table = [[...values.all ? ["SESSION"] : [], "NAME", "STATUS", "HARNESS", "WINDOW"],
+    ...rows.map((row) => [...values.all ? [row.session] : [], row.name, row.status, row.harness ?? "-", row.window ?? "-"])]
   const widths = table[0]!.map((_, column) => Math.max(...table.map((row) => row[column]!.length)))
   process.stdout.write(`${table.map((row) => row.map((cell, column) => column === row.length - 1 ? cell : cell.padEnd(widths[column]!)).join("  ")).join("\n")}\n`)
 }

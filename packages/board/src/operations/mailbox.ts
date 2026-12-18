@@ -110,7 +110,7 @@ export class MailboxOperations {
       if (request.op === "leave") {
         // Never retained: a retry finds nothing left to release (`changed: false`).
         const { applied, actor } = this.registered(tx, request, claimed.registration, time)
-        const left = leaveTeammate(tx, actor, request.input.handoff, request.input.chat)
+        const left = leaveTeammate(tx, actor, request.input.handoff, request.input.chat, time)
         const result: RetainedResultV1 = { resultVersion: 1, op: "leave", kind: "snapshot", data: { actor: identity(tx, actor), ...left } }
         return committed(result, applied?.resolved ?? null, left.changed)
       }

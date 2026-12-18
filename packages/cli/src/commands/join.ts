@@ -17,7 +17,7 @@ import { opencodeFetch } from "../daemon/wake.ts"
 import { titleChat } from "../chat-title.ts"
 import { labelPane } from "../pane-label.ts"
 import { pickSession } from "../session-name.ts"
-import { callerEnv, wakePath } from "../settings.ts"
+import { callerEnv, outsideMarker, wakePath } from "../settings.ts"
 import type { Settings } from "../settings.ts"
 import { dispatch } from "./messages.ts"
 
@@ -80,6 +80,7 @@ export async function join(argv: string[], binPath: string): Promise<void> {
       }
       throw error
     }
+    await rm(outsideMarker(settings.home, chat.harness, chat.chat), { force: true })
     for (const id of data.changed ? replaced : []) {
       for (const file of [id, `${id}.fired`, `claude-${id}.title`]) await rm(wakePath(settings.home, file), { force: true })
     }

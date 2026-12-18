@@ -78,6 +78,8 @@ export const teammates = sqliteTable("teammates", {
   previousNameKey: text("previous_name_key"),
   /** v0.2.4: absolute path `ttt leave --handoff` stored for the next join; the text is never read. */
   handoffPath: text("handoff_path"),
+  /** v0.2.4: when `ttt leave` ran; any join clears it. Set: `left` (no auto-rejoin); unset with no binding: `offline`. */
+  leftAt: text("left_at"),
 }, (t) => [
   unique("teammates_session_name_key").on(t.sessionId, t.nameKey),
   check("teammates_key", present(t.id)),

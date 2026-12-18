@@ -113,6 +113,12 @@ export function wakePath(home: string, file = ""): string {
   return join(home, "wake", file)
 }
 
+/** Empty file: this chat is outside ttt; its hooks stay silent with no daemon call until a join or a chat start. */
+// ponytail: markers are never pruned (one empty file per outside chat); prune at daemon start if the folder grows.
+export function outsideMarker(home: string, harness: string, chat: string): string {
+  return wakePath(home, `outside-${harness}-${chat}`)
+}
+
 export function daemonHome(env: NodeJS.ProcessEnv = process.env): string {
   return env["TTT_HOME"] ?? join(homedir(), ".ttt")
 }

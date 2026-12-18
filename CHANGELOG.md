@@ -24,6 +24,10 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
   session) unless another chat holds that teammate. `ttt setup codex` adds a `SessionStart` hook;
   the OpenCode plugin gains a TUI part.
 - A resumed Antigravity chat rejoins its old teammate at its first model call (agy has no resume hook).
+- Teammates are `online`, `offline` (chat ended without `ttt leave`) or `left` (`ttt leave`); `ttt teammate list`
+  shows a STATUS column. Only an `offline` teammate rejoins by itself, from its newest chat, at chat start or the
+  next prompt hook; a `left` one needs `ttt join`. A chat outside ttt costs one lookup, then its hooks return
+  without a daemon call. Schema 10.
 - Prompt hooks say nothing to a chat that has not joined: the per-prompt `ttt: this <harness> chat has not joined a
   teammate` reminder is gone. Agents join when their instructions or the owner ask them to.
 

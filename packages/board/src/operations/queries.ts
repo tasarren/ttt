@@ -20,7 +20,7 @@ const QueryName = { Peek: "peek", Inbox: "inbox", Status: "status", Thread: "thr
 type QueryName = (typeof QueryName)[keyof typeof QueryName]
 /** Receipt-neutral identity directory: names and IDs only, never a body or a receipt transition. */
 type DirectorySessionV1 = { id: string; name: string; key: string }
-type DirectoryTeammateV1 = { id: string; sessionId: string; name: string; key: string; origin: string; previousName: string | null }
+type DirectoryTeammateV1 = { id: string; sessionId: string; name: string; key: string; origin: string; previousName: string | null; left: boolean }
 type DirectoryBindingV1 = { id: string; teammateId: string; kind: string; descriptor: string }
 export type DirectoryDataV1 = {
   sessions: DirectorySessionV1[]
@@ -54,7 +54,11 @@ type ObservedData =
   | { op: "ack-check"; data: { actor: IdentityViewV1; messageId: string; sender: IdentityViewV1; owed: boolean } }
   /** Newest open thread where `actor` still has an unread, unexpired receipt to any of `targets`. */
   | { op: "overlap"; data: { threadId: string | null } }
-  /** The teammate of the chat's newest binding, active or ended; null when the chat never joined. */
+  /**
+   * The chat's teammate: its active one (`active`), else the one it had while that teammate is `offline` (not
+   * `left`) and this chat is still its newest chat binding. Null: the chat is outside ttt (never joined, the
+   * teammate left, or a newer chat took it).
+   */
   | { op: "last-chat"; data: { teammate: IdentityViewV1 | null; active: boolean } }
 export type ObservedResultV1 = ObservedData & { queryVersion: 1; kind: "snapshot" | "body-refs" }
 type OrderedMessage = { id: string; created_at: string; seq: number; body_bytes: number }
@@ -255,9 +259,9 @@ export function decodeObserved(value: unknown, query: QueryV1): ObservedResultV1
       }), (item) => item.id)
       const teammateIds = new Set<string>()
       const teammates = unique(array(d["teammates"], (value) => {
-        const item = parseObject(value, ["id", "sessionId", "name", "key", "origin", "previousName"])
+        const item = parseObject(value, ["id", "sessionId", "name", "key", "origin", "previousName", "left"])
         const teammate = { id: uuid(item["id"]), sessionId: uuid(item["sessionId"]), name: text(item["name"]), key: text(item["key"]), origin: text(item["origin"]),
-          previousName: nullable(item["previousName"], text) }
+          previousName: nullable(item["previousName"], text), left: boolean(item["left"]) }
         if (!sessions.some((session) => session.id === teammate.sessionId)) fail(OperationCode.InvalidRequest, "teammate outside the directory")
         teammateIds.add(teammate.id)
         return teammate
@@ -331,11 +335,14 @@ export function querySnapshot(tx: BoardTransaction, query: QueryV1, now: string,
   }
 }
 
-/** The newest binding of one chat, so a resumed chat can rejoin the teammate it had. */
+/** The newest binding of one chat, so a resumed chat can rejoin the teammate it had (see the result type). */
 function lastChat(tx: BoardTransaction, query: Extract<QueryV1, { op: "last-chat" }>): ObservedResultV1 {
+  // Only the chat's newest binding counts: an older teammate of a chat that later joined another never comes back.
   const row = tx.get<{ teammate_id: string; session_id: string; active: number }>(sql`select b.teammate_id, t.session_id, b.active
-    from runtime_bindings b join teammates t on t.id = b.teammate_id
-    where b.kind = ${query.input.kind} and b.descriptor = ${query.input.descriptor} order by b.active desc, b.created_at desc limit 1`)
+    from (select * from runtime_bindings where kind = ${query.input.kind} and descriptor = ${query.input.descriptor}
+      order by active desc, created_at desc limit 1) b join teammates t on t.id = b.teammate_id
+    where b.active = 1 or (t.left_at is null
+      and not exists (select 1 from runtime_bindings n where n.teammate_id = b.teammate_id and n.kind <> 'tmux' and n.created_at > b.created_at))`)
   const output: ObservedResultV1 = { queryVersion: 1, op: QueryName.LastChat, kind: "snapshot", data: {
     teammate: row === undefined ? null : identity(tx, { sessionId: row.session_id, teammateId: row.teammate_id }), active: row?.active === 1 } }
   fitResult(output, query.incarnation, null)
@@ -467,9 +474,9 @@ function directory(tx: BoardTransaction, query: Extract<QueryV1, { op: "director
   const sessions = tx.all<{ id: string; name: string; name_key: string }>(key === null
     ? sql`select id, name, name_key from sessions order by name_key`
     : sql`select id, name, name_key from sessions where name_key = ${key} order by name_key`)
-  const teammates = tx.all<{ id: string; session_id: string; name: string; name_key: string; origin: string; previous_name: string | null }>(key === null
-    ? sql`select id, session_id, name, name_key, origin, previous_name from teammates order by session_id, name_key`
-    : sql`select t.id, t.session_id, t.name, t.name_key, t.origin, t.previous_name from teammates t join sessions s on s.id = t.session_id
+  const teammates = tx.all<{ id: string; session_id: string; name: string; name_key: string; origin: string; previous_name: string | null; left_at: string | null }>(key === null
+    ? sql`select id, session_id, name, name_key, origin, previous_name, left_at from teammates order by session_id, name_key`
+    : sql`select t.id, t.session_id, t.name, t.name_key, t.origin, t.previous_name, t.left_at from teammates t join sessions s on s.id = t.session_id
       where s.name_key = ${key} order by t.name_key`)
   const allowed = new Set(teammates.map((teammate) => teammate.id))
   const bindings = tx.all<{ id: string; teammate_id: string; kind: string; descriptor: string }>(
@@ -482,7 +489,7 @@ function directory(tx: BoardTransaction, query: Extract<QueryV1, { op: "director
   ).filter((row) => allowed.has(row.recipient_id))
   const output: ObservedResultV1 = { queryVersion: 1, op: QueryName.Directory, kind: "snapshot", data: {
     sessions: sessions.map((session) => ({ id: session.id, name: session.name, key: session.name_key })),
-    teammates: teammates.map((teammate) => ({ id: teammate.id, sessionId: teammate.session_id, name: teammate.name, key: teammate.name_key, origin: teammate.origin, previousName: teammate.previous_name })),
+    teammates: teammates.map((teammate) => ({ id: teammate.id, sessionId: teammate.session_id, name: teammate.name, key: teammate.name_key, origin: teammate.origin, previousName: teammate.previous_name, left: teammate.left_at !== null })),
     bindings: bindings.map((binding) => ({ id: binding.id, teammateId: binding.teammate_id, kind: binding.kind, descriptor: binding.descriptor })),
     unread: unread.map((row) => ({ teammateId: row.recipient_id, count: sequence(row.total) })),
   } }

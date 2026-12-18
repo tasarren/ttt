@@ -10,10 +10,10 @@ import { deliveries, idleStreaks, importLedger, layouts, mailboxSequences, messa
 import { array, canonicalJson, choice, digest, messageId, nullable, parseObject, sequence, stamp, text, unique, uuid } from "./operations/boundary.ts"
 import { NAME_RE, UUID_RE } from "./model.ts"
 
-export const SCHEMA_VERSION = 9
-export const READER_VERSION = 9
+export const SCHEMA_VERSION = 10
+export const READER_VERSION = 10
 /** SHA-256 of the newest packaged migration.sql. Schema version N has applied migrations 1..N in order. */
-export const SCHEMA_DIGEST = "bddb2f5b65e7bee956f42bda334eb70c772daa0ffbb1161a99d1c47a96f0a945"
+export const SCHEMA_DIGEST = "f6b0a65e1e7dac5634506f26fc6d13a2eae7692efbccf164e039bb0e35844c76"
 /** Per schema version, the SHA-256 of the migration that produced it. Never edit a released migration. */
 const MIGRATION_DIGESTS = [
   "2af4615e859cce8422fcd6bd228543f1f0e670042f500660705c2a7d086683c7",
@@ -24,6 +24,7 @@ const MIGRATION_DIGESTS = [
   "3fc20a83c6b5ddc6bb92b1dfe75e6e00ad2136c1972a69e6cbfdc87c10102176",
   "08718e012ae2868b87abec9442ba10b360791ce5130529ff41120f601bf4fac5",
   "25ae286513000b98b98e95827f9115858a45af9fb158bf8d3cbb43454f581571",
+  "bddb2f5b65e7bee956f42bda334eb70c772daa0ffbb1161a99d1c47a96f0a945",
   SCHEMA_DIGEST,
 ] as const
 const BUSY_TIMEOUT_MS = 5000

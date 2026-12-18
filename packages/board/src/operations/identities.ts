@@ -226,9 +226,10 @@ function resolveRegistration(tx: BoardTransaction, claim: RegistrationClaimV1, n
   } else {
     const allocated = allocateName(tx, session.id, claim.teammate)
     teammate = { id: randomUUID(), sessionId: session.id, name: allocated.name, nameKey: allocated.name.toLowerCase(), origin: "tmux", createdAt: now,
-      previousName: null, previousNameKey: null, handoffPath: null }
+      previousName: null, previousNameKey: null, handoffPath: null, leftAt: null }
     tx.insert(teammates).values(teammate).run()
   }
+  tx.update(teammates).set({ leftAt: null }).where(and(eq(teammates.id, teammate.id), sql`${teammates.leftAt} is not null`)).run()
   tx.insert(runtimeBindings).values({
     id: randomUUID(), teammateId: teammate.id, kind: RuntimeBindingKind.Tmux,
     descriptor: paneDescriptor(claim.evidence), active: true, createdAt: now,
@@ -285,7 +286,7 @@ export function joinNative(tx: BoardTransaction, input: { session: string; teamm
   if (teammate === undefined) {
     if (takenNames(tx, session.id).has(input.teammate.toLowerCase())) fail(OperationCode.IdentityConflict, `${input.teammate} is reserved as a previous name`)
     teammate = { id: randomUUID(), sessionId: session.id, name: input.teammate, nameKey: input.teammate.toLowerCase(), origin: "native", createdAt: now,
-      previousName: null, previousNameKey: null, handoffPath: null }
+      previousName: null, previousNameKey: null, handoffPath: null, leftAt: null }
     tx.insert(teammates).values(teammate).run()
   }
   const actor = { sessionId: session.id, teammateId: teammate.id }
@@ -304,6 +305,7 @@ export function joinNative(tx: BoardTransaction, input: { session: string; teamm
   for (const old of [mine, held]) if (old !== undefined) tx.update(runtimeBindings).set({ active: false }).where(eq(runtimeBindings.id, old.id)).run()
   const bindingId = randomUUID()
   tx.insert(runtimeBindings).values({ id: bindingId, teammateId: teammate.id, kind: input.harness, descriptor: input.chat, active: true, createdAt: now, route: input.route, bootId: input.bootId }).run()
+  if (teammate.leftAt !== null) tx.update(teammates).set({ leftAt: null }).where(eq(teammates.id, teammate.id)).run()
   return { actor, bindingId, changed: true, routed: true }
 }
 
@@ -315,15 +317,17 @@ export function takeHandoff(tx: BoardTransaction, actor: ActorRef): string | nul
 }
 
 /**
- * `ttt leave`: the teammate's chat and pane bindings end and `handoff` is stored; teammate, mail and name stay.
- * With `chat` (a chat-end hook) only that chat's binding ends and no handoff changes. Returns the released panes.
+ * `ttt leave`: the teammate's chat and pane bindings end, `handoff` is stored and the teammate is `left` (`left_at`),
+ * so no chat rejoins it by itself; teammate, mail and name stay. With `chat` (a chat-end hook) only that chat's
+ * binding ends: the teammate is `offline`, no handoff changes. Returns the released panes.
  */
-export function leaveTeammate(tx: BoardTransaction, actor: ActorRef, handoff: string | null, chat: string | null): { panes: string[]; changed: boolean } {
+export function leaveTeammate(tx: BoardTransaction, actor: ActorRef, handoff: string | null, chat: string | null, now: string): { panes: string[]; changed: boolean } {
   const released = tx.update(runtimeBindings).set({ active: false }).where(and(eq(runtimeBindings.active, true), eq(runtimeBindings.teammateId, actor.teammateId),
     chat === null ? undefined : and(ne(runtimeBindings.kind, RuntimeBindingKind.Tmux), eq(runtimeBindings.descriptor, chat))))
     .returning({ kind: runtimeBindings.kind, descriptor: runtimeBindings.descriptor }).all()
-  const stored = chat === null && teammateById(tx, actor.teammateId)?.handoffPath !== handoff
-  if (stored) tx.update(teammates).set({ handoffPath: handoff }).where(eq(teammates.id, actor.teammateId)).run()
+  const before = teammateById(tx, actor.teammateId)
+  const stored = chat === null && (before?.handoffPath !== handoff || before.leftAt === null)
+  if (stored) tx.update(teammates).set({ handoffPath: handoff, leftAt: now }).where(eq(teammates.id, actor.teammateId)).run()
   return { panes: released.filter((row) => row.kind === RuntimeBindingKind.Tmux).map((row) => row.descriptor), changed: released.length > 0 || stored }
 }
 
@@ -340,6 +344,7 @@ export function joinPane(tx: BoardTransaction, claim: RegistrationClaimV1, actor
   tx.update(runtimeBindings).set({ active: false }).where(and(eq(runtimeBindings.active, true), eq(runtimeBindings.kind, RuntimeBindingKind.Tmux),
     sql`(${runtimeBindings.descriptor} = ${descriptor} or ${runtimeBindings.teammateId} = ${actor.teammateId})`)).run()
   tx.insert(runtimeBindings).values({ id: randomUUID(), teammateId: actor.teammateId, kind: RuntimeBindingKind.Tmux, descriptor, active: true, createdAt: now }).run()
+  tx.update(teammates).set({ leftAt: null }).where(and(eq(teammates.id, actor.teammateId), sql`${teammates.leftAt} is not null`)).run()
   return true
 }
 

@@ -10,7 +10,7 @@ import { text } from "node:stream/consumers"
 import { chatTitle, claudeTitleMarker } from "../chat-title.ts"
 import { boundTeammate, chatSeat, directoryOf, query, seatContext, withBase } from "../context.ts"
 import { loadClientSettings } from "../daemon/start.ts"
-import { callerEnv, daemonHome, wakePath } from "../settings.ts"
+import { callerEnv, daemonHome, outsideMarker, wakePath } from "../settings.ts"
 import { ChatEvent, chatSession, resumeChat } from "./chat-session.ts"
 import { wakeWarnings } from "./inbox.ts"
 import { errorMessage } from "../cli-error.ts"
@@ -68,7 +68,7 @@ export async function hook(argv: string[], binPath: string): Promise<void> {
     if (mode === "--wake") {
       // The trigger's removal (a replaced join) also changes the file; only a write wakes.
       if (trigger === "" || input.file !== trigger || input.event === "unlink") return
-      const found = await notice(String(harness), chat, binPath, false)
+      const found = await notice(String(harness), chat, binPath, false, false)
       if (found === "") return
       await writeFile(`${trigger}.fired`, `${new Date().toISOString()}\n`)
       process.stderr.write(found)
@@ -80,7 +80,7 @@ export async function hook(argv: string[], binPath: string): Promise<void> {
       process.stdout.write(`${JSON.stringify(NAME_RE.test(chat) ? await antigravity(input, chat, binPath) : {})}\n`)
       return
     }
-    const found = await notice(String(harness), chat, binPath, true)
+    const found = await notice(String(harness), chat, binPath, true, true)
     const title = harness === "claude" && NAME_RE.test(chat) ? await claudeTitle(chat, input.sessionTitle) : undefined
     // A title needs hook JSON; the notice then rides along as `additionalContext`, the same text plain stdout adds.
     if (title !== undefined) process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", sessionTitle: title, ...found === "" ? {} : { additionalContext: found } } })}\n`)
@@ -91,24 +91,18 @@ export async function hook(argv: string[], binPath: string): Promise<void> {
 }
 
 /**
- * `resumeChat` with no pane label, for a prompt-path hook. A chat that never joined costs one `last-chat` read.
- * ponytail: a teammate held by another chat makes every model call of this chat retry one refused join.
- */
-async function rejoinOnly(harness: ChatKind, chat: string, binPath: string): Promise<void> {
-  if (!existsSync(join(callerEnv().home, "ttt.sqlite"))) return
-  const client = await loadClientSettings(callerEnv(), binPath)
-  await withBase(client, new Tmux(client.settings.tmux), binPath, async(ctx) => { await resumeChat(ctx, harness, chat) })
-}
-
-/**
  * The caller's notice; "" when there is nothing to say, including for a chat or pane outside ttt. With `prompt`, the
- * notice also carries the caller's sender warnings.
+ * notice also carries the caller's sender warnings. With `rejoin`, an unbound chat gets one `last-chat` lookup: an
+ * `offline` teammate rejoins silently (no tmux call), anything else leaves the outside marker, so every later hook
+ * of that chat returns at the `existsSync` check with no daemon call. `ttt join` and a chat start remove the marker.
  */
-async function notice(harness: string, chat: string, binPath: string, prompt: boolean): Promise<string> {
+async function notice(harness: string, chat: string, binPath: string, prompt: boolean, rejoin: boolean): Promise<string> {
   const env = callerEnv()
   // A home without a store holds no caller; never start the daemon just to learn that.
   if (!existsSync(join(env.home, "ttt.sqlite"))) return ""
   if (chat === "" && env.currentPane === undefined) return ""
+  const outside = NAME_RE.test(chat) ? outsideMarker(env.home, harness, chat) : ""
+  if (outside !== "" && existsSync(outside)) return ""
   const client = await loadClientSettings(env, binPath)
   const { settings } = client
   const tmux = new Tmux(settings.tmux)
@@ -116,11 +110,20 @@ async function notice(harness: string, chat: string, binPath: string, prompt: bo
   const seat = chat === "" && settings.tmux.enabled ? await tmux.identity.detect(settings.currentPane).catch(() => null) : null
   if (seat === null && chat === "") return ""
   return withBase(client, tmux, binPath, async(ctx) => {
-    const found = await directoryOf(ctx, null)
+    let found = await directoryOf(ctx, null)
     const held = seat === null ? undefined : boundTeammate((await seatContext(client, tmux, binPath, seat, seat.windowName)).claim!, found)
-    const binding = seat === null
+    let binding = seat === null
       ? chatSeat(found, harness, chat)
       : found.bindings.find((item) => item.teammateId === held?.id && item.kind === "tmux")
+    if (binding === undefined && rejoin && outside !== "" && (CHAT_KINDS as readonly string[]).includes(harness)) {
+      if (await resumeChat(ctx, harness as ChatKind, chat) === null) {
+        await mkdir(wakePath(env.home), { recursive: true })
+        await writeFile(outside, "")
+        return ""
+      }
+      found = await directoryOf(ctx, null)
+      binding = chatSeat(found, harness, chat)
+    }
     if (binding === undefined) return ""
     const { bindings: [result] } = await query<NoticesData>(ctx, { op: "notices", input: { bindings: [binding.id], max: NOTICE_THREADS } })
     const active = result?.state === "active" ? result : undefined
@@ -151,11 +154,9 @@ async function antigravity(input: ReturnType<typeof hookInput>, chat: string, bi
   const stop = input.hookEventName === "Stop"
   const idle = join(folder, `antigravity-${chat}.idle`)
   if (!stop) await rm(idle, { force: true })
+  // agy fires no SessionStart on resume: a main-chat model call rejoins an offline teammate (subagent calls never do).
   const main = !stop && input.lastUserInput !== ""
-  // agy fires no SessionStart on resume: a main-chat model call first rejoins the chat's old teammate when its binding
-  // ended. Prompt path, so no tmux call (no pane label).
-  if (main) await rejoinOnly("antigravity", chat, binPath)
-  const found = await notice("antigravity", chat, binPath, main)
+  const found = await notice("antigravity", chat, binPath, main, main)
   const last = join(folder, `antigravity-${chat}.last`)
   if (found === "") await rm(last, { force: true })
   const hash = createHash("sha256").update(found).digest("hex")
@@ -178,6 +179,8 @@ async function antigravity(input: ReturnType<typeof hookInput>, chat: string, bi
 async function chatEvent(harness: string, chat: string, event: ChatEvent, title: unknown, binPath: string): Promise<void> {
   const env = callerEnv()
   if (!NAME_RE.test(chat) || !(CHAT_KINDS as readonly string[]).includes(harness) || !existsSync(join(env.home, "ttt.sqlite"))) return
+  // A chat start gets one fresh lookup: the chat may have joined, or been resumed, since its marker was written.
+  if (event === ChatEvent.Start) await rm(outsideMarker(env.home, harness, chat), { force: true })
   const client = await loadClientSettings(env, binPath)
   const tmux = new Tmux(client.settings.tmux)
   await withBase(client, tmux, binPath, async(ctx) => {
@@ -235,3 +238,4 @@ function noticeLabel(actor: { session: string; teammate: string }): string {
   const label = `${actor.session}:${actor.teammate}`
   return label.length > LABEL_CHARS ? `${label.slice(0, LABEL_CHARS - 3)}...` : label
 }
+
