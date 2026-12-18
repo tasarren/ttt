@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite"
 import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
 
-import { MESSAGE_OPTIONS, parseCommandArgs, readMessagePayload, splitAtTerminator } from "@ttt/core"
+import { readMessagePayload } from "@ttt/core"
 import { COMMAND_USAGE } from "../src/commands/usage.ts"
 import { dispose, seededHome, ttt as daemonTtt, tttAs } from "./fixtures/daemon.ts"
 
@@ -42,10 +42,13 @@ test("every root command and nested tmux verb answers --help locally without a r
   // commands are unknown; a caller with no pane or chat refuses before any store exists.
   await assert.rejects(cli(home, {}, "config", "validate"), refused(2, /config\.jsonc: .* at offset/))
   for (const removed of [["broadcast", "B"], ["inbox"], ["B", "--", "x"]]) await assert.rejects(cli(home, {}, ...removed), refused(2, /unknown command/))
-  await assert.rejects(cli(await scratch(), {}, "send", "B", "--", "x"), refused(2, /ttt needs a registered tmux pane or a joined chat/))
+  // `-- --help` is body data, not a help request: the send reaches caller resolution.
+  for (const body of ["x", "--help"]) {
+    await assert.rejects(cli(await scratch(), {}, "send", "B", "--", body), refused(2, /ttt needs a registered tmux pane or a joined chat/))
+  }
+  await assert.rejects(cli(home, {}, "send", "--bogus", "B"), refused(2, /unknown option/))
   assert.deepEqual((await readdir(home)).sort(), before, "help and refusals write nothing")
-  assert.deepEqual(splitAtTerminator(["B", "--", "--help"]), { head: ["B"], body: ["--help"] }, "send treats -- --help as body data")
-  assert.equal((await readMessagePayload(parseCommandArgs([], MESSAGE_OPTIONS).values, ["--help"])).body, "--help")
+  assert.equal((await readMessagePayload({ reply: true }, ["--help"])).body, "--help")
 })
 
 const CAROL = "00000000-0000-4000-8000-000000000004"

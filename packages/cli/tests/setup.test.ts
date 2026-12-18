@@ -8,7 +8,7 @@ import { afterAll, test } from "vitest"
 
 import { CliError } from "@ttt/core"
 import type { SetupPaths } from "@ttt/core"
-import { setup } from "@ttt/harnesses"
+import { HarnessSetup } from "@ttt/harnesses"
 
 const ROOTS: string[] = []
 afterAll(async() => { for (const root of ROOTS) await rm(root, { recursive: true, force: true }) })
@@ -48,7 +48,7 @@ async function run(paths: SetupPaths, ...args: string[]): Promise<{ code: number
   const write = process.stdout.write.bind(process.stdout)
   process.stdout.write = (chunk: string | Uint8Array) => { chunks.push(String(chunk)); return true }
   try {
-    await setup(args, paths, join(paths.home, ".ttt"))
+    await new HarnessSetup().run(args, paths, join(paths.home, ".ttt"))
     return { code: 0, out: chunks.join("") }
   } catch(error) {
     if (!(error instanceof CliError)) throw error

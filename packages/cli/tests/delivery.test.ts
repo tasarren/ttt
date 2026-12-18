@@ -14,8 +14,9 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
 
-import { MailboxOperations, canonicalJson, openWriter } from "@ttt/board"
-import { ModuleRegistry } from "@ttt/core"
+import { MailboxScheduler } from "@ttt/board"
+import { EngineStore } from "@ttt/engine"
+import { ModuleRegistry, canonicalJson } from "@ttt/core"
 import { ClosedPaneSweep } from "@ttt/daemon"
 import { createHarnessesModule } from "@ttt/harnesses"
 import { DEFAULT_TMUX_OPTIONS, Tmux, createRunner, createTmuxModule } from "@ttt/tmux"
@@ -89,8 +90,8 @@ async function post(home: string, store: Store, input: object = {}, from = BOB, 
 test("T5 sweep: a closed pane or agy chat with no mail due loses its binding; the chat binding and live seats stay", async() => {
   const { home } = await seededHome()
   const { tmux, a, b } = await twinServer("sweep")
-  const writer = openWriter(join(home, "ttt.sqlite"))
-  const mail = new MailboxOperations(writer, { configRevision: "a".repeat(64) })
+  const writer = new EngineStore(join(home, "ttt.sqlite")).openWriter()
+  const mail = new MailboxScheduler(writer, { configRevision: "a".repeat(64) })
   const registry = new ModuleRegistry()
   registry.add(createTmuxModule({ tmux: options }))
   registry.add(createHarnessesModule({ antigravityPresenceDir: join(home, "presence") }))

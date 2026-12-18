@@ -24,6 +24,9 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 
 - `tmux.enabled` defaults to `"auto"` instead of `true`.
 - The source is split into nine internal packages; the published package and the `ttt` command are unchanged.
+- Command-line parsing uses `commander`. Unknown options and missing values exit 2 as before; error wording may differ.
+- `config.schema.json` describes the `remote` section and matches the daemon's checks: `remote.token` is required
+  when `remote.enabled` is true, and `remote.tls` needs both `cert` and `key`.
 
 - Short IDs: thread `T20261217-4` (UTC day, counter across the home), message `T20261217-4.3`. All output shows
   them; every command also takes the old `ttt-...` IDs. Existing threads and messages get theirs on upgrade.

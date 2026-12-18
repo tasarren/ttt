@@ -1,4 +1,10 @@
+import { z } from "zod"
+
 import { NAME_RE, OWNER, OperationCode, OperationError, SHORT_ID_RE, UUID_RE } from "@ttt/core"
+
+const MESSAGE_ID_RE = /^ttt-\d{8}-\d{6}-[0-9a-f]{8}$/
+const DIGEST_RE = /^[0-9a-f]{64}$/
+const ISO_YEAR_PREFIX_RE = /^\d{4}-/
 
 export function fail(code: OperationCode, message?: string, detail?: unknown): never {
   throw new OperationError(code, message, detail === undefined ? undefined : { detail })
@@ -13,59 +19,129 @@ export function parseJson(value: unknown): unknown {
   }
 }
 
+function issueOperationCode(issue: z.core.$ZodIssue | undefined): OperationCode {
+  if (issue === undefined) return OperationCode.InvalidRequest
+  if (issue.code === "unrecognized_keys") return OperationCode.UnknownField
+  if (issue.code === "custom" && issue.params !== undefined) {
+    const tagged = issue.params["operationCode"]
+    if (typeof tagged === "string" && Object.values(OperationCode).some((known) => known === tagged)) {
+      return tagged as OperationCode
+    }
+  }
+  return OperationCode.InvalidRequest
+}
+
+/**
+ * Parse unknown input against a Zod schema and map any failure into an `OperationError`
+ * while preserving exact operation codes (`UNKNOWN_FIELD`, `INVALID_UTF8`, `BODY_TOO_LARGE`, etc.).
+ */
+export function parseWithOperationError<T>(schema: z.ZodType<T>, value: unknown): T {
+  const result = schema.safeParse(value)
+  if (result.success) return result.data
+  const firstIssue = result.error.issues[0]
+  const code = issueOperationCode(firstIssue)
+  fail(code, firstIssue?.message)
+}
+
+export const wellFormedTextSchema = z
+  .string({ error: "expected text" })
+  .superRefine((rawText, context) => {
+    if (!rawText.isWellFormed()) {
+      context.addIssue({
+        code: "custom",
+        message: "invalid UTF-8",
+        params: { operationCode: OperationCode.InvalidUtf8 },
+      })
+    }
+  })
+
+export const uuidSchema = wellFormedTextSchema.refine((rawText) => UUID_RE.test(rawText), {
+  message: "invalid UUID",
+})
+
+export const messageIdSchema = wellFormedTextSchema.refine((rawText) => MESSAGE_ID_RE.test(rawText), {
+  message: "invalid message ID",
+})
+
+export const anyIdSchema = wellFormedTextSchema.refine(
+  (rawText) => SHORT_ID_RE.test(rawText) || MESSAGE_ID_RE.test(rawText),
+  { message: "invalid message ID" },
+)
+
+export const isoStampSchema = wellFormedTextSchema.refine((rawText) => {
+  const parsedDate = new Date(rawText)
+  return ISO_YEAR_PREFIX_RE.test(rawText) && !Number.isNaN(parsedDate.getTime()) && parsedDate.toISOString() === rawText
+}, { message: "invalid timestamp" })
+
+export const digestSchema = wellFormedTextSchema.refine((rawText) => DIGEST_RE.test(rawText), {
+  message: "invalid digest",
+})
+
+export const nameSchema = wellFormedTextSchema.refine((rawText) => NAME_RE.test(rawText), {
+  message: "invalid name",
+})
+
+export const newNameSchema = nameSchema.refine((rawText) => rawText.toLowerCase() !== OWNER, {
+  message: "owner is reserved",
+})
+
+export function safeIntSchema(min = 0, max = Number.MAX_SAFE_INTEGER): z.ZodNumber {
+  return z
+    .number({ error: "invalid integer" })
+    .refine((numericValue) => Number.isSafeInteger(numericValue) && numericValue >= min && numericValue <= max, {
+      message: "invalid integer",
+    })
+}
+
+const PlainObjectSchema = z.record(z.string(), z.unknown())
+
 export function parseObject(value: unknown, keys: readonly string[]): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) fail(OperationCode.InvalidRequest, "expected object")
-  const object = value as Record<string, unknown>
-  if (Object.keys(object).some((key) => !keys.includes(key))) fail(OperationCode.UnknownField)
-  if (keys.some((key) => !Object.hasOwn(object, key))) fail(OperationCode.InvalidRequest, "missing field")
-  return object
+  const parsed = PlainObjectSchema.safeParse(value)
+  if (!parsed.success) fail(OperationCode.InvalidRequest, "expected object")
+  const objectRecord = parsed.data
+  const presentKeys = new Set(Object.keys(objectRecord))
+  for (const presentKey of presentKeys) {
+    if (!keys.includes(presentKey)) fail(OperationCode.UnknownField)
+  }
+  for (const requiredKey of keys) {
+    if (!presentKeys.has(requiredKey)) fail(OperationCode.InvalidRequest, "missing field")
+  }
+  return objectRecord
 }
 
 export function text(value: unknown): string {
-  if (typeof value !== "string") fail(OperationCode.InvalidRequest, "expected text")
-  if (!value.isWellFormed()) fail(OperationCode.InvalidUtf8)
-  return value
+  return parseWithOperationError(wellFormedTextSchema, value)
 }
 
 export function uuid(value: unknown): string {
-  const result = text(value)
-  if (!UUID_RE.test(result)) fail(OperationCode.InvalidRequest, "invalid UUID")
-  return result
+  return parseWithOperationError(uuidSchema, value)
 }
 
 export function messageId(value: unknown): string {
-  const result = text(value)
-  if (!/^ttt-\d{8}-\d{6}-[0-9a-f]{8}$/.test(result)) fail(OperationCode.InvalidRequest, "invalid message ID")
-  return result
+  return parseWithOperationError(messageIdSchema, value)
 }
 
 /** A message or thread ID a caller typed: the stored `ttt-...` form or the short form. */
 export function anyId(value: unknown): string {
-  const result = text(value)
-  return SHORT_ID_RE.test(result) ? result : messageId(result)
+  return parseWithOperationError(anyIdSchema, value)
 }
 
 export function stamp(value: unknown): string {
-  const result = text(value)
-  const date = new Date(result)
-  if (!/^\d{4}-/.test(result) || Number.isNaN(date.getTime()) || date.toISOString() !== result) fail(OperationCode.InvalidRequest, "invalid timestamp")
-  return result
+  return parseWithOperationError(isoStampSchema, value)
 }
 
 export function sequence(value: unknown, min = 0, max = Number.MAX_SAFE_INTEGER): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) fail(OperationCode.InvalidRequest, "invalid integer")
-  return value
+  return parseWithOperationError(safeIntSchema(min, max), value)
 }
 
 export function boolean(value: unknown): boolean {
-  if (typeof value !== "boolean") fail(OperationCode.InvalidRequest, "expected boolean")
-  return value
+  return parseWithOperationError(z.boolean({ error: "expected boolean" }), value)
 }
 
 export function choice<const T extends readonly string[]>(value: unknown, choices: T): T[number] {
-  const result = text(value)
-  if (!choices.includes(result)) fail(OperationCode.InvalidRequest, "unknown variant")
-  return result
+  const parsedText = text(value)
+  if (!choices.includes(parsedText)) fail(OperationCode.InvalidRequest, "unknown variant")
+  return parsedText
 }
 
 export function nullable<T>(value: unknown, decode: (item: unknown) => T): T | null {
@@ -83,25 +159,21 @@ export function unique<T>(items: T[], key: (item: T) => string): T[] {
 }
 
 export function digest(value: unknown): string {
-  const result = text(value)
-  if (!/^[0-9a-f]{64}$/.test(result)) fail(OperationCode.InvalidRequest, "invalid digest")
-  return result
+  return parseWithOperationError(digestSchema, value)
 }
 
 /** An optional input key: listed only when present, so the closed-shape check still rejects anything else. */
 export function optional(input: unknown, key: string): string[] {
-  return typeof input === "object" && input !== null && Object.hasOwn(input, key) ? [key] : []
+  const parsed = PlainObjectSchema.safeParse(input)
+  if (!parsed.success) return []
+  return Object.keys(parsed.data).includes(key) ? [key] : []
 }
 
 export function nameText(value: unknown): string {
-  const result = text(value)
-  if (!NAME_RE.test(result)) fail(OperationCode.InvalidRequest, "invalid name")
-  return result
+  return parseWithOperationError(nameSchema, value)
 }
 
 /** A name being given: `owner` is reserved for `ttt send owner` (any case). */
 export function newNameText(value: unknown): string {
-  const result = nameText(value)
-  if (result.toLowerCase() === OWNER) fail(OperationCode.InvalidRequest, "owner is reserved")
-  return result
+  return parseWithOperationError(newNameSchema, value)
 }

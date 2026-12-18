@@ -1,15 +1,24 @@
-import { CliError, parseCommandArgs, usageError } from "@ttt/core"
+import { CliError, cliCommand } from "@ttt/core"
+import type { Command } from "commander"
+
 import { directory, registrationOf } from "../context.ts"
-import type { Handler } from "../context.ts"
+import type { CliScopes, Context } from "../context.ts"
 import { queryStatus } from "./inbox.ts"
 import { actorInput, auditOf, dispatch } from "./messages.ts"
+import { COMMAND_USAGE } from "./usage.ts"
 
 interface CancelItem { messageId: string; recipientId: string; state: string; changed: boolean }
 
 /** `ttt cancel MESSAGE_ID...`: retract unread messages you sent. Takes short (`T20261217-4.3`) or stored IDs. */
-export const cancel: Handler = async(argv, ctx) => {
-  const { positionals } = parseCommandArgs(argv, {})
-  if (positionals.length === 0) throw usageError("usage: ttt cancel MESSAGE_ID...")
+export function cancelCommand(scopes: CliScopes): Command {
+  return cliCommand("cancel", COMMAND_USAGE.cancel, "retract your unread messages")
+    .argument("<ids...>")
+    .action(async(messageIds: string[]) => {
+      await scopes.caller((ctx) => cancel(ctx, messageIds))
+    })
+}
+
+async function cancel(ctx: Context, positionals: string[]): Promise<void> {
   const selection = { kind: "ids" as const, messageIds: positionals }
   const items: CancelItem[] = []
   const executed: Awaited<ReturnType<typeof dispatch>>[] = []

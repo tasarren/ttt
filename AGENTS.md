@@ -19,6 +19,8 @@ before changing a package.
 - One operation, one file. Split only on unrelated reasons to change; length is not a reason.
 - No forwarding layers, no `utils`/`helpers` buckets, no interface with a single implementation. The
   substitution boundaries are the tmux command runner, the client transport and the module capability hooks.
+- Cohesive classes own state and behavior; a package root composes them. Never wrap a class method in an exported
+  function. Free `export function`s are only stateless pure utilities with real external callers.
 
 ## Standards
 
@@ -30,6 +32,11 @@ before changing a package.
 - Strict, erasable ESM TypeScript with `.ts` import specifiers. Lint and tsconfig are copied from the
   `@uft-ai` harness workspace; do not loosen them.
 - Repeated domain values are `as const` vocabularies beside their types (`MessageKind`, `ReceiptState`).
+- Validate every boundary (wire frames, stored results, config, files) with `zod`; build CLI command trees with
+  `commander`. Application SQL uses Drizzle typed query builders; raw `sql` only for SQLite primitives Drizzle
+  lacks (pragmas, blob slices, expression ordering).
+- Readable code: descriptive names (no single-letter variables), no nested ternaries, lines well under 160
+  characters.
 - Tests use vitest, strict assertions, real files and, for tmux, a real private tmux server. No skipped tests.
   Test code stays at or below 20% of package code (`pnpm run check:code:density`). Tests are minimal: e2e,
   real validation, workflow scenarios; no unit test that a scenario already proves.

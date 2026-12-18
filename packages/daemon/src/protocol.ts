@@ -1,4 +1,17 @@
-import { ControlCode, DaemonState, TransportCode, UnavailableCode, WorkerRole } from "@ttt/core"
+import { z } from "zod"
+
+import {
+  ControlCode,
+  ControlCodeSchema,
+  ControlOp,
+  DaemonState,
+  DaemonStateSchema,
+  TransportCode,
+  UnavailableCode,
+  UnavailableCodeSchema,
+  WorkerRole,
+  WorkerRoleSchema,
+} from "@ttt/core"
 import type {
   ApplicationState,
   ConfigResponse,
@@ -16,7 +29,7 @@ export const START_TIMEOUT_MS = 5000
 export const STOP_TIMEOUT_MS = 10_000
 export const CONNECTION_LIMIT = 128
 
-export { ControlCode, DaemonState, TransportCode, UnavailableCode, WorkerRole }
+export { ControlCode, ControlOp, DaemonState, TransportCode, UnavailableCode, WorkerRole }
 export type { ApplicationState, ConfigResponse, ControlRequest, ControlResponse, StatusResponse }
 export type ActivationMessage = { kind: "prepared" | "grant"; instanceId: string }
 export type StartupError = { kind: "error"; instanceId: string; message: string; exitCode: number }
@@ -70,160 +83,295 @@ export class ControlError extends Error {
   }
 }
 
+const STRICT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/
+
 export function isUuid(value: unknown): value is string {
-  return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)
+  return typeof value === "string" && STRICT_UUID_RE.test(value)
 }
-function object(value: unknown): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new ControlError(ControlCode.Invalid)
-  return value as Record<string, unknown>
-}
-function fields(value: Record<string, unknown>, names: readonly string[]): void {
-  if (Object.keys(value).length !== names.length || names.some((key) => !Object.hasOwn(value, key))) {
-    throw new ControlError(ControlCode.Invalid, isUuid(value["callId"]) ? value["callId"] : null)
-  }
-}
-function decode(bytes: Uint8Array): unknown {
+
+const StrictUuidSchema = z.string().regex(STRICT_UUID_RE)
+const DigestHexSchema = z.string().regex(SHA256_HEX_RE)
+const WellFormedStringSchema = z.string().refine((text) => text.isWellFormed())
+const AbsolutePathSchema = WellFormedStringSchema.refine((text) => text.startsWith("/"))
+const SafeIntSchema = z.number().refine((num) => Number.isSafeInteger(num))
+const PositiveSafeIntSchema = SafeIntSchema.refine((num) => num >= 1)
+
+const ProtocolRangeSchema = z
+  .strictObject({
+    min: PositiveSafeIntSchema,
+    max: PositiveSafeIntSchema,
+  })
+  .refine((range) => range.max >= range.min)
+
+const ControlRequestSchema = z.discriminatedUnion("op", [
+  z.strictObject({ v: z.literal(CONTROL_VERSION), callId: StrictUuidSchema, op: z.literal(ControlOp.Status) }),
+  z.strictObject({ v: z.literal(CONTROL_VERSION), callId: StrictUuidSchema, op: z.literal(ControlOp.Config) }),
+  z.strictObject({
+    v: z.literal(CONTROL_VERSION),
+    callId: StrictUuidSchema,
+    op: z.literal(ControlOp.Stop),
+    instanceId: StrictUuidSchema,
+  }),
+])
+
+const ApplicationStateSchema: z.ZodType<ApplicationState> = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("ready"),
+    incarnation: StrictUuidSchema,
+    schemaVersion: PositiveSafeIntSchema,
+    schemaDigest: DigestHexSchema,
+  }),
+  z.strictObject({
+    kind: z.literal("unavailable"),
+    code: UnavailableCodeSchema,
+  }),
+])
+
+const ErrorResponseSchema = z.strictObject({
+  v: z.literal(1),
+  callId: StrictUuidSchema,
+  kind: z.literal("error"),
+  code: ControlCodeSchema,
+  instanceId: StrictUuidSchema,
+})
+
+const StopResponseSchema = z.strictObject({
+  v: z.literal(1),
+  callId: StrictUuidSchema,
+  kind: z.literal("stop"),
+  instanceId: StrictUuidSchema,
+  state: z.literal(DaemonState.Draining),
+})
+
+const StatusResponseSchema = z.strictObject({
+  v: z.literal(1),
+  callId: StrictUuidSchema,
+  kind: z.literal("status"),
+  home: AbsolutePathSchema,
+  instanceId: StrictUuidSchema,
+  packageVersion: WellFormedStringSchema,
+  configRevision: DigestHexSchema,
+  control: ProtocolRangeSchema,
+  api: ProtocolRangeSchema,
+  state: DaemonStateSchema,
+  application: ApplicationStateSchema,
+})
+
+const ConfigResponseSchema = z.strictObject({
+  v: z.literal(1),
+  callId: StrictUuidSchema,
+  kind: z.literal("config"),
+  home: AbsolutePathSchema,
+  instanceId: StrictUuidSchema,
+  configRevision: DigestHexSchema,
+  file: WellFormedStringSchema.nullable(),
+  settings: z.unknown(),
+})
+
+const ActivationMessageSchema = z.strictObject({
+  kind: z.enum(["prepared", "grant"]),
+  instanceId: z.string(),
+})
+
+const StartupErrorSchema = z.strictObject({
+  kind: z.literal("error"),
+  instanceId: z.string(),
+  message: z.string(),
+  exitCode: SafeIntSchema,
+})
+
+const WorkerInputSchema = z.strictObject({
+  role: WorkerRoleSchema,
+  path: z.string().refine((filePath) => filePath.startsWith("/")),
+  configRevision: DigestHexSchema,
+})
+
+const WorkerMessageSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("closed") }),
+  z.strictObject({
+    kind: z.literal("done"),
+    jobId: SafeIntSchema,
+    frame: z.string(),
+    stream: z.record(z.string(), z.unknown()).nullable(),
+  }),
+  z.strictObject({
+    kind: z.literal("delivered"),
+    id: SafeIntSchema,
+    result: z.unknown(),
+    error: z.string().nullable(),
+  }),
+  z.strictObject({
+    kind: z.literal("fatal"),
+    code: z.string(),
+    message: z.string(),
+  }),
+  z.strictObject({
+    kind: z.literal("ready"),
+    role: WorkerRoleSchema,
+    incarnation: StrictUuidSchema,
+    schemaVersion: PositiveSafeIntSchema,
+    schemaDigest: DigestHexSchema,
+  }),
+])
+
+const PlainObjectSchema = z.record(z.string(), z.unknown())
+
+function decodeControlJson(bytes: Uint8Array): unknown {
   if (bytes.byteLength + 1 > CONTROL_LIMIT) throw new ControlError(ControlCode.Invalid)
-  try { return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown } catch {
+  try {
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown
+  } catch {
     throw new ControlError(ControlCode.Invalid)
   }
 }
+
 export function parseControlRequest(bytes: Uint8Array): ControlRequest {
-  const raw = object(decode(bytes))
-  const callId = isUuid(raw["callId"]) ? raw["callId"] : null
-  if (raw["v"] !== CONTROL_VERSION) throw new ControlError(ControlCode.Unsupported, callId)
-  if (callId === null) throw new ControlError(ControlCode.Invalid)
-  if (raw["op"] === "status") {
-    fields(raw, ["v", "callId", "op"])
-    return { v: 1, callId, op: "status" }
+  const decoded = PlainObjectSchema.safeParse(decodeControlJson(bytes))
+  if (!decoded.success) throw new ControlError(ControlCode.Invalid)
+
+  const rawRequest = decoded.data
+  const callId = isUuid(rawRequest["callId"]) ? rawRequest["callId"] : null
+  if (rawRequest["v"] !== CONTROL_VERSION) {
+    throw new ControlError(ControlCode.Unsupported, callId)
   }
-  if (raw["op"] === "config") {
-    fields(raw, ["v", "callId", "op"])
-    return { v: 1, callId, op: "config" }
+  if (callId === null) {
+    throw new ControlError(ControlCode.Invalid)
   }
-  if (raw["op"] === "stop" && isUuid(raw["instanceId"])) {
-    fields(raw, ["v", "callId", "op", "instanceId"])
-    return { v: 1, callId, op: "stop", instanceId: raw["instanceId"] }
+
+  const parsed = ControlRequestSchema.safeParse(rawRequest)
+  if (!parsed.success) {
+    throw new ControlError(ControlCode.Invalid, callId)
   }
-  throw new ControlError(ControlCode.Invalid, callId)
+  return parsed.data
 }
+
 export function encodeControlResponse(value: ControlResponse): Buffer {
   const frame = Buffer.from(`${JSON.stringify(value)}\n`)
   if (frame.length > CONTROL_LIMIT) throw new ControlError(ControlCode.Invalid)
   return frame
 }
+
 export function parseControlResponse(bytes: Uint8Array, callId: string): ControlResponse {
-  const raw = object(decode(bytes))
-  if (raw["v"] !== 1 || raw["callId"] !== callId || !isUuid(raw["instanceId"])) throw new ControlError(ControlCode.Invalid)
-  const instanceId = raw["instanceId"]
-  switch (raw["kind"]) {
+  const decoded = PlainObjectSchema.safeParse(decodeControlJson(bytes))
+  if (!decoded.success) throw new ControlError(ControlCode.Invalid)
+
+  const rawResponse = decoded.data
+  if (rawResponse["v"] !== 1 || rawResponse["callId"] !== callId || !isUuid(rawResponse["instanceId"])) {
+    throw new ControlError(ControlCode.Invalid)
+  }
+
+  switch (rawResponse["kind"]) {
     case "error": {
-      fields(raw, ["v", "callId", "kind", "code", "instanceId"])
-      const code = raw["code"]
-      if (typeof code !== "string" || !Object.values(ControlCode).some((known) => known === code)) throw new ControlError(ControlCode.Invalid)
-      return { v: 1, callId, kind: "error", code: code as ControlCode, instanceId }
+      const parsed = ErrorResponseSchema.safeParse(rawResponse)
+      if (!parsed.success) throw new ControlError(ControlCode.Invalid)
+      return parsed.data
     }
-    case "stop":
-      fields(raw, ["v", "callId", "kind", "instanceId", "state"])
-      if (raw["state"] !== DaemonState.Draining) throw new ControlError(ControlCode.Invalid)
-      return { v: 1, callId, kind: "stop", instanceId, state: DaemonState.Draining }
+    case "stop": {
+      const parsed = StopResponseSchema.safeParse(rawResponse)
+      if (!parsed.success) throw new ControlError(ControlCode.Invalid)
+      return parsed.data
+    }
     case "status": {
-      fields(raw, ["v", "callId", "kind", "home", "instanceId", "packageVersion", "configRevision", "control", "api", "state", "application"])
-      if (typeof raw["home"] !== "string" || !raw["home"].isWellFormed() || !raw["home"].startsWith("/")
-        || typeof raw["packageVersion"] !== "string" || !raw["packageVersion"].isWellFormed()
-        || typeof raw["configRevision"] !== "string" || !/^[0-9a-f]{64}$/.test(raw["configRevision"])) throw new ControlError(ControlCode.Invalid)
-      const ranges: { min: number; max: number }[] = []
-      for (const range of [raw["control"], raw["api"]]) {
-        const parsed = object(range)
-        fields(parsed, ["min", "max"])
-        const min = parsed["min"], max = parsed["max"]
-        if (typeof min !== "number" || typeof max !== "number" || !Number.isSafeInteger(min) || !Number.isSafeInteger(max)
-          || min < 1 || max < min) throw new ControlError(ControlCode.Invalid)
-        ranges.push({ min, max })
+      const parsed = StatusResponseSchema.safeParse(rawResponse)
+      if (!parsed.success) throw new ControlError(ControlCode.Invalid)
+      if (parsed.data.control.min > CONTROL_VERSION || parsed.data.control.max < CONTROL_VERSION) {
+        throw new ControlError(ControlCode.Unsupported)
       }
-      const control = ranges[0]!, api = ranges[1]!
-      if (control.min > CONTROL_VERSION || control.max < CONTROL_VERSION) throw new ControlError(ControlCode.Unsupported)
-      const state = raw["state"]
-      if (!Object.values(DaemonState).some((known) => known === state)) throw new ControlError(ControlCode.Invalid)
-      const app = object(raw["application"])
-      let application: ApplicationState
-      if (app["kind"] === "ready") {
-        fields(app, ["kind", "incarnation", "schemaVersion", "schemaDigest"])
-        if (!isUuid(app["incarnation"]) || !Number.isSafeInteger(app["schemaVersion"]) || Number(app["schemaVersion"]) < 1
-          || typeof app["schemaDigest"] !== "string" || !/^[0-9a-f]{64}$/.test(app["schemaDigest"])) throw new ControlError(ControlCode.Invalid)
-        application = { kind: "ready", incarnation: app["incarnation"], schemaVersion: Number(app["schemaVersion"]), schemaDigest: app["schemaDigest"] }
-      } else {
-        fields(app, ["kind", "code"])
-        if (app["kind"] !== "unavailable" || !Object.values(UnavailableCode).some((known) => known === app["code"])) throw new ControlError(ControlCode.Invalid)
-        application = { kind: "unavailable", code: app["code"] as UnavailableCode }
-      }
-      return { v: 1, callId, kind: "status", home: raw["home"], instanceId, packageVersion: raw["packageVersion"], configRevision: raw["configRevision"],
-        control, api, state: state as DaemonState, application }
+      return parsed.data
     }
     case "config": {
-      fields(raw, ["v", "callId", "kind", "home", "instanceId", "configRevision", "file", "settings"])
-      if (typeof raw["home"] !== "string" || !raw["home"].isWellFormed() || !raw["home"].startsWith("/")
-        || typeof raw["configRevision"] !== "string" || !/^[0-9a-f]{64}$/.test(raw["configRevision"])
-        || raw["file"] !== null && (typeof raw["file"] !== "string" || !raw["file"].isWellFormed())) throw new ControlError(ControlCode.Invalid)
+      const parsed = ConfigResponseSchema.safeParse(rawResponse)
+      if (!parsed.success) throw new ControlError(ControlCode.Invalid)
       let settings: SerializedRuntimeSettings
-      try { settings = parseSerializedRuntimeSettings(raw["settings"]) } catch { throw new ControlError(ControlCode.Invalid) }
-      return { v: 1, callId, kind: "config", home: raw["home"], instanceId, configRevision: raw["configRevision"], file: raw["file"], settings }
+      try {
+        settings = parseSerializedRuntimeSettings(parsed.data.settings)
+      } catch {
+        throw new ControlError(ControlCode.Invalid)
+      }
+      return {
+        v: 1,
+        callId: parsed.data.callId,
+        kind: "config",
+        home: parsed.data.home,
+        instanceId: parsed.data.instanceId,
+        configRevision: parsed.data.configRevision,
+        file: parsed.data.file,
+        settings,
+      }
     }
-    default: throw new ControlError(ControlCode.Invalid)
+    default:
+      throw new ControlError(ControlCode.Invalid)
   }
 }
 
 export function isActivation(value: unknown, kind: ActivationMessage["kind"], instanceId: string): value is ActivationMessage {
-  if (typeof value !== "object" || value === null) return false
-  const raw = value as Record<string, unknown>
-  return Object.keys(raw).length === 2 && raw["kind"] === kind && raw["instanceId"] === instanceId
+  const parsed = ActivationMessageSchema.safeParse(value)
+  return parsed.success && parsed.data.kind === kind && parsed.data.instanceId === instanceId
 }
 
 export function isStartupError(value: unknown, instanceId: string): value is StartupError {
-  if (typeof value !== "object" || value === null) return false
-  const raw = value as Record<string, unknown>
-  return Object.keys(raw).length === 4 && raw["kind"] === "error" && raw["instanceId"] === instanceId
-    && typeof raw["message"] === "string" && typeof raw["exitCode"] === "number" && Number.isSafeInteger(raw["exitCode"])
+  const parsed = StartupErrorSchema.safeParse(value)
+  return parsed.success && parsed.data.instanceId === instanceId
 }
 
-export function parseWorkerInput(value: unknown): WorkerInput {
-  const raw = object(value)
-  fields(raw, ["role", "path", "configRevision"])
-  if ((raw["role"] !== WorkerRole.Writer && raw["role"] !== WorkerRole.Reader)
-    || typeof raw["path"] !== "string" || !raw["path"].startsWith("/")
-    || typeof raw["configRevision"] !== "string" || !/^[0-9a-f]{64}$/.test(raw["configRevision"])) throw new ControlError(ControlCode.Invalid)
-  return { role: raw["role"], path: raw["path"], configRevision: raw["configRevision"] }
+function parseWorkerInput(value: unknown): WorkerInput {
+  const parsed = WorkerInputSchema.safeParse(value)
+  if (!parsed.success) throw new ControlError(ControlCode.Invalid)
+  return parsed.data
 }
 
 export function parseWorkerMessage(value: unknown): WorkerMessage {
-  const raw = object(value)
-  switch (raw["kind"]) {
-    case "closed":
-      fields(raw, ["kind"])
-      return { kind: "closed" }
-    case "done": {
-      fields(raw, ["kind", "jobId", "frame", "stream"])
-      const stream = raw["stream"]
-      if (!Number.isSafeInteger(raw["jobId"]) || typeof raw["frame"] !== "string"
-        || stream !== null && (typeof stream !== "object" || Array.isArray(stream))) throw new ControlError(ControlCode.Invalid)
-      // The stream plan comes from our own worker module; its shape is fixed by `StreamPlan`.
-      return { kind: "done", jobId: Number(raw["jobId"]), frame: raw["frame"], stream: stream as StreamPlan | null }
+  const parsed = WorkerMessageSchema.safeParse(value)
+  if (!parsed.success) throw new ControlError(ControlCode.Invalid)
+  if (parsed.data.kind === "done") {
+    // The stream plan comes from our own worker module; its shape is fixed by `StreamPlan`.
+    return {
+      kind: "done",
+      jobId: parsed.data.jobId,
+      frame: parsed.data.frame,
+      stream: parsed.data.stream as StreamPlan | null,
     }
-    case "delivered":
-      fields(raw, ["kind", "id", "result", "error"])
-      if (!Number.isSafeInteger(raw["id"]) || raw["error"] !== null && typeof raw["error"] !== "string") throw new ControlError(ControlCode.Invalid)
-      // The result comes from our own writer module; its shape is fixed by `DeliveryResult`.
-      return { kind: "delivered", id: Number(raw["id"]), result: raw["result"], error: raw["error"] }
-    case "fatal":
-      fields(raw, ["kind", "code", "message"])
-      if (typeof raw["code"] !== "string" || typeof raw["message"] !== "string") throw new ControlError(ControlCode.Invalid)
-      return { kind: "fatal", code: raw["code"], message: raw["message"] }
-    case "ready":
-      fields(raw, ["kind", "role", "incarnation", "schemaVersion", "schemaDigest"])
-      if ((raw["role"] !== WorkerRole.Writer && raw["role"] !== WorkerRole.Reader) || !isUuid(raw["incarnation"])
-        || !Number.isSafeInteger(raw["schemaVersion"]) || Number(raw["schemaVersion"]) < 1
-        || typeof raw["schemaDigest"] !== "string" || !/^[0-9a-f]{64}$/.test(raw["schemaDigest"])) throw new ControlError(ControlCode.Invalid)
-      return { kind: "ready", role: raw["role"], incarnation: raw["incarnation"], schemaVersion: Number(raw["schemaVersion"]), schemaDigest: raw["schemaDigest"] }
-    default: throw new ControlError(ControlCode.Invalid)
+  }
+  return parsed.data
+}
+
+/** Cohesive protocol codec for control socket frames and worker IPC messages. */
+export class ControlProtocol {
+  readonly version = CONTROL_VERSION
+  readonly limit = CONTROL_LIMIT
+
+  isUuid(value: unknown): value is string {
+    return isUuid(value)
+  }
+
+  parseControlRequest(bytes: Uint8Array): ControlRequest {
+    return parseControlRequest(bytes)
+  }
+
+  encodeControlResponse(value: ControlResponse): Buffer {
+    return encodeControlResponse(value)
+  }
+
+  parseControlResponse(bytes: Uint8Array, callId: string): ControlResponse {
+    return parseControlResponse(bytes, callId)
+  }
+
+  isActivation(value: unknown, kind: ActivationMessage["kind"], instanceId: string): value is ActivationMessage {
+    return isActivation(value, kind, instanceId)
+  }
+
+  isStartupError(value: unknown, instanceId: string): value is StartupError {
+    return isStartupError(value, instanceId)
+  }
+
+  parseWorkerInput(value: unknown): WorkerInput {
+    return parseWorkerInput(value)
+  }
+
+  parseWorkerMessage(value: unknown): WorkerMessage {
+    return parseWorkerMessage(value)
   }
 }
+
+export const controlProtocol = new ControlProtocol()

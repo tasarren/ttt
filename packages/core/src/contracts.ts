@@ -1,3 +1,5 @@
+import type { Command } from "commander"
+
 import type { EventBus, EventEnvelope, Unsubscribe } from "@ttt/events"
 
 import type { CliEventMap, DaemonEventMap } from "./events.ts"
@@ -71,15 +73,6 @@ export interface RecordsClient {
   layoutNames(): Promise<string[]>
 }
 
-export const CommandGroup = {
-  Mail: "mail",
-  Thread: "thread",
-  Session: "session",
-  Tmux: "tmux",
-  Admin: "admin",
-} as const
-export type CommandGroup = (typeof CommandGroup)[keyof typeof CommandGroup]
-
 /** Identity resolved by a module's `callerResolver` hook (e.g. tmux pane or native chat). */
 export interface ResolvedCaller {
   session: string
@@ -110,17 +103,18 @@ export interface CommandContext {
   stderr: NodeJS.WritableStream
   stdin: NodeJS.ReadableStream
   ensureRegistered?: () => Promise<ActorRef>
+  /** Opens the daemon connection behind `client` and `records`; absent when the root offers none. */
+  connect?: () => Promise<void>
   adoptClaims?: (resolved: ResolvedRefsV1) => Promise<void>
 }
 
-/** Declarative CLI command exported by a domain module and registered by `@ttt/cli`. */
+/** Runs one command action inside a context the composition root opens and closes around it. */
+export type CommandScope<Context extends CommandContext = CommandContext> = (run: (ctx: Context) => Promise<void>) => Promise<void>
+
+/** A CLI command a module exports: its Commander subtree, whose actions run inside the root's scope. */
 export interface CommandDef {
   readonly name: string
-  readonly summary: string
-  readonly usage?: string
-  readonly group?: CommandGroup
-  readonly needsIdentity?: boolean
-  run(argv: string[], ctx: CommandContext): Promise<void>
+  build(scope: CommandScope): Command
 }
 
 /** Callbacks supplied by the daemon scheduler to a module's delivery handler. */

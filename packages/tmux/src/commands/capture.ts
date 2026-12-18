@@ -1,24 +1,19 @@
-import { CliError, boundedInt, parseCommandArgs, usageError } from "@ttt/core"
+import { CliError, boundedInt, usageError } from "@ttt/core"
 
 import { resolveAgent } from "../index.ts"
-import type { TmuxVerb } from "./tmux-context.ts"
+import type { TmuxVerbContext } from "./tmux-context.ts"
 
-const CAPTURE_OPTIONS = {
-  lines: { type: "string" },
-  raw: { type: "boolean", default: false },
-  grep: { type: "string" },
-  around: { type: "string" },
-  context: { type: "string" },
-} as const
+export interface CaptureOptions {
+  lines?: string
+  raw?: boolean
+  grep?: string
+  around?: string
+  context?: string
+}
 
 /** `capture TARGET [--lines N] [--raw] [--grep PATTERN] [--around PATTERN] [--context N]`.
  * Without `--raw`, TUI chrome (borders, spinners, padding) is cleaned first. */
-export const capture: TmuxVerb = async(argv, ctx) => {
-  const { values, positionals } = parseCommandArgs(argv, CAPTURE_OPTIONS)
-  const [target, ...extra] = positionals
-  if (target === undefined || extra.length > 0) {
-    throw usageError("usage: ttt tmux capture TARGET [--lines COUNT] [--raw] [--grep PATTERN] [--around PATTERN] [--context COUNT]")
-  }
+export async function capture(ctx: TmuxVerbContext, target: string, values: CaptureOptions): Promise<void> {
   if (values.grep !== undefined && values.around !== undefined) {
     throw usageError("--grep and --around cannot be combined")
   }
@@ -28,8 +23,8 @@ export const capture: TmuxVerb = async(argv, ctx) => {
   const seat = resolveAgent((await ctx.tmux.inventory.listAllPanes()).filter((pane) => pane.session === ctx.session), target)
   if (!seat) throw new CliError(`unknown target: ${ctx.session}:${target} (no registered agent)`)
   const paneId = seat.paneId
-  const raw = await ctx.tmux.screen.capture(paneId, lines, !values.raw)
-  const text = values.raw ? raw : normalizePane(raw)
+  const raw = await ctx.tmux.screen.capture(paneId, lines, values.raw !== true)
+  const text = values.raw === true ? raw : normalizePane(raw)
   if (values.around !== undefined) {
     const context = boundedInt(values.context, "--context", 3, ctx.settings.capture.maxLines)
     process.stdout.write(filterAround(text, values.around, context))

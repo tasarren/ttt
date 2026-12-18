@@ -52,15 +52,24 @@ catalogs:
       specifier: 5.1.0
       version: 5.1.0
   runtime:
+    commander:
+      specifier: 15.1.0
+      version: 15.1.0
     drizzle-orm:
       specifier: 1.0.0-rc.5
       version: 1.0.0-rc.5
+    fflate:
+      specifier: 0.8.4
+      version: 0.8.4
     jsonc-parser:
       specifier: 3.3.1
       version: 3.3.1
     ws:
       specifier: 8.21.3
       version: 8.21.3
+    zod:
+      specifier: 4.6.7
+      version: 4.6.7
 
 overrides:
   source-map-js@1.2.1: 1.2.2
@@ -122,7 +131,10 @@ importers:
         version: link:../events
       drizzle-orm:
         specifier: catalog:runtime
-        version: 1.0.0-rc.5
+        version: 1.0.0-rc.5(zod@4.6.7)
+      zod:
+        specifier: catalog:runtime
+        version: 4.6.7
 
   packages/cli:
     devDependencies:
@@ -150,9 +162,12 @@ importers:
       '@ttt/tmux':
         specifier: workspace:*
         version: link:../tmux
+      commander:
+        specifier: catalog:runtime
+        version: 15.1.0
       drizzle-orm:
         specifier: catalog:runtime
-        version: 1.0.0-rc.5
+        version: 1.0.0-rc.5(zod@4.6.7)
       jsonc-parser:
         specifier: catalog:runtime
         version: 3.3.1
@@ -162,9 +177,15 @@ importers:
       '@ttt/events':
         specifier: workspace:*
         version: link:../events
+      commander:
+        specifier: catalog:runtime
+        version: 15.1.0
       jsonc-parser:
         specifier: catalog:runtime
         version: 3.3.1
+      zod:
+        specifier: catalog:runtime
+        version: 4.6.7
 
   packages/daemon:
     dependencies:
@@ -180,15 +201,21 @@ importers:
       '@ttt/events':
         specifier: workspace:*
         version: link:../events
+      commander:
+        specifier: catalog:runtime
+        version: 15.1.0
       drizzle-orm:
         specifier: catalog:runtime
-        version: 1.0.0-rc.5
+        version: 1.0.0-rc.5(zod@4.6.7)
       jsonc-parser:
         specifier: catalog:runtime
         version: 3.3.1
       ws:
         specifier: catalog:runtime
         version: 8.21.3
+      zod:
+        specifier: catalog:runtime
+        version: 4.6.7
     devDependencies:
       '@ttt/daemon-client':
         specifier: workspace:*
@@ -221,13 +248,22 @@ importers:
       '@ttt/events':
         specifier: workspace:*
         version: link:../events
+      commander:
+        specifier: catalog:runtime
+        version: 15.1.0
       drizzle-orm:
         specifier: catalog:runtime
-        version: 1.0.0-rc.5
+        version: 1.0.0-rc.5(zod@4.6.7)
+      fflate:
+        specifier: catalog:runtime
+        version: 0.8.4
+      zod:
+        specifier: catalog:runtime
+        version: 4.6.7
     devDependencies:
       drizzle-kit:
         specifier: catalog:devTools
-        version: 1.0.0-rc.5(drizzle-orm@1.0.0-rc.5)
+        version: 1.0.0-rc.5(drizzle-orm@1.0.0-rc.5(zod@4.6.7))
 
   packages/events: {}
 
@@ -239,9 +275,15 @@ importers:
       '@ttt/events':
         specifier: workspace:*
         version: link:../events
+      commander:
+        specifier: catalog:runtime
+        version: 15.1.0
       jsonc-parser:
         specifier: catalog:runtime
         version: 3.3.1
+      zod:
+        specifier: catalog:runtime
+        version: 4.6.7
 
   packages/tmux:
     dependencies:
@@ -251,9 +293,15 @@ importers:
       '@ttt/events':
         specifier: workspace:*
         version: link:../events
+      commander:
+        specifier: catalog:runtime
+        version: 15.1.0
       jsonc-parser:
         specifier: catalog:runtime
         version: 3.3.1
+      zod:
+        specifier: catalog:runtime
+        version: 4.6.7
 
 packages:
 
@@ -996,6 +1044,10 @@ packages:
     resolution: {integrity: sha512-XWAtwJ6OHO+tj0EKCs0Y2UamnyOxseZWltU4x2U2wh8g4AigdjwvtUjvLP2tqkA/avxHEtzxNaqGq/YGNwckKg==}
     engines: {node: '>=18'}
 
+  commander@15.1.0:
+    resolution: {integrity: sha512-cgnQ88TRrWcC7pVq46RzJVRMktu3W2RcbnoidnfBsl1bmDCBwJS/udcIZpKoCrbAYYaCqsz1yZCVIgbIaU3ddQ==}
+    engines: {node: '>=22.12.0'}
+
   comment-parser@1.4.8:
     resolution: {integrity: sha512-rKZTGo4fzKYna8UcL0isTg5wkBNla7bxTypLwZQXjIdi++IdP1OJ41rI5Mti3/jltkPujbu4i9LIARYA+zpotQ==}
     engines: {node: '>= 12.0.0'}
@@ -1349,6 +1401,9 @@ packages:
     peerDependenciesMeta:
       picomatch:
         optional: true
+
+  fflate@0.8.4:
+    resolution: {integrity: sha512-31zLjOeUJqsPvFbeH42HtJbWsD1yuoqmx8qkBr34rC7FbWbN8R8wdFydoXLcT2zM+LjOdXZxUQ6e7lcub5vuoQ==}
 
   file-entry-cache@8.0.0:
     resolution: {integrity: sha512-XXTUwCvisa5oacNGRP9SfNtYBNAMi+RPwBFmblZEF7N7swHYQS6/Zfk7SRwx4D5j3CH211YNRco1DEMNVfZCnQ==}
@@ -1999,6 +2054,9 @@ packages:
     engines: {node: '>=14.18.0'}
     deprecated: 'Yuku is now one package with one core. Use "yuku" instead: https://yuku.fyi/javascript/. Existing installs keep working but get no more fixes.'
 
+  zod@4.6.7:
+    resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
+
 snapshots:
 
   '@acemir/cssom@0.9.31':
@@ -2552,6 +2610,8 @@ snapshots:
 
   chai@6.3.0: {}
 
+  commander@15.1.0: {}
+
   comment-parser@1.4.8: {}
 
   cross-spawn@7.0.6:
@@ -2593,11 +2653,13 @@ snapshots:
 
   detect-libc@2.1.2: {}
 
-  drizzle-kit@1.0.0-rc.5(drizzle-orm@1.0.0-rc.5):
+  drizzle-kit@1.0.0-rc.5(drizzle-orm@1.0.0-rc.5(zod@4.6.7)):
     optionalDependencies:
-      drizzle-orm: 1.0.0-rc.5
+      drizzle-orm: 1.0.0-rc.5(zod@4.6.7)
 
-  drizzle-orm@1.0.0-rc.5: {}
+  drizzle-orm@1.0.0-rc.5(zod@4.6.7):
+    optionalDependencies:
+      zod: 4.6.7
 
   dts-resolver@3.0.0: {}
 
@@ -2774,6 +2836,8 @@ snapshots:
   fdir@6.5.0(picomatch@4.0.7):
     optionalDependencies:
       picomatch: 4.0.7
+
+  fflate@0.8.4: {}
 
   file-entry-cache@8.0.0:
     dependencies:
@@ -3340,3 +3404,5 @@ snapshots:
     dependencies:
       '@yuku-toolchain/types': 0.19.0
       yuku-core: 0.19.0
+
+  zod@4.6.7: {}

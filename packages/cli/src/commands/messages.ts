@@ -2,8 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 
 import type {
   ActorRef, AuditV1, MessageHeaderV1, MessageViewV1, ReceiptViewV1, RegistrationV1, RequestV1, WaitDeadlineV1, WaitPolicyV1,
-} from "@ttt/board"
-
+} from "@ttt/core"
 import { CliError } from "@ttt/core"
 import type { Context, Executed } from "../context.ts"
 import { actorOf, adoptClaims, boundTeammate, directory, execute, openApi, placeholder, registrationOf, requestOf } from "../context.ts"

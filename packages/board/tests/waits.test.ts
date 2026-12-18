@@ -4,9 +4,11 @@ import { sql } from "drizzle-orm"
 import { test } from "vitest"
 import type { TestContext } from "vitest"
 
-import { MailboxOperations, OperationError } from "../src/index.ts"
+import { OperationError } from "@ttt/core"
+import type { ActorRef, OperationReply } from "@ttt/core"
+import { MailboxScheduler } from "../src/index.ts"
+import type { WaitContext } from "../src/index.ts"
 import { CONFIG, head, scratchStore, seed } from "./fixture.ts"
-import type { ActorRef, OperationReply, WaitContext } from "../src/index.ts"
 
 const NOW = "2026-11-10T12:00:00.000Z"
 const S = "00000000-0000-4000-8000-0000000000a1"
@@ -17,7 +19,7 @@ const POLICY = { seconds: 120, maxSeconds: 300, maxIdle: 5 }
 async function waits(t: TestContext) {
   const { db } = await scratchStore(t, "waits")
   seed(db, NOW, { [S]: "S" }, [[ALICE, "Alice"], [BOB, "Bob"], [CAROL, "Carol"]])
-  const mail = new MailboxOperations(db, { configRevision: CONFIG })
+  const mail = new MailboxScheduler(db, { configRevision: CONFIG })
   const clock = { s: 1000 }
   const ctx = (socket: string, live: string[] = [socket]): WaitContext => ({ clock: { bootId: "b", uptimeMs: clock.s * 1000, wallMs: clock.s * 1000 }, socket, live })
   const run = (op: string, input: object, c: WaitContext, request = { ...head(db), op, input }): OperationReply => mail.execute(request, NOW, c)

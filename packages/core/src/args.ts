@@ -1,40 +1,30 @@
 import { createReadStream } from "node:fs"
 import { resolve } from "node:path"
-import { parseArgs } from "node:util"
-import type { ParseArgsOptionsConfig } from "node:util"
+import type { Command } from "commander"
 
 import { BODY_LIMIT, MessagePriority, REQUEST_LIMIT } from "./constants.ts"
 import { CliError, errorMessage, usageError } from "./errors.ts"
 
-/** Everything after the first `--` is the message body; everything before is options and positionals. */
-export function splitAtTerminator(argv: string[]): { head: string[]; body: string[] | undefined } {
-  const at = argv.indexOf("--")
-  return at < 0 ? { head: argv, body: undefined } : { head: argv.slice(0, at), body: argv.slice(at + 1) }
+/** Options every message-sending command accepts; `--no-reply` arrives as `reply: false`. */
+export interface MessageOptions {
+  reply: boolean
+  urgent?: boolean
+  file?: string
+  ttl?: string
+  wait?: boolean
+  timeout?: string
 }
 
-export interface Parsed<O extends ParseArgsOptionsConfig> {
-  values: ReturnType<typeof parseArgs<{ options: O; strict: true; allowPositionals: true }>>["values"]
-  positionals: string[]
+/** Adds the shared message options to COMMAND. */
+export function withMessageOptions(command: Command): Command {
+  return command
+    .option("--no-reply", "the recipient does not need to reply")
+    .option("--urgent", "notify the target now")
+    .option("--file <path>", "read the message body from PATH")
+    .option("--ttl <seconds>", "unread receipts lapse after SECONDS")
+    .option("--wait", "block until the recipient replies")
+    .option("--timeout <seconds>", "how long --wait blocks")
 }
-
-/** `node:util` parseArgs with unknown options and missing values turned into exit-2 usage errors. */
-export function parseCommandArgs<O extends ParseArgsOptionsConfig>(argv: string[], options: O): Parsed<O> {
-  try {
-    const { values, positionals } = parseArgs({ args: argv, options, strict: true, allowPositionals: true })
-    return { values, positionals }
-  } catch(error) {
-    throw usageError(error instanceof Error ? error.message.replace(/\.\s*To specify.*$/s, "") : String(error))
-  }
-}
-
-export const MESSAGE_OPTIONS = {
-  "no-reply": { type: "boolean", default: false },
-  urgent: { type: "boolean", default: false },
-  file: { type: "string" },
-  ttl: { type: "string" },
-  wait: { type: "boolean", default: false },
-  timeout: { type: "string" },
-} as const satisfies ParseArgsOptionsConfig
 
 export interface MessagePayload {
   body: string
@@ -48,7 +38,7 @@ const MAX_TTL_SECONDS = 2_592_000
 
 /** Body precedence: words after `--`, else `--file PATH`, else stdin. */
 export async function readMessagePayload(
-  values: Parsed<typeof MESSAGE_OPTIONS>["values"],
+  values: MessageOptions,
   bodyWords: string[] | undefined,
   stdin: NodeJS.ReadableStream = process.stdin,
 ): Promise<MessagePayload> {
@@ -81,7 +71,7 @@ export async function readMessagePayload(
 
   return {
     body,
-    replyExpected: !values["no-reply"],
+    replyExpected: values.reply,
     priority: values.urgent ? MessagePriority.Urgent : MessagePriority.Normal,
     ...(ttlMs !== undefined ? { ttlMs } : {}),
   }

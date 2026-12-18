@@ -1,24 +1,40 @@
 import { randomUUID } from "node:crypto"
 
-import { MESSAGE_OPTIONS, MessagePriority, OWNER, boundedInt, parseCommandArgs, readMessagePayload, splitAtTerminator, usageError } from "@ttt/core"
-import type { MessageViewV1, Parsed, WaitDeadlineV1 } from "@ttt/core"
+import { MessagePriority, OWNER, boundedInt, cliCommand, commandBody, readMessagePayload, usageError, withMessageOptions } from "@ttt/core"
+import type { MessageOptions, MessageViewV1, WaitDeadlineV1 } from "@ttt/core"
 import { isScratchName } from "@ttt/tmux"
+import type { Command } from "commander"
 
 import { directory, registrationOf, resolveTargets } from "../context.ts"
-import type { Context, Handler } from "../context.ts"
+import type { CliScopes, Context } from "../context.ts"
 import { formatBatch, queryInbox } from "./inbox.ts"
 import { actorInput, auditOf, awaitMail, dispatch, shown } from "./messages.ts"
 import { notifyOwner } from "./owner.ts"
+import { COMMAND_USAGE } from "./usage.ts"
 
-const SEND_OPTIONS = { ...MESSAGE_OPTIONS, all: { type: "boolean", default: false }, level: { type: "string" }, subject: { type: "string" } } as const
+interface SendOptions extends MessageOptions {
+  all?: boolean
+  level?: string
+  subject?: string
+}
 
 /**
  * `ttt send TARGET... | --all`: posts to the newest open unnamed thread whose participants are exactly you and the
  * targets, else opens one. Named threads come from `ttt thread new`.
  */
-export const send: Handler = async(argv, ctx) => {
-  const { head, body } = splitAtTerminator(argv)
-  const { values, positionals } = parseCommandArgs(head, SEND_OPTIONS)
+export function sendCommand(scopes: CliScopes): Command {
+  const command = withMessageOptions(cliCommand("send", COMMAND_USAGE.send, "send a message"))
+    .argument("[targets...]")
+    .option("--all")
+    .option("--level <level>")
+    .option("--subject <subject>")
+  return command.action(async() => {
+    const { operands, body } = commandBody(command)
+    await scopes.caller((ctx) => send(ctx, operands, command.opts<SendOptions>(), body))
+  })
+}
+
+async function send(ctx: Context, positionals: string[], values: SendOptions, body: string[] | undefined): Promise<void> {
   const owner = positionals.some((name) => name.toLowerCase() === OWNER)
   if (owner && (positionals.length > 1 || values.all)) throw usageError("owner is a single target: send it alone")
   if (owner) { await notifyOwner(ctx, values, body); return }
@@ -43,8 +59,13 @@ export const send: Handler = async(argv, ctx) => {
 }
 
 /** Top-level `ttt reply` is retired: a reply names its message inside the thread. */
-export const reply: Handler = async() => {
-  throw usageError("ttt reply is retired; use: ttt thread THREAD.M reply [--all | --to A,B] -- MESSAGE")
+export function retiredReplyCommand(): Command {
+  return cliCommand("reply", "usage: ttt thread THREAD.M reply [--all | --to A,B] -- MESSAGE")
+    .allowUnknownOption()
+    .allowExcessArguments()
+    .action(() => {
+      throw usageError("ttt reply is retired; use: ttt thread THREAD.M reply [--all | --to A,B] -- MESSAGE")
+    })
 }
 
 /**
@@ -66,14 +87,16 @@ export interface Route {
 export async function deliver(
   ctx: Context,
   route: Route,
-  values: Parsed<typeof MESSAGE_OPTIONS>["values"],
+  values: MessageOptions,
   bodyWords: string[] | undefined,
   quiet = false,
 ): Promise<MessageViewV1> {
   const payload = await readMessagePayload(values, bodyWords)
   if (values.timeout !== undefined && !values.wait) throw usageError("--timeout needs --wait")
-  if (values.wait && values["no-reply"]) throw usageError("--wait needs a reply; drop --no-reply")
-  const waitSeconds = values.wait ? boundedInt(values.timeout, "--timeout", ctx.settings.wait.seconds, ctx.settings.wait.maxSeconds) : undefined
+  if (values.wait === true && !values.reply) throw usageError("--wait needs a reply; drop --no-reply")
+  const waitSeconds = values.wait === true
+    ? boundedInt(values.timeout, "--timeout", ctx.settings.wait.seconds, ctx.settings.wait.maxSeconds)
+    : undefined
   const targets = await resolveTargets(ctx, route.targets)
   const waitId = waitSeconds === undefined ? undefined : randomUUID()
   const op = route.inReplyTo !== undefined ? "reply" : targets.refs.length > 1 ? "broadcast" : "send"

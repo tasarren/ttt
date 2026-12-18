@@ -5,7 +5,7 @@ import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join, relative } from "node:path"
 import { promisify } from "node:util"
 import { test } from "vitest"
-import { openReader } from "@ttt/board"
+import { EngineStore } from "@ttt/engine"
 
 import { dispose, tempHome, ttt, tttAs } from "./fixtures/daemon.ts"
 
@@ -15,7 +15,7 @@ const KILL = new URL("./fixtures/kill.mjs", import.meta.url).pathname
 
 const tree = async(root: string): Promise<Record<string, string>> => Object.fromEntries<string>(await Promise.all((await readdir(root, { recursive: true, withFileTypes: true }))
   .filter((entry) => entry.isFile()).map(async(entry) => [relative(root, join(entry.parentPath, entry.name)), createHash("sha256").update(await readFile(join(entry.parentPath, entry.name))).digest("hex")] as const)))
-const rows = (home: string, query: string): unknown[] => { const db = openReader(join(home, "ttt.sqlite")); try { return db.read((tx) => tx.all(query)) } finally { db.close() } }
+const rows = (home: string, query: string): unknown[] => { const db = new EngineStore(join(home, "ttt.sqlite")).openReader(); try { return db.read((tx) => tx.all(query)) } finally { db.close() } }
 
 /** `ttt migrate` killed by SIGKILL at `at` (fixtures/kill.mjs). */
 async function killed(home: string, at: string): Promise<string | null> {

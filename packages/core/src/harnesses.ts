@@ -1,6 +1,9 @@
+import { z } from "zod"
+
 import { assertName } from "./constants.ts"
 import { CliError, checkName, errorMessage } from "./errors.ts"
 import type { HarnessSettings, ResolvedHarness } from "./types.ts"
+import { HarnessName, HarnessNameSchema } from "./vocabularies.ts"
 
 /**
  * What ttt knows about a harness (an agent program that runs in a pane): how to start it and
@@ -16,23 +19,18 @@ export interface HarnessPreset {
   note?: string
 }
 
-export const Harness = {
-  Claude: "claude",
-  OpenCode: "opencode",
-  OpenCode2: "opencode2",
-  Codex: "codex",
-} as const
-export type Harness = (typeof Harness)[keyof typeof Harness]
+export const Harness = HarnessName
+export type Harness = HarnessName
 
-export const HARNESS_PRESETS: Readonly<Record<Harness, HarnessPreset>> = {
-  [Harness.Claude]: {
+export const HARNESS_PRESETS: Readonly<Record<HarnessName, HarnessPreset>> = {
+  [HarnessName.Claude]: {
     command: "claude",
     ready: /auto mode on|plan mode on|accept edits on|bypass permissions on/,
     note: "a folder with pre-approved permissions asks 'Only proceed if you trust this configuration' first; answer with `ttt tmux press NAME Down` then `Enter`, or start it in a trusted --cwd",
   },
-  [Harness.OpenCode]: { command: "opencode", ready: /Ask anything\.\.\./ },
-  [Harness.OpenCode2]: { command: "opencode2", ready: /Ask anything\u2026/ },
-  [Harness.Codex]: {
+  [HarnessName.OpenCode]: { command: "opencode", ready: /Ask anything\.\.\./ },
+  [HarnessName.OpenCode2]: { command: "opencode2", ready: /Ask anything\u2026/ },
+  [HarnessName.Codex]: {
     command: "codex",
     ready: /Ask Codex to do anything/,
     note: "a directory Codex has not seen asks 'Do you trust the contents' first; answer with `ttt tmux press NAME Enter` or start it in a trusted --cwd",
@@ -40,10 +38,20 @@ export const HARNESS_PRESETS: Readonly<Record<Harness, HarnessPreset>> = {
 }
 
 export function harnessPreset(name: string): HarnessPreset | undefined {
-  return Object.hasOwn(HARNESS_PRESETS, name) ? HARNESS_PRESETS[name as Harness] : undefined
+  const parsed = HarnessNameSchema.safeParse(name)
+  return parsed.success ? HARNESS_PRESETS[parsed.data] : undefined
 }
 
 export const ENTRY_KEYS = ["bin", "ready", "limited", "default"] as const
+
+const HarnessEntrySchema = z.strictObject({
+  bin: z.string().min(1).optional(),
+  ready: z.string().min(1).optional(),
+  limited: z.string().min(1).optional(),
+  default: z.boolean().optional(),
+})
+
+const HarnessSectionSchema = z.record(z.string(), z.unknown())
 
 /** Without a section: every shipped preset is allowed, none is the default. */
 export function shippedHarnesses(): HarnessSettings {
@@ -60,64 +68,100 @@ export function shippedHarnesses(): HarnessSettings {
   return { declared, source: "shipped" }
 }
 
+function compilePattern(patternText: string, file: string, settingPath: string): RegExp {
+  try {
+    return new RegExp(patternText)
+  } catch(error) {
+    throw new CliError(`${file}: ${settingPath} is not a valid regular expression: ${errorMessage(error)}`, 2)
+  }
+}
+
+function formatEntryError(error: z.ZodError, file: string, entryPath: string): never {
+  const issue = error.issues[0]
+  if (issue?.code === "unrecognized_keys") {
+    const unknownKey = issue.keys[0] ?? ""
+    throw new CliError(`${file}: unknown setting "${entryPath}.${unknownKey}"`, 2)
+  }
+  const field = issue?.path[0]
+  if (field === "default") {
+    throw new CliError(`${file}: ${entryPath}.default must be true or false`, 2)
+  }
+  if (typeof field === "string") {
+    throw new CliError(`${file}: ${entryPath}.${field} must be a non-empty string`, 2)
+  }
+  throw new CliError(`${file}: ${entryPath} must be an object`, 2)
+}
+
 /**
  * `harnesses` from the settings file. Only declared names are allowed afterwards; a name without a
  * shipped preset must bring `bin` and `ready`; exactly one entry is `default: true`.
  */
 export function parseHarnesses(value: unknown, file: string): HarnessSettings {
   if (value === undefined) return shippedHarnesses()
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new CliError(`${file}: harnesses must be an object`, 2)
+  const sectionResult = HarnessSectionSchema.safeParse(value)
+  if (!sectionResult.success) {
+    throw new CliError(`${file}: harnesses must be an object`, 2)
+  }
+
   const declared: Record<string, ResolvedHarness> = {}
-  const defaults: string[] = []
-  for (const [name, raw] of Object.entries(value)) {
-    const path = `harnesses.${name}`
+  const defaultNames: string[] = []
+
+  for (const [name, rawEntry] of Object.entries(sectionResult.data)) {
+    const entryPath = `harnesses.${name}`
     checkName(() => { assertName(name, "harness name") }, file)
-    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new CliError(`${file}: ${path} must be an object`, 2)
-    const entry = raw as Record<string, unknown>
-    const unknown = Object.keys(entry).find((key) => !(ENTRY_KEYS as readonly string[]).includes(key))
-    if (unknown) throw new CliError(`${file}: unknown setting "${path}.${unknown}"`, 2)
+
+    const parsedEntry = HarnessEntrySchema.safeParse(rawEntry)
+    if (!parsedEntry.success) {
+      formatEntryError(parsedEntry.error, file, entryPath)
+    }
+
+    const entry = parsedEntry.data
     const preset = harnessPreset(name)
-    const bin = optionalText(entry["bin"], file, `${path}.bin`) ?? preset?.command
-    if (bin === undefined) throw new CliError(`${file}: ${path}.bin is required (no shipped preset for "${name}"; shipped: ${Object.keys(HARNESS_PRESETS).join(", ")})`, 2)
-    const readyText = optionalText(entry["ready"], file, `${path}.ready`)
-    let ready = preset?.ready
-    if (readyText !== undefined) {
-      try {
-        ready = new RegExp(readyText)
-      } catch(error) {
-        throw new CliError(`${file}: ${path}.ready is not a valid regular expression: ${errorMessage(error)}`, 2)
-      }
+    const bin = entry.bin ?? preset?.command
+    if (bin === undefined) {
+      throw new CliError(
+        `${file}: ${entryPath}.bin is required (no shipped preset for "${name}"; shipped: ${Object.keys(HARNESS_PRESETS).join(", ")})`,
+        2,
+      )
     }
-    if (ready === undefined) throw new CliError(`${file}: ${path}.ready is required (no shipped preset for "${name}")`, 2)
-    const limitedText = optionalText(entry["limited"], file, `${path}.limited`)
-    let limited = preset?.limited
-    if (limitedText !== undefined) {
-      try {
-        limited = new RegExp(limitedText)
-      } catch(error) {
-        throw new CliError(`${file}: ${path}.limited is not a valid regular expression: ${errorMessage(error)}`, 2)
-      }
+
+    const ready = entry.ready !== undefined
+      ? compilePattern(entry.ready, file, `${entryPath}.ready`)
+      : preset?.ready
+    if (ready === undefined) {
+      throw new CliError(`${file}: ${entryPath}.ready is required (no shipped preset for "${name}")`, 2)
     }
-    const isDefault = entry["default"]
-    if (isDefault !== undefined && typeof isDefault !== "boolean") throw new CliError(`${file}: ${path}.default must be true or false`, 2)
-    if (isDefault === true) defaults.push(name)
+
+    const limited = entry.limited !== undefined
+      ? compilePattern(entry.limited, file, `${entryPath}.limited`)
+      : preset?.limited
+
+    if (entry.default === true) {
+      defaultNames.push(name)
+    }
+
     declared[name] = {
       name,
       bin,
       ready,
       ...(limited !== undefined ? { limited } : {}),
-      ...(preset?.note !== undefined && readyText === undefined ? { note: preset.note } : {}),
+      ...(preset?.note !== undefined && entry.ready === undefined ? { note: preset.note } : {}),
     }
   }
-  if (Object.keys(declared).length === 0) throw new CliError(`${file}: harnesses declares nothing; remove the section to allow the shipped presets`, 2)
-  if (defaults.length !== 1) {
-    throw new CliError(`${file}: harnesses: ${defaults.length} marked default${defaults.length === 0 ? "; set harnesses.NAME.default to true on one of them" : `: ${defaults.join(", ")}; only one may be`}`, 2)
-  }
-  return { declared, ...(defaults[0] === undefined ? {} : { defaultName: defaults[0] }), source: file }
-}
 
-function optionalText(value: unknown, file: string, path: string): string | undefined {
-  if (value === undefined) return undefined
-  if (typeof value !== "string" || value === "") throw new CliError(`${file}: ${path} must be a non-empty string`, 2)
-  return value
+  if (Object.keys(declared).length === 0) {
+    throw new CliError(`${file}: harnesses declares nothing; remove the section to allow the shipped presets`, 2)
+  }
+  if (defaultNames.length !== 1) {
+    const detail = defaultNames.length === 0
+      ? "; set harnesses.NAME.default to true on one of them"
+      : `: ${defaultNames.join(", ")}; only one may be`
+    throw new CliError(`${file}: harnesses: ${defaultNames.length} marked default${detail}`, 2)
+  }
+
+  return {
+    declared,
+    ...(defaultNames[0] === undefined ? {} : { defaultName: defaultNames[0] }),
+    source: file,
+  }
 }

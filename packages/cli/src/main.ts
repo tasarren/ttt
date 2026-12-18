@@ -1,24 +1,56 @@
-import { TTT_VERSION, usageError } from "@ttt/core"
-import { callerEnv, loadClientSettings } from "@ttt/daemon"
-import { saveAntigravityRoute } from "@ttt/harnesses"
-import { TMUX_USAGE, Tmux, disabledTmuxCommand, tmuxCommand, tmuxEnabled } from "@ttt/tmux"
+import { randomUUID } from "node:crypto"
 
-import { cancel } from "./commands/cancel.ts"
-import { read } from "./commands/inbox.ts"
-import { leave } from "./commands/leave.ts"
-import { reply, send } from "./commands/send.ts"
-import { listTeammates, teammate } from "./commands/teammate.ts"
-import { thread } from "./commands/thread.ts"
-import { threads } from "./commands/threads.ts"
-import { COMMAND_USAGE, verbUsage } from "./commands/usage.ts"
-import { whoami } from "./commands/whoami.ts"
+import { CliError, TTT_VERSION, cliCommand, runCommand } from "@ttt/core"
+import type { CommandContext, CommandDef, CommandScope } from "@ttt/core"
+import {
+  acquireOwnership,
+  callerEnv,
+  canonicalHome,
+  copyLegacySettings,
+  daemonCommand,
+  daemonHome,
+  daemonStatus,
+  defaultRuntimeSettings,
+  guardian,
+  isBusy,
+  isUuid,
+  loadClientSettings,
+  loadDaemonConfig,
+  setupPaths,
+} from "@ttt/daemon"
+import { createDbCommand, createMigrateCommand } from "@ttt/engine"
+import { EventBus, EventSource } from "@ttt/events"
+import { HarnessSetup, saveAntigravityRoute } from "@ttt/harnesses"
+import { TMUX_DISABLED, TMUX_USAGE, Tmux, tmuxCommand, tmuxEnabled } from "@ttt/tmux"
+import type { Command } from "commander"
+
+import { cancelCommand } from "./commands/cancel.ts"
+import { configCommand } from "./commands/config.ts"
+import { hook } from "./commands/hook.ts"
+import { readCommand } from "./commands/inbox.ts"
+import { joinCommand } from "./commands/join.ts"
+import { leaveCommand } from "./commands/leave.ts"
+import { recoverCommand } from "./commands/recover.ts"
+import { retiredReplyCommand, sendCommand } from "./commands/send.ts"
+import { sessionCommand } from "./commands/session.ts"
+import { teammateCommand } from "./commands/teammate.ts"
+import { threadCommand } from "./commands/thread.ts"
+import { threadsCommand } from "./commands/threads.ts"
+import { whoamiCommand } from "./commands/whoami.ts"
 import { closeContext, createContext, directory, openApi, withBase } from "./context.ts"
-import type { Handler } from "./context.ts"
+import type { CliScopes, Context } from "./context.ts"
+import { runDaemonCandidate } from "./daemon-entry.ts"
 
 /** Commands that only read: no receipt changes, so no badge to refresh. */
-const READ_ONLY = new Set(["threads", "whoami"])
+const READ_ONLY: ReadonlySet<string> = new Set(["threads", "whoami"])
 
-const COMMANDS: Record<string, Handler> = { send, reply, cancel, read, thread, threads, whoami, teammate, leave }
+/** Internal flags the daemon launcher passes to this binary; never shown in help. */
+const InternalFlag = {
+  ConfigDisk: "--ttt-config-disk",
+  Guardian: "--ttt-guardian",
+  Candidate: "--ttt-candidate",
+  Foreground: "--daemon",
+} as const
 
 const USAGE = `ttt — durable, batched messaging between teammates of one session
 
@@ -79,79 +111,192 @@ const ADMIN_USAGE = `ttt admin commands
   ttt migrate [--dry-run] [--force] [--cleanup] [--backup]
   ttt --version                                 print the package version`
 
-export async function main(argv: string[], binPath: string): Promise<void> {
-  const [first, ...rest] = argv
-  if (first === undefined || first === "-h" || first === "--help" || first === "help") {
-    process.stdout.write(`${rest[0] === "admin" ? ADMIN_USAGE : USAGE}\n`)
-    return
-  }
-  if (first === "--version") {
-    process.stdout.write(`${TTT_VERSION}\n`)
-    return
+/**
+ * The `ttt` composition root: mounts every command subtree, resolves the context each action needs, and flushes
+ * the CLI event bus before the process exits. Help and parse errors never load settings or start the daemon.
+ */
+export class TttApp {
+  private readonly binPath: string
+  private argv: readonly string[] = []
+
+  constructor(binPath: string) {
+    this.binPath = binPath
   }
 
-  const localUsage = COMMAND_USAGE[first]
-  if (localUsage !== undefined && (rest[0] === "--help" || rest[0] === "-h")) {
-    process.stdout.write(`${localUsage}\n`)
-    return
+  async run(argv: string[]): Promise<void> {
+    this.argv = argv
+    if (await this.runInternal(argv)) return
+    await runCommand(this.program(), argv)
   }
 
-  // Optional tmux module: auto-detects tmux on PATH or respects tmux.enabled config.
-  if (first === "tmux") {
-    const isHelp = rest.length === 0 || rest[0] === "--help" || rest[0] === "-h" || rest[0] === "help" || rest.includes("--help") || rest.includes("-h")
-    if (isHelp) {
-      await tmuxCommand.run(rest, {
-        settings: { ...callerEnv(), readMax: 10, staleMinutes: 15, wait: { seconds: 120, maxSeconds: 300, maxIdle: 5 }, capture: { lines: 40, maxLines: 500 }, tmux: { enabled: "auto", badges: true, inputSettleMs: 800, postPasteMs: 500, enterPresses: 3, postSendMs: 300 }, harnesses: { declared: {}, source: "shipped" }, wake: { enabled: true, warnSeconds: 300 } },
-        snapshot: null, binPath, session: "", senderName: "", windowName: "", senderPane: "",
-        actor: null, claim: null, claimed: false, client: null, records: null,
-        bus: new (await import("@ttt/events")).EventBus(), stdout: process.stdout, stderr: process.stderr, stdin: process.stdin,
+  private program(): Command {
+    const scopes: CliScopes = { caller: (run) => this.callerScope(run), base: (run) => this.baseScope(run) }
+    const standalone: CommandScope = (run) => run(this.standaloneContext())
+    const program = cliCommand("ttt", USAGE)
+      .version(TTT_VERSION, "--version")
+      .helpCommand(false)
+      .enablePositionalOptions()
+    const commands: Command[] = [
+      sendCommand(scopes),
+      retiredReplyCommand(),
+      cancelCommand(scopes),
+      readCommand(scopes),
+      threadCommand(scopes),
+      threadsCommand(scopes),
+      whoamiCommand(scopes),
+      teammateCommand(scopes),
+      leaveCommand(scopes),
+      joinCommand(scopes),
+      sessionCommand(scopes),
+      configCommand(this.binPath),
+      recoverCommand(this.binPath),
+      this.hookCommand(),
+      this.helpCommand(),
+      tmuxCommand.build((run) => this.tmuxScope(run)),
+      ...this.adminCommands().map((command) => command.build(standalone)),
+    ]
+    for (const command of commands) program.addCommand(command)
+    return program
+  }
+
+  private adminCommands(): CommandDef[] {
+    return [
+      daemonCommand,
+      createDbCommand({ canonicalHome, acquireOwnership, isOwnershipBusy: isBusy }),
+      createMigrateCommand({
+        isDaemonRunning: async(home) => {
+          const status = await daemonStatus(home)
+          return "state" in status && status.state === "ready"
+        },
+        copyLegacySettings,
+      }),
+      new HarnessSetup(() => setupPaths()).command,
+    ]
+  }
+
+  private helpCommand(): Command {
+    return cliCommand("help", USAGE).argument("[topic]").action((topic: string | undefined) => {
+      process.stdout.write(`${topic === "admin" ? ADMIN_USAGE : USAGE}\n`)
+    })
+  }
+
+  /** Hooks parse their own harness arguments and always exit 0, so Commander passes everything through. */
+  private hookCommand(): Command {
+    return cliCommand("hook", "usage: ttt hook HARNESS [MODE] ...")
+      .argument("[args...]")
+      .passThroughOptions()
+      .allowUnknownOption()
+      .helpOption(false)
+      .action((args: string[]) => hook(args, this.binPath))
+  }
+
+  /** The calling teammate's context; a mutating command then refreshes badges through `cli.command.finished`. */
+  private async callerScope(run: (ctx: Context) => Promise<void>): Promise<void> {
+    const ctx = await createContext(this.binPath)
+    try {
+      await saveAntigravityRoute(ctx.settings)
+      await run(ctx)
+      const [command = "", ...rest] = this.argv
+      const mutating = !READ_ONLY.has(command)
+      const found = mutating && ctx.session !== "" ? await directory(ctx, true).catch(() => undefined) : undefined
+      ctx.bus.emit("cli.command.finished", {
+        command,
+        argv: rest,
+        mutating,
+        session: ctx.session,
+        ...(found === undefined ? {} : { directory: found }),
       })
+      await ctx.bus.flush()
+    } finally {
+      await closeContext(ctx)
+    }
+  }
+
+  /** Settings and a daemon connection without a caller identity: join, session, teammate list. */
+  private async baseScope(run: (ctx: Context) => Promise<void>): Promise<void> {
+    const client = await loadClientSettings(callerEnv(), this.binPath)
+    await withBase(client, new Tmux(client.settings.tmux), this.binPath, run)
+  }
+
+  /** `ttt tmux` verbs: refused when the module is disabled, else run with the daemon's records client. */
+  private async tmuxScope(run: (ctx: CommandContext) => Promise<void>): Promise<void> {
+    const env = callerEnv()
+    const client = await loadClientSettings(env, this.binPath)
+    if (!await tmuxEnabled(client.settings, env)) throw new CliError(TMUX_DISABLED, 2)
+    await withBase(client, new Tmux(client.settings.tmux), this.binPath, async(ctx) => {
+      await openApi(ctx)
+      await run(ctx)
+    })
+  }
+
+  /** Admin commands need only settings: they own or inspect the store and never resolve a caller. */
+  private standaloneContext(): CommandContext {
+    const env = callerEnv()
+    return {
+      settings: { ...defaultRuntimeSettings(), ...env },
+      snapshot: null,
+      binPath: this.binPath,
+      session: "",
+      senderName: "",
+      windowName: "",
+      senderPane: env.currentPane ?? "",
+      actor: null,
+      claim: null,
+      claimed: false,
+      client: null,
+      records: null,
+      bus: new EventBus({ source: EventSource.Cli }),
+      stdout: process.stdout,
+      stderr: process.stderr,
+      stdin: process.stdin,
+    }
+  }
+
+  /** Runs an internal daemon-launcher flag; false when ARGV is a normal command line. */
+  private async runInternal(argv: string[]): Promise<boolean> {
+    const [flag, ...args] = argv
+    switch (flag) {
+      case InternalFlag.ConfigDisk:
+        await this.configFromDisk(args)
+        return true
+      case InternalFlag.Guardian:
+      case InternalFlag.Candidate:
+        await this.startOwner(flag, args)
+        return true
+      case InternalFlag.Foreground:
+        if (args.length !== 0) throw new CliError("usage: ttt --daemon", 2)
+        await runDaemonCandidate({ home: daemonHome(), instanceId: randomUUID(), binPath: this.binPath }, true)
+        return true
+      default:
+        return false
+    }
+  }
+
+  private async configFromDisk(args: string[]): Promise<void> {
+    const [home, mode] = args
+    if (args.length !== 2 || home?.startsWith("/") !== true || (mode !== "show" && mode !== "validate")) {
+      throw new CliError("invalid internal config arguments", 2)
+    }
+    const loaded = await loadDaemonConfig(home)
+    if (mode === "validate") {
+      const deprecated = loaded.deprecated.length === 0
+        ? ""
+        : `ttt: ignored retired settings ${loaded.deprecated.join(", ")}: normal mail now wakes at turn end; remove them\n`
+      process.stdout.write(`Configuration valid.\n${deprecated}`)
       return
     }
-    const env = callerEnv()
-    const client = await loadClientSettings(env, binPath)
-    const active = await tmuxEnabled(client.settings, env)
-    await withBase(client, new Tmux(client.settings.tmux), binPath, async(ctx) => {
-      if (!active) {
-        await disabledTmuxCommand.run(rest, ctx)
-        return
-      }
-      if (["layout", "record", "save", "restore"].includes(rest[0] ?? "")) {
-        await openApi(ctx)
-      } else {
-        await openApi(ctx).catch(() => undefined)
-      }
-      await tmuxCommand.run(rest, ctx)
-    })
-    return
+    const shown = { source: "disk", home: loaded.home, file: loaded.file, configRevision: loaded.configRevision, ...loaded.serialized }
+    process.stdout.write(`${JSON.stringify(shown, null, 2)}\n`)
   }
 
-  if (first === "teammate" && (rest.includes("--help") || rest.includes("-h"))) {
-    process.stdout.write(`${verbUsage(COMMAND_USAGE["teammate"] ?? "", rest[0])}\n`)
-    return
-  }
-  if (first === "teammate" && rest[0] === "list") {
-    await listTeammates(rest.slice(1), binPath)
-    return
-  }
-
-  const handler = COMMANDS[first]
-  if (handler === undefined) throw usageError(`unknown command: ${first}`)
-  const ctx = await createContext(binPath)
-  try {
-    await saveAntigravityRoute(ctx.settings)
-    await handler(rest, ctx)
-    const mutating = !READ_ONLY.has(first)
-    const dir = mutating && ctx.session !== "" ? await directory(ctx, true).catch(() => undefined) : undefined
-    ctx.bus.emit("cli.command.finished", {
-      command: first,
-      argv: rest,
-      mutating,
-      session: ctx.session,
-      ...(dir === undefined ? {} : { directory: dir }),
-    })
-    await ctx.bus.flush()
-  } finally {
-    await closeContext(ctx)
+  private async startOwner(flag: string, args: string[]): Promise<void> {
+    const [home, instanceId, replaceFlag, replaceInstanceId] = args
+    const replacing = args.length === 4 && replaceFlag === "--replace" && isUuid(replaceInstanceId)
+    if ((args.length !== 2 && !replacing) || home?.startsWith("/") !== true || !isUuid(instanceId)) {
+      throw new CliError("invalid internal startup arguments", 2)
+    }
+    const options = { home, instanceId, binPath: this.binPath, ...(replacing ? { replaceInstanceId } : {}) }
+    if (flag === InternalFlag.Guardian) await guardian(options)
+    else await runDaemonCandidate(options)
   }
 }

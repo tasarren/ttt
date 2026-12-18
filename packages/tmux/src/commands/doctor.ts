@@ -4,11 +4,10 @@ import { isAbsolute } from "node:path"
 import { CheckState, MIN_TMUX_VERSION, OptionScope, PROFILES, UserOption } from "../index.ts"
 import type { OptionCheck, SetupProfile, TreePane, TreeSession, TreeWindow } from "../index.ts"
 
-import { CliError, findBinary, parseCommandArgs, parseSessionRecordText, skillInstalls, SkillState, usageError } from "@ttt/core"
+import { CliError, findBinary, parseSessionRecordText, skillInstalls, SkillState } from "@ttt/core"
 import type { HarnessSettings } from "@ttt/core"
-import type { TmuxVerb, TmuxVerbContext } from "./tmux-context.ts"
+import type { TmuxVerbContext } from "./tmux-context.ts"
 
-const DOCTOR_OPTIONS = { json: { type: "boolean", default: false }, strict: { type: "boolean", default: false } } as const
 
 const Severity = { Ok: "ok", Warn: "warn", Fail: "fail" } as const
 type Severity = (typeof Severity)[keyof typeof Severity]
@@ -21,15 +20,13 @@ interface Finding {
 }
 
 /** `ttt tmux doctor [--json] [--strict]`: read-only checks; `--strict` exits 1 on any warning. */
-export const doctor: TmuxVerb = async(argv, ctx) => {
-  const { values, positionals } = parseCommandArgs(argv, DOCTOR_OPTIONS)
-  if (positionals.length > 0) throw usageError("usage: ttt tmux doctor [--json] [--strict]")
+export async function doctor(ctx: TmuxVerbContext, values: { json?: boolean; strict?: boolean }): Promise<void> {
   const findings = await diagnose(ctx, ctx.session)
-  if (values.json) process.stdout.write(`${JSON.stringify(findings, null, 2)}\n`)
+  if (values.json === true) process.stdout.write(`${JSON.stringify(findings, null, 2)}\n`)
   else process.stdout.write(findings.map(formatFinding).join("\n") + "\n")
-  const worst = findings.some((finding) => finding.severity === Severity.Fail) ? Severity.Fail
-    : findings.some((finding) => finding.severity === Severity.Warn) ? Severity.Warn : Severity.Ok
-  if (worst === Severity.Fail || (values.strict && worst === Severity.Warn)) throw new CliError(`doctor found problems in ${ctx.session}`)
+  const failed = findings.some((finding) => finding.severity === Severity.Fail)
+  const warned = findings.some((finding) => finding.severity === Severity.Warn)
+  if (failed || (values.strict === true && warned)) throw new CliError(`doctor found problems in ${ctx.session}`)
 }
 
 async function diagnose(ctx: TmuxVerbContext, session: string): Promise<Finding[]> {

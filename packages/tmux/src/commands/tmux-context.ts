@@ -27,8 +27,6 @@ export interface TmuxVerbContext {
   version: string
 }
 
-export type TmuxVerb = (argv: string[], ctx: TmuxVerbContext) => Promise<void>
-
 /** Builds the verb context from the shared command context the composition root resolved. */
 export async function createTmuxContext(ctx: CommandContext, sessionOverride: string | undefined): Promise<TmuxVerbContext> {
   const { records, client } = ctx

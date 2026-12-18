@@ -30,7 +30,7 @@ export function assertSnapshot(expected: SnapshotRef, actual: SnapshotRef): void
 }
 
 function missingEndpoint(error: unknown): boolean {
-  return isErrno(error, "ENOENT") || isErrno(error, "ECONNREFUSED")
+  return isErrno(error, "ENOENT") || isErrno(error, "ECONNREFUSED") || isErrno(error, "ECONNRESET")
 }
 
 function control(home: string, request: ControlRequest, timeout = CONTROL_TIMEOUT_MS): Promise<ControlResponse> {

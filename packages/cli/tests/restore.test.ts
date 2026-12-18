@@ -7,7 +7,7 @@ import { test } from "vitest"
 
 import { socketPath } from "@ttt/daemon"
 import { RecoveryOutput, RecoveryStore, connectDaemon, invokeWithRecovery } from "@ttt/daemon-client"
-import { RestoreStep, inspectStore, restoreStore } from "@ttt/engine"
+import { EngineStore, RestoreStep, StoreBackup } from "@ttt/engine"
 import { dispose, seededHome, send, status, ttt } from "./fixtures/daemon.ts"
 import type { Run } from "./fixtures/daemon.ts"
 
@@ -30,7 +30,7 @@ test("restore publishes a new incarnation; an interrupted restore keeps starters
     const first = JSON.parse(restored.stdout) as { outcome: string; incarnation: string; original: string }
     assert.deepEqual([first.outcome, (await readFile(join(home, "ttt.sqlite")))[18]], ["restored", 2], "installed store is WAL")
     assert.notEqual(first.incarnation, before)
-    assert.equal(inspectStore(first.original).incarnation, before)
+    assert.equal(new EngineStore(first.original).inspect().incarnation, before)
     // ACC-31: an envelope saved before the backup never executes against restored history.
     assert.equal(status(await ttt(home, "daemon", "start")).application.incarnation, first.incarnation)
     const connection = await connectDaemon({ kind: "unix", socketPath: socketPath(home) })
@@ -44,10 +44,10 @@ test("restore publishes a new incarnation; an interrupted restore keeps starters
     const envelope = join(home, "recovery", first.incarnation, `${randomUUID()}.json`)
     await mkdir(join(home, "recovery", first.incarnation), { recursive: true, mode: 0o700 })
     await writeFile(envelope, "{}", { mode: 0o600 })
-    assert.throws(() => restoreStore({ home, backup: snap, interrupt: (step) => {
+    assert.throws(() => new StoreBackup(home).restore(snap, (step) => {
       if (step === RestoreStep.ReplacementInstalled) throw new Error("interrupted")
-    } }), /interrupted/)
-    const installed = inspectStore(join(home, "ttt.sqlite")).incarnation
+    }), /interrupted/)
+    const installed = new EngineStore(join(home, "ttt.sqlite")).inspect().incarnation
     assert.notEqual(installed, first.incarnation)
     // ponytail: a loaded CI host can outlast the 5 s start budget of source-mode starters (TASK-19 tmux 3.8 run).
     // A timed-out starter is an honest exit 4; its retry still meets the one owner or races a fresh one.

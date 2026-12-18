@@ -4,10 +4,10 @@ import { performance } from "node:perf_hooks"
 import { CliError, errorMessage } from "@ttt/core"
 import { START_TIMEOUT_MS, STOP_TIMEOUT_MS, isActivation, isStartupError } from "./protocol.ts"
 import type { StartupError } from "./protocol.ts"
-import { loadDaemonConfig } from "./settings.ts"
+import { DaemonConfig } from "./settings.ts"
 import type { LoadedDaemonConfig } from "./settings.ts"
-import { acquireOwnership, canonicalHome, isBusy, recoverSocket } from "./ownership.ts"
-import { serve } from "./serve.ts"
+import { HomeOwnership, isBusy } from "./ownership.ts"
+import { DaemonServer } from "./serve.ts"
 import { stopDaemon } from "./start.ts"
 
 export type LaunchOptions = { home: string; binPath: string; instanceId: string; replaceInstanceId?: string }
@@ -64,12 +64,13 @@ export async function guardian(options: LaunchOptions): Promise<void> {
 
 export async function candidate(options: LaunchOptions, foreground = false): Promise<void> {
   process.umask(0o077)
-  const home = await canonicalHome(options.home, true)
+  const home = await HomeOwnership.canonical(options.home, true)
   if (home === undefined) throw new Error("home unavailable")
+  const ownership = new HomeOwnership(home)
   // DEC-170: load and validate runtime config once before stopping any running daemon or acquiring ownership.
   let config: LoadedDaemonConfig
   try {
-    config = await loadDaemonConfig(home)
+    config = await DaemonConfig.load(home)
   } catch(error) {
     if (foreground) throw error
     const exitCode = error instanceof CliError ? error.exitCode : 2
@@ -88,7 +89,7 @@ export async function candidate(options: LaunchOptions, foreground = false): Pro
     }
   }
   let release: () => void
-  try { release = acquireOwnership(home) } catch(error) {
+  try { release = ownership.acquire() } catch(error) {
     if (isBusy(error)) { process.exitCode = 75; return }
     throw error
   }
@@ -109,15 +110,15 @@ export async function candidate(options: LaunchOptions, foreground = false): Pro
   let startupTimer: ReturnType<typeof setTimeout> | undefined
   if (foreground) startupTimer = setTimeout(() => { process.stderr.write("daemon preparation timed out\n"); process.exit(1) }, START_TIMEOUT_MS)
   try {
-    await recoverSocket(home)
+    await ownership.recoverSocket()
     // A source checkout resolves its worker beside this module; a built package uses the bundled worker.
     const workerUrl = import.meta.url.endsWith(".ts") ? new URL("./worker.ts", import.meta.url)
       : new URL("./daemon-worker.mjs", import.meta.url)
-    await serve({ home, instanceId: options.instanceId, config, workerUrl, activate,
+    await new DaemonServer({ home, instanceId: options.instanceId, config, workerUrl, activate,
       onPrepared: () => {
         clearTimeout(startupTimer)
         if (!foreground) process.send?.({ kind: "prepared", instanceId: options.instanceId })
-      }, releaseOwnership: release })
+      }, releaseOwnership: release }).run()
   } finally {
     clearTimeout(startupTimer)
     process.off("message", message)

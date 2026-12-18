@@ -1,11 +1,11 @@
-import { CliError, CommandGroup, canonicalJson, errorMessage, findBinary } from "@ttt/core"
+import { CliError, canonicalJson, cliCommand, errorMessage, findBinary } from "@ttt/core"
 import type {
   CallerEnv, CallerResolver, CliEventMap, CommandContext, CommandDef, DeliveryAttempt, PaneDeliveryHandler, RecheckedAttempt,
   RuntimeSettings, SeatProbe, TmuxBindingEvidence, TmuxEvidenceV1, TmuxTimingOptions, TttModule,
 } from "@ttt/core"
 import type { EventBus } from "@ttt/events"
 
-import { TMUX_USAGE, runTmuxVerb } from "./commands/index.ts"
+import { buildTmuxCommand } from "./commands/index.ts"
 import { generateSeatName } from "./commands/names.ts"
 import { seatClaim } from "./commands/tmux-context.ts"
 import { DEFAULT_TMUX_OPTIONS } from "./input.ts"
@@ -204,22 +204,20 @@ async function syncBadges(tmux: Tmux, session: string, found: NonNullable<CliEve
   await tmux.screen.refreshStatus(session)
 }
 
-export const tmuxCommand: CommandDef = {
-  name: "tmux",
-  summary: "panes, windows, layouts and session setup",
-  usage: TMUX_USAGE,
-  group: CommandGroup.Tmux,
-  run: runTmuxVerb,
-}
+export const tmuxCommand: CommandDef = { name: "tmux", build: buildTmuxCommand }
 
-/** Registered by the composition root in place of `tmuxCommand` when the module is disabled. */
+export const TMUX_DISABLED = "tmux is disabled (tmux.enabled: false in config, or no tmux on PATH)"
+
+/** Mounted by the composition root in place of `tmuxCommand` when the module is disabled. */
 export const disabledTmuxCommand: CommandDef = {
   name: "tmux",
-  summary: "disabled",
-  group: CommandGroup.Tmux,
-  run: async(): Promise<void> => {
-    throw new CliError("tmux is disabled (tmux.enabled: false in config, or no tmux on PATH)", 2)
-  },
+  build: () => cliCommand("tmux", `usage: ttt tmux ...\n${TMUX_DISABLED}`, "disabled")
+    .allowUnknownOption()
+    .allowExcessArguments()
+    .helpOption(false)
+    .action(() => {
+      throw new CliError(TMUX_DISABLED, 2)
+    }),
 }
 
 /** `tmux`: the daemon's timing snapshot; `timing`: the quiet gate, shortened by tests. */

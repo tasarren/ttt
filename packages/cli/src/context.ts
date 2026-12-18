@@ -14,6 +14,7 @@ import type {
   BodySink,
   CliEventMap,
   CommandContext,
+  CommandScope,
   DaemonClient,
   DirectoryDataV1,
   OperationReply,
@@ -86,7 +87,11 @@ export interface Context extends CommandContext {
 const NAMES_HINT = "names may have changed: run ttt tmux tree"
 const JOIN_HINT = "run ttt join --name NAME"
 
-export type Handler = (argv: string[], ctx: Context) => Promise<void>
+/** Where a command action runs: `caller` resolves the calling teammate; `base` needs no identity. */
+export interface CliScopes {
+  caller: CommandScope<Context>
+  base: CommandScope<Context>
+}
 
 /** A claim-carrying request uses random placeholder refs; the board replaces them from the claim. */
 export const placeholder = (): ActorRef => ({ sessionId: randomUUID(), teammateId: randomUUID() })

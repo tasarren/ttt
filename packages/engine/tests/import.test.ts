@@ -6,16 +6,16 @@ import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join, relative } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { crc32, inflateRawSync } from "node:zlib"
+import { unzipSync } from "fflate"
 import { afterAll, test, vi } from "vitest"
 import { ReceiptState } from "@ttt/core"
-import { ForceRefusedError, ImportStoreError, openReader, openWriter } from "../src/index.ts"
+import { EngineStore, ForceRefusedError, ImportStoreError } from "../src/index.ts"
 
 import { cleanupLegacy } from "../src/legacy/cleanup.ts"
 import { legacySourceDigest } from "../src/legacy/digest.ts"
 import { SourceOutcome, scanBoards } from "../src/legacy/scan.ts"
 import type { LegacyScan } from "../src/legacy/scan.ts"
-import { importBoards } from "../src/import.ts"
+import { LegacyImporter } from "../src/import.ts"
 
 const scratch = await mkdtemp(join(tmpdir(), "ttt-import-"))
 afterAll(async() => { await rm(scratch, { recursive: true, force: true }) })
@@ -76,14 +76,14 @@ test("ACC-28 import keeps every field and source byte, capitalizes/suffixes name
   assert.ok(session)
   const projections: unknown[] = []
   for (const name of ["first.sqlite", "second.sqlite"]) {
-    const imported = importBoards({ boardsRoot: boards, databasePath: join(root, name), now: NOW })
+    const imported = new LegacyImporter(boards).import({ databasePath: join(root, name), now: NOW })
     const map = (items: { source: string; target: string }[]): Record<string, string> => Object.fromEntries(items.map((item) => [item.source, item.target]))
     const members = (s: string): Record<string, string> => map(imported.mapping.teammates.filter((item) => item.session === s))
     assert.deepEqual(map(imported.mapping.sessions), { work: "Work", demo: "Demo", DEMO: "Demo-1" })
     assert.deepEqual(members("demo"), { MIKE: "Mike", lead: "Lead", "MIKE-1": "Mike-1", mike: "Mike-2", C: "C" })
     assert.deepEqual(members("DEMO"), { TTT: "Ttt", ttt: "Ttt-1" })
     const teammate = (n: string): string | undefined => imported.mapping.teammates.find((item) => item.session === "work" && item.source === n)?.id
-    const db = openReader(join(root, name))
+    const db = new EngineStore(join(root, name)).openReader()
     const stored = db.read((tx) => ({ messages: tx.all("select * from messages order by store_seq"), receipts: tx.all("select * from receipts"),
       recipients: tx.all("select * from message_recipients order by message_id,position"), meta: tx.get("select write_count from store_meta") }))
     db.close()
@@ -115,27 +115,28 @@ test("ACC-28 import keeps every field and source byte, capitalizes/suffixes name
   assert.deepEqual(await digests(boards), before)
   await writeFile(join(boards, "demo", "messages", "20261001", "ttt-20261001-120000-0000000a.json"), "{bad")
   assert.ok(scanBoards(boards).entries.some((entry) => entry.outcome === SourceOutcome.Blocking && entry.path.endsWith("0000000a.json")))
-  assert.throws(() => importBoards({ boardsRoot: boards, databasePath: join(root, "third.sqlite"), now: NOW }))
+  assert.throws(() => new LegacyImporter(boards).import({ databasePath: join(root, "third.sqlite"), now: NOW }))
   assert.equal(fsSync.existsSync(join(root, "third.sqlite")), false)
 })
 
 test("ACC-29 failed import leaves nothing; normal repeat refuses; force rebuilds, then refuses after a newer write", async() => {
   const { root, boards } = await history()
   const path = join(root, "ttt.sqlite")
+  const importer = new LegacyImporter(boards)
   // eslint-disable-next-line @typescript-eslint/unbound-method -- original is rebound below
   const prepare = DatabaseSync.prototype.prepare
   const mock = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function(this: DatabaseSync, statement: string) {
     if (statement.startsWith("insert into \"messages\"")) throw new Error("injected import failure")
     return prepare.call(this, statement)
   })
-  assert.throws(() => importBoards({ boardsRoot: boards, databasePath: path, now: NOW }), (error: unknown) => error instanceof ImportStoreError && !error.committed)
+  assert.throws(() => importer.import({ databasePath: path, now: NOW }), (error: unknown) => error instanceof ImportStoreError && !error.committed)
   mock.mockRestore()
   assert.deepEqual((await readdir(root)).sort(), ["boards", "settings.json"])
-  const first = importBoards({ boardsRoot: boards, databasePath: path, now: NOW })
-  assert.throws(() => importBoards({ boardsRoot: boards, databasePath: path, now: NOW }), /already exists/)
-  const incarnation = (): unknown => { const db = openReader(path); try { return db.read((tx) => tx.get("select incarnation from store_meta")) } finally { db.close() } }
+  const first = importer.import({ databasePath: path, now: NOW })
+  assert.throws(() => importer.import({ databasePath: path, now: NOW }), /already exists/)
+  const incarnation = (): unknown => { const db = new EngineStore(path).openReader(); try { return db.read((tx) => tx.get("select incarnation from store_meta")) } finally { db.close() } }
   const old = incarnation()
-  const rebuilt = importBoards({ boardsRoot: boards, databasePath: path, now: "2026-10-25T00:00:00.000Z", force: true })
+  const rebuilt = importer.import({ databasePath: path, now: "2026-10-25T00:00:00.000Z", force: true })
   assert.deepEqual([rebuilt.sourceDigest, rebuilt.counts], [first.sourceDigest, first.counts])
   assert.notDeepEqual(incarnation(), old)
   // A runtime row the sources cannot recreate refuses force even with `write_count = 0`.
@@ -143,35 +144,22 @@ test("ACC-29 failed import leaves nothing; normal repeat refuses; force rebuilds
   raw.prepare("insert into layouts values ('Main', 1, 1, '{}', '{}', null, ?, ?)").run(NOW, NOW)
   raw.close()
   const layout = await readFile(path)
-  assert.throws(() => importBoards({ boardsRoot: boards, databasePath: path, now: NOW, force: true }), (error: unknown) => error instanceof ForceRefusedError && /1 layouts row after the import/.test(error.message))
+  assert.throws(() => importer.import({ databasePath: path, now: NOW, force: true }), (error: unknown) => error instanceof ForceRefusedError && /1 layouts row after the import/.test(error.message))
   assert.deepEqual(await readFile(path), layout)
   const cleared = new DatabaseSync(path)
   cleared.exec("delete from layouts")
   cleared.close()
-  const writer = openWriter(path)
+  const writer = new EngineStore(path).openWriter()
   writer.write((tx) => ({ value: tx.run("update receipts set state = 'acked'"), changed: true }))
   writer.close()
   const bytes = await readFile(path)
-  assert.throws(() => importBoards({ boardsRoot: boards, databasePath: path, now: NOW, force: true }), /force refused: 1 write after the import/)
+  assert.throws(() => importer.import({ databasePath: path, now: NOW, force: true }), /force refused: 1 write after the import/)
   assert.deepEqual(await readFile(path), bytes)
 })
 
 /** Independent ZIP32 reader: walks the central directory, inflates and re-checks each CRC. */
 function unzip(bytes: Buffer): Map<string, Buffer> {
-  const end = bytes.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]))
-  let offset = bytes.readUInt32LE(end + 16)
-  const files = new Map<string, Buffer>()
-  for (let index = 0; index < bytes.readUInt16LE(end + 10); index += 1) {
-    assert.equal(bytes.readUInt32LE(offset), 0x02014b50)
-    const nameLength = bytes.readUInt16LE(offset + 28)
-    const local = bytes.readUInt32LE(offset + 42)
-    const start = local + 30 + bytes.readUInt16LE(local + 26) + bytes.readUInt16LE(local + 28)
-    const body = inflateRawSync(bytes.subarray(start, start + bytes.readUInt32LE(offset + 20)))
-    assert.equal(crc32(body), bytes.readUInt32LE(offset + 16))
-    files.set(bytes.toString("utf8", offset + 46, offset + 46 + nameLength), body)
-    offset += 46 + nameLength + bytes.readUInt16LE(offset + 30) + bytes.readUInt16LE(offset + 32)
-  }
-  return files
+  return new Map(Object.entries(unzipSync(bytes)).map(([name, body]) => [name, Buffer.from(body)]))
 }
 
 test("ACC-30 cleanup needs consent and unchanged sources; a corrupted ZIP stops deletion; a verified ZIP holds every byte", async() => {

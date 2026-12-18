@@ -20,6 +20,7 @@
     "@ttt/core": "workspace:*",
     "@ttt/engine": "workspace:*",
     "@ttt/events": "workspace:*",
-    "drizzle-orm": "catalog:runtime"
+    "drizzle-orm": "catalog:runtime",
+    "zod": "catalog:runtime"
   }
 }

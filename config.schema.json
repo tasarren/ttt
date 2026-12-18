@@ -33,7 +33,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": { "type": ["boolean", "string"], "enum": [true, false, "auto"], "default": "auto", "description": "auto detects tmux on PATH; false refuses tmux-backed command contexts before any terminal effect." },
+        "enabled": { "enum": [true, false, "auto"], "default": "auto", "description": "auto detects tmux on PATH; false refuses tmux-backed command contexts before any terminal effect." },
         "inputSettleMs": { "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 800, "description": "Pause after clearing the target's input line." },
         "postPasteMs": { "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 500, "description": "Pause after the paste and between Enter presses." },
         "enterPresses": { "type": "integer", "minimum": 0, "default": 3, "description": "Enter presses after a paste; slow TUIs swallow the first." },
@@ -53,14 +53,18 @@
       "type": "object",
       "additionalProperties": false,
       "description": "Optional remote WebSocket transport (disabled by default).",
+      "if": { "properties": { "enabled": { "const": true } }, "required": ["enabled"] },
+      "then": { "required": ["token"] },
       "properties": {
         "enabled": { "type": "boolean", "default": false, "description": "true enables the remote WebSocket listener (requires remote.token)." },
-        "host": { "type": "string", "minLength": 1, "default": "127.0.0.1", "description": "Bind address for the remote WebSocket listener." },
-        "port": { "type": "integer", "minimum": 0, "maximum": 65535, "default": 0, "description": "Port for the remote WebSocket listener." },
-        "token": { "type": "string", "minLength": 1, "description": "Required Bearer token when remote.enabled is true." },
+        "host": { "type": "string", "pattern": "\\S", "default": "127.0.0.1", "description": "Bind address for the remote WebSocket listener." },
+        "port": { "type": "integer", "minimum": 0, "maximum": 65535, "default": 0, "description": "Port for the remote WebSocket listener; 0 picks a free port." },
+        "token": { "type": "string", "pattern": "\\S", "description": "Required Bearer token when remote.enabled is true." },
         "tls": {
           "type": "object",
           "additionalProperties": false,
+          "required": ["cert", "key"],
+          "description": "Native TLS for the listener; both paths are required.",
           "properties": {
             "cert": { "type": "string", "minLength": 1, "description": "Path to PEM TLS certificate." },
             "key": { "type": "string", "minLength": 1, "description": "Path to PEM TLS private key." }

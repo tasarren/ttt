@@ -6,6 +6,7 @@ import { join, resolve } from "node:path"
 
 import { parseTree, printParseErrorCode } from "jsonc-parser"
 import type { Node, ParseError } from "jsonc-parser"
+import { z } from "zod"
 import {
   CHAT_ENV,
   CONFIG_FILES,
@@ -28,7 +29,6 @@ import type {
   ResolvedHarness,
   RuntimeSettings,
   SerializedHarness,
-  SerializedPattern,
   SerializedRuntimeSettings,
   Settings,
   SetupPaths,
@@ -151,37 +151,61 @@ function settingsSections(raw: unknown, file: string): {
   return { root, wait, capture, tmux, wake, remote }
 }
 
+const PlainObjectSchema = z.record(z.string(), z.unknown())
+
+const RemoteTlsSchema = z.strictObject({
+  cert: z.string().min(1),
+  key: z.string().min(1),
+})
+
+const RemoteSectionSchema = z.strictObject({
+  enabled: z.boolean().optional(),
+  host: z.string().refine((host) => host.trim() !== "").optional(),
+  port: z.number().refine((port) => Number.isSafeInteger(port) && port >= 0 && port <= 65535).optional(),
+  token: z.string().refine((token) => token.trim() !== "").optional(),
+  tls: RemoteTlsSchema.optional(),
+})
+
+const SerializedPatternSchema = z.strictObject({
+  source: z.string(),
+  flags: z.string(),
+})
+
+const SerializedHarnessSchema = z.strictObject({
+  name: z.string(),
+  bin: z.string().min(1),
+  ready: SerializedPatternSchema,
+  limited: SerializedPatternSchema.optional(),
+  note: z.string().optional(),
+})
+
 function parseRemoteSection(raw: Record<string, unknown> | undefined, file: string, exitCode: number): RemoteSettings | undefined {
   if (raw === undefined) return undefined
-  const enabled = raw["enabled"] === undefined ? false : raw["enabled"]
-  if (typeof enabled !== "boolean") throw new CliError(`${file}: remote.enabled must be true or false`, exitCode)
-  const host = raw["host"] === undefined ? "127.0.0.1" : raw["host"]
-  if (typeof host !== "string" || host.trim() === "") throw new CliError(`${file}: remote.host must be a non-empty string`, exitCode)
-  const port = raw["port"] === undefined ? 0 : raw["port"]
-  if (typeof port !== "number" || !Number.isSafeInteger(port) || port < 0 || port > 65535) {
-    throw new CliError(`${file}: remote.port must be an integer from 0 to 65535`, exitCode)
+  const parsed = RemoteSectionSchema.safeParse(raw)
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]
+    const field = issue?.path[0]
+    if (field === "enabled") throw new CliError(`${file}: remote.enabled must be true or false`, exitCode)
+    if (field === "host") throw new CliError(`${file}: remote.host must be a non-empty string`, exitCode)
+    if (field === "port") throw new CliError(`${file}: remote.port must be an integer from 0 to 65535`, exitCode)
+    if (field === "token") throw new CliError(`${file}: remote.token must be a non-empty string`, exitCode)
+    if (field === "tls") throw new CliError(`${file}: remote.tls must specify non-empty cert and key paths`, exitCode)
+    throw new CliError(`${file}: invalid remote settings`, exitCode)
   }
-  const token = raw["token"]
-  if (token !== undefined && (typeof token !== "string" || token.trim() === "")) {
-    throw new CliError(`${file}: remote.token must be a non-empty string`, exitCode)
-  }
+
+  const enabled = parsed.data.enabled ?? false
+  const host = parsed.data.host ?? "127.0.0.1"
+  const port = parsed.data.port ?? 0
+  const token = parsed.data.token
   if (enabled && token === undefined) {
     throw new CliError(`${file}: remote.token is required when remote.enabled is true`, exitCode)
-  }
-  let tls: { cert: string; key: string } | undefined
-  if (raw["tls"] !== undefined) {
-    const tlsObj = section(raw["tls"], file, "remote.tls", ["cert", "key"])
-    if (typeof tlsObj["cert"] !== "string" || tlsObj["cert"] === "" || typeof tlsObj["key"] !== "string" || tlsObj["key"] === "") {
-      throw new CliError(`${file}: remote.tls must specify non-empty cert and key paths`, exitCode)
-    }
-    tls = { cert: tlsObj["cert"], key: tlsObj["key"] }
   }
   return {
     enabled,
     host,
     port,
     ...(token === undefined ? {} : { token }),
-    ...(tls === undefined ? {} : { tls }),
+    ...(parsed.data.tls === undefined ? {} : { tls: parsed.data.tls }),
   }
 }
 
@@ -206,30 +230,29 @@ export function parseSerializedRuntimeSettings(raw: unknown): SerializedRuntimeS
     if (typeof value !== "boolean") throw new CliError(`${file}: ${path} must be true or false`, 4)
     return value
   }
-  const reqPattern = (value: unknown, path: string): SerializedPattern => {
-    const pat = section(value, file, path, ["source", "flags"])
-    if (typeof pat["source"] !== "string" || typeof pat["flags"] !== "string") throw new CliError(`${file}: ${path} must be a pattern`, 4)
-    new RegExp(pat["source"], pat["flags"])
-    return { source: pat["source"], flags: pat["flags"] }
-  }
-  const declaredRaw = harnesses["declared"]
-  if (typeof declaredRaw !== "object" || declaredRaw === null || Array.isArray(declaredRaw)) throw new CliError(`${file}: harnesses.declared must be an object`, 4)
+  const declaredParsed = PlainObjectSchema.safeParse(harnesses["declared"])
+  if (!declaredParsed.success) throw new CliError(`${file}: harnesses.declared must be an object`, 4)
+
   const declared: Record<string, SerializedHarness> = {}
-  for (const [name, entry] of Object.entries(declaredRaw)) {
+  for (const [name, entry] of Object.entries(declaredParsed.data)) {
     checkName(() => { assertName(name, "harness name") }, file)
-    const item = section(entry, file, `harnesses.declared.${name}`, ["name", "bin", "ready", "limited", "note"])
-    if (item["name"] !== name || typeof item["bin"] !== "string" || item["bin"] === "") throw new CliError(`${file}: invalid harness ${name}`, 4)
-    if (item["note"] !== undefined && typeof item["note"] !== "string") throw new CliError(`${file}: invalid harness note for ${name}`, 4)
+    const parsedEntry = SerializedHarnessSchema.safeParse(entry)
+    if (!parsedEntry.success || parsedEntry.data.name !== name) {
+      throw new CliError(`${file}: invalid harness ${name}`, 4)
+    }
+    const item = parsedEntry.data
+    new RegExp(item.ready.source, item.ready.flags)
+    if (item.limited !== undefined) new RegExp(item.limited.source, item.limited.flags)
     declared[name] = {
       name,
-      bin: item["bin"],
-      ready: reqPattern(item["ready"], `harnesses.declared.${name}.ready`),
-      ...(item["limited"] === undefined ? {} : { limited: reqPattern(item["limited"], `harnesses.declared.${name}.limited`) }),
-      ...(item["note"] === undefined ? {} : { note: item["note"] }),
+      bin: item.bin,
+      ready: item.ready,
+      ...(item.limited === undefined ? {} : { limited: item.limited }),
+      ...(item.note === undefined ? {} : { note: item.note }),
     }
   }
   const defaultName = harnesses["defaultName"]
-  if (defaultName !== null && (typeof defaultName !== "string" || !Object.hasOwn(declared, defaultName))) {
+  if (defaultName !== null && (typeof defaultName !== "string" || !Object.keys(declared).includes(defaultName))) {
     throw new CliError(`${file}: invalid harnesses.defaultName`, 4)
   }
   if (typeof harnesses["source"] !== "string") throw new CliError(`${file}: invalid harnesses.source`, 4)
@@ -419,12 +442,13 @@ function applySettings(defaults: RuntimeSettings, file: string, text: string): R
 // ponytail: a 4-helper validator instead of a schema library; the settings shape is flat and tiny.
 function section(value: unknown, file: string, path: string, known: string[]): Record<string, unknown> {
   if (value === undefined) return {}
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  const parsed = PlainObjectSchema.safeParse(value)
+  if (!parsed.success) {
     throw new CliError(`${file}: ${path} must be an object`, 2)
   }
-  const unknown = Object.keys(value).find((key) => !known.includes(key))
+  const unknown = Object.keys(parsed.data).find((key) => !known.includes(key))
   if (unknown) throw new CliError(`${file}: unknown setting "${path === "settings" ? "" : `${path}.`}${unknown}"`, 2)
-  return value as Record<string, unknown>
+  return parsed.data
 }
 
 /** Node timers clamp delays above 2^31-1 ms; second-valued settings stay below that once multiplied. */
@@ -622,3 +646,66 @@ async function flushDirectory(path: string): Promise<void> {
 }
 
 function json(value: unknown): string { return JSON.stringify(value, null, 2) }
+
+/** Cohesive configuration loader and serializer for the daemon runtime. */
+export class DaemonConfig implements LoadedDaemonConfig {
+  readonly home: string
+  readonly file: string | null
+  readonly configRevision: string
+  readonly settings: RuntimeSettings
+  readonly serialized: SerializedRuntimeSettings
+  readonly deprecated: string[]
+
+  constructor(loaded: LoadedDaemonConfig) {
+    this.home = loaded.home
+    this.file = loaded.file
+    this.configRevision = loaded.configRevision
+    this.settings = loaded.settings
+    this.serialized = loaded.serialized
+    this.deprecated = loaded.deprecated
+  }
+
+  static async load(home: string): Promise<DaemonConfig> {
+    return new DaemonConfig(await loadDaemonConfig(home))
+  }
+
+  static defaultRuntimeSettings(): RuntimeSettings {
+    return defaultRuntimeSettings()
+  }
+
+  static serialize(settings: RuntimeSettings): SerializedRuntimeSettings {
+    return serializeRuntimeSettings(settings)
+  }
+
+  static parseSerialized(raw: unknown): SerializedRuntimeSettings {
+    return parseSerializedRuntimeSettings(raw)
+  }
+
+  static deserialize(raw: SerializedRuntimeSettings): RuntimeSettings {
+    return deserializeRuntimeSettings(raw)
+  }
+
+  static async copyLegacy(home: string): Promise<LegacyConfigCopy> {
+    return copyLegacySettings(home)
+  }
+
+  static callerEnv(env: NodeJS.ProcessEnv = process.env): CallerEnv {
+    return callerEnv(env)
+  }
+
+  static codexEnv(codexHome: string): NodeJS.ProcessEnv {
+    return codexEnv(codexHome)
+  }
+
+  static quietWindow(env: NodeJS.ProcessEnv = process.env): QuietWindow {
+    return quietWindow(env)
+  }
+
+  static setupPaths(env: NodeJS.ProcessEnv = process.env, cwd = process.cwd()): SetupPaths {
+    return setupPaths(env, cwd)
+  }
+
+  static daemonHome(env: NodeJS.ProcessEnv = process.env): string {
+    return daemonHome(env)
+  }
+}

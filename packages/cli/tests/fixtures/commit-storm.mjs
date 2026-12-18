@@ -2,11 +2,12 @@
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 
-import { MailboxOperations, openWriter } from "@ttt/board"
+import { MailboxScheduler } from "@ttt/board"
+import { EngineStore } from "@ttt/engine"
 
 const home = process.argv[2]
-const db = openWriter(join(home, "ttt.sqlite"))
-const ops = new MailboxOperations(db, { configRevision: "a".repeat(64) })
+const db = new EngineStore(join(home, "ttt.sqlite")).openWriter()
+const ops = new MailboxScheduler(db, { configRevision: "a".repeat(64) })
 const actor = { sessionId: "00000000-0000-4000-8000-000000000001", teammateId: "00000000-0000-4000-8000-000000000002" }
 const target = { sessionId: "00000000-0000-4000-8000-000000000001", teammateId: "00000000-0000-4000-8000-000000000003" }
 for (;;) {

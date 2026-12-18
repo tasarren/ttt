@@ -4,7 +4,7 @@ import { chmod, mkdtemp, readFile, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
-import { CliError } from "@ttt/core"
+import { CliError, runCommand } from "@ttt/core"
 import type { CallerEnv, CliEventMap, CommandContext, DeliveryAttempt, DeliveryHandlerContext, RuntimeSettings } from "@ttt/core"
 import { EventBus } from "@ttt/events"
 import { afterAll, test } from "vitest"
@@ -32,7 +32,7 @@ test("ACC-80: disabled or tmux-less module never runs tmux; enabled outside tmux
   assert.equal(await mod.isEnabled!(settings("auto")), false, "no caller PATH: disabled")
   assert.equal(await mod.isEnabled!(settings("auto"), env(bin)), true)
   assert.equal(await mod.isEnabled!(settings(true), env(empty)), true)
-  await assert.rejects(disabledTmuxCommand.run([], {} as CommandContext), (error) => error instanceof CliError && error.exitCode === 2 && /tmux is disabled/.test(error.message))
+  await assert.rejects(runCommand(disabledTmuxCommand.build(async() => undefined), ["tree"]), (error) => error instanceof CliError && error.exitCode === 2 && /tmux is disabled/.test(error.message))
 
   // Enabled, outside tmux: no TMUX_PANE, no pane in the events. Subscribers settle without error or tmux call.
   const errors: unknown[] = []

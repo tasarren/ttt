@@ -5,13 +5,13 @@ import { cpus, totalmem } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { test, vi } from "vitest"
-import { MailboxOperations } from "@ttt/board"
+import { MailboxScheduler } from "@ttt/board"
 import { OperationError } from "@ttt/core"
 import type { QueryV1 } from "@ttt/core"
 import { socketPath } from "@ttt/daemon"
 import { connectDaemon } from "@ttt/daemon-client"
 import type { TttDaemonClient } from "@ttt/daemon-client"
-import { openWriter } from "@ttt/engine"
+import { EngineStore } from "@ttt/engine"
 import { dispose, pids, status, tempHome, ttt } from "./fixtures/daemon.ts"
 
 // ACC-35 (TASK-34): finite workload on the product schema. Run by `pnpm run check:load`, not `pnpm run check`.
@@ -55,7 +55,7 @@ async function percentiles(count: number, call: () => Promise<unknown>): Promise
 test("ACC-35 history growth, unread backlog, twelve writers and a held reader keep plans indexed, WAL moving and history intact", { timeout: 600_000 }, async() => {
   const home = await tempHome()
   const path = join(home, "ttt.sqlite")
-  openWriter(path).close()
+  new EngineStore(path).openWriter().close()
   const results: Record<string, unknown> = { host: { cpus: cpus().length, model: cpus()[0]?.model, memory: totalmem(), node: process.version } }
   let store = { incarnation: "", configRevision: "" }
   const head = () => ({ v: 1, inputVersion: 1, resultVersion: 1, requestId: randomUUID(), ...store, caller: { mode: "explicit" } })
@@ -94,8 +94,8 @@ test("ACC-35 history growth, unread backlog, twelve writers and a held reader ke
     // Query plans of the product statements, captured from Board on a stopped copy (the daemon runs the same modules).
     await copyFile(path, join(home, "plans.sqlite"))
     const spy = vi.spyOn(DatabaseSync.prototype, "prepare")
-    const writer = openWriter(join(home, "plans.sqlite"))
-    const mail = new MailboxOperations(writer, { configRevision: store.configRevision })
+    const writer = new EngineStore(join(home, "plans.sqlite")).openWriter()
+    const mail = new MailboxScheduler(writer, { configRevision: store.configRevision })
     for (const [op, input] of [["notices", { bindings: BINDINGS, max: 100 }], ["inbox", { actor: B }]] as const) {
       mail.query(query(op, input), undefined, { clock: { bootId: "b", uptimeMs: 0, wallMs: Date.now() }, socket: "s", live: [] })
     }

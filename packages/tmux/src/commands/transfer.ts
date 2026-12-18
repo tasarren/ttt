@@ -1,17 +1,7 @@
 import { readFile } from "node:fs/promises"
 
-import { CliError, isErrno, usageError } from "@ttt/core"
+import { CliError, isErrno } from "@ttt/core"
 
-
-/** Local help for a transfer verb pair; true means the caller is done. */
-export function helpRequested(command: string | undefined, rest: string[], usage: string): boolean {
-  if (command === undefined || command === "--help" || command === "-h" || command === "help") {
-    if (rest.length > 0) throw usageError(usage)
-    process.stdout.write(`${usage}\n`)
-    return true
-  }
-  return false
-}
 
 /** Read a user-named import file; a missing file is an exit-2 refusal, not a daemon error. */
 export async function readTransferFile(path: string): Promise<string> {

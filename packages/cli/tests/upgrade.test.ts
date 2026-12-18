@@ -10,7 +10,7 @@ import { promisify } from "node:util"
 import { DatabaseSync } from "node:sqlite"
 import { sql } from "drizzle-orm"
 import { readMigrationFiles } from "drizzle-orm/migrator"
-import { SCHEMA_DIGEST, SCHEMA_VERSION, backupStore, openReader, openWriter } from "@ttt/engine"
+import { EngineStore, SCHEMA_DIGEST, SCHEMA_VERSION, StoreBackup } from "@ttt/engine"
 
 import { RecoveryStore } from "@ttt/daemon-client"
 import { loadDaemonConfig } from "@ttt/daemon"
@@ -84,7 +84,7 @@ async function upgradesStore(bin: string, version: number): Promise<void> {
   await copyFile(path, direct)
   const old = (file: string): string => { const db = new DatabaseSync(file, { readOnly: true }); try { return fingerprint(db) } finally { db.close() } }
   const kept = old(direct)
-  openWriter(direct).close()
+  new EngineStore(direct).openWriter().close()
   assert.equal(old(direct), kept, "the rebuild keeps every binding and delivery row")
   await rm(direct)
   const v = new DatabaseSync(path)
@@ -92,7 +92,7 @@ async function upgradesStore(bin: string, version: number): Promise<void> {
   v.close()
   const before = read(fingerprint)
   const backup = join(home, "old-backup")
-  backupStore({ databasePath: path, target: backup, now: at })
+  new StoreBackup(home, path).create(backup, at)
   const meta = (): unknown => read((db) => db.prepare("select schema_version, schema_digest, write_count from store_meta").get())
   const upgraded = { schema_version: SCHEMA_VERSION, schema_digest: SCHEMA_DIGEST, write_count: 4 }
   const start = async(): Promise<void> => {
@@ -177,7 +177,7 @@ test("the packed candidate ships its assets, upgrades older stores and survives 
     assert.match(await as("Work:A", "read"), /reply to A/)
 
     await run(newBin, ["daemon", "stop"], candidateEnv, work)
-    const db = openReader(join(home, "ttt.sqlite"))
+    const db = new EngineStore(join(home, "ttt.sqlite")).openReader()
     const ids = db.read((tx) => tx.all<{ session_id: string; id: string; name: string }>(sql`select t.session_id, t.id, t.name from teammates t`))
     const a = ids.find((row) => row.name.toLowerCase() === "a")
     const b = ids.find((row) => row.name.toLowerCase() === "b")

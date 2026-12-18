@@ -1,45 +1,54 @@
-import { CliError, TTT_VERSION, assertNewName, checkName, errorMessage, parseCommandArgs, pickSession, projectSession, usageError } from "@ttt/core"
+import { CliError, TTT_VERSION, assertNewName, checkName, cliCommand, errorMessage, pickSession, projectSession, usageError } from "@ttt/core"
 import type { RetainedResultV1 } from "@ttt/core"
-import { callerEnv, loadClientSettings } from "@ttt/daemon"
 import { Tmux, TmuxError, TmuxFailure, createRunner, createSession } from "@ttt/tmux"
+import type { Command } from "commander"
 
-import { directoryOf, nativeContext, openApi, placeholder, seatClaim, withBase } from "../context.ts"
-import type { Context } from "../context.ts"
+import { directoryOf, nativeContext, openApi, placeholder, seatClaim } from "../context.ts"
+import type { CliScopes, Context } from "../context.ts"
 import { dispatch } from "./messages.ts"
 import { verbUsage } from "./usage.ts"
 
 const SESSION_USAGE = `usage: ttt session create [--name NAME] [--tmux [--layout L] [--profile P] [--cwd DIR]]
        ttt session rename [OLD] NEW
        ttt session list`
-const CREATE_OPTIONS = { name: { type: "string" }, tmux: { type: "boolean", default: false }, layout: { type: "string" },
-  profile: { type: "string" }, cwd: { type: "string" } } as const
+
+interface CreateOptions {
+  name?: string
+  tmux: boolean
+  layout?: string
+  profile?: string
+  cwd?: string
+}
 
 /** `ttt session create|rename|list`: board sessions, plus their tmux session when asked. No caller identity needed. */
-export async function session(argv: string[], binPath: string): Promise<void> {
-  const [verb, ...rest] = argv
-  if (verb === undefined || verb === "--help" || verb === "-h" || rest.includes("--help") || rest.includes("-h")) {
-    process.stdout.write(`${verbUsage(SESSION_USAGE, verb)}\n`)
-    return
-  }
-  const client = await loadClientSettings(callerEnv(), binPath)
-  const tmux = new Tmux(client.settings.tmux)
-  return withBase(client, tmux, binPath, async(ctx) => {
-    switch (verb) {
-      case "create": await create(ctx, rest); break
-      case "rename": await rename(ctx, rest); break
-      case "list": await list(ctx, rest); break
-      default: throw usageError(SESSION_USAGE)
-    }
-  })
+export function sessionCommand(scopes: CliScopes): Command {
+  const session = cliCommand("session", SESSION_USAGE, "create, rename or list sessions")
+  session.addCommand(cliCommand("create", verbUsage(SESSION_USAGE, "create"))
+    .option("--name <name>")
+    .option("--tmux", "", false)
+    .option("--layout <layout>")
+    .option("--profile <profile>")
+    .option("--cwd <dir>")
+    .action(async(options: CreateOptions) => {
+      await scopes.base((ctx) => create(ctx, options))
+    }))
+  session.addCommand(cliCommand("rename", verbUsage(SESSION_USAGE, "rename"))
+    .argument("<names...>")
+    .action(async(names: string[]) => {
+      await scopes.base((ctx) => rename(ctx, names))
+    }))
+  session.addCommand(cliCommand("list", verbUsage(SESSION_USAGE, "list")).action(async() => {
+    await scopes.base((ctx) => list(ctx))
+  }))
+  return session
 }
 
 /**
  * Without `--tmux`: the board session only. With it: the tmux session first (`createSession`, which refuses an
  * existing one), then the board binds it; a board failure kills the new tmux session, never a board session.
  */
-async function create(ctx: Context, argv: string[]): Promise<void> {
-  const { values, positionals } = parseCommandArgs(argv, CREATE_OPTIONS)
-  if (positionals.length > 0 || !values.tmux && (values.layout ?? values.profile ?? values.cwd) !== undefined) throw usageError(SESSION_USAGE)
+async function create(ctx: Context, values: CreateOptions): Promise<void> {
+  if (!values.tmux && (values.layout ?? values.profile ?? values.cwd) !== undefined) throw usageError(SESSION_USAGE)
   const name = values.name ?? await projectSession()
   checkName(() => { assertNewName(name, "session name") })
   if (!values.tmux) {
@@ -90,9 +99,8 @@ async function createBoard(ctx: Context, name: string, claim?: Awaited<ReturnTyp
  * Checks the new tmux name first, commits the board rename (session, session record, layout sources), then
  * renames the bound tmux session by its ID; otherwise the next pane claim would rename the board back.
  */
-async function rename(ctx: Context, argv: string[]): Promise<void> {
-  const { positionals } = parseCommandArgs(argv, {} as const)
-  if (positionals.length < 1 || positionals.length > 2) throw usageError(SESSION_USAGE)
+async function rename(ctx: Context, positionals: string[]): Promise<void> {
+  if (positionals.length > 2) throw usageError(SESSION_USAGE)
   const to = positionals.at(-1)!
   checkName(() => { assertNewName(to, "session name") })
   const tmuxOn = ctx.settings.tmux.enabled
@@ -115,9 +123,7 @@ async function rename(ctx: Context, argv: string[]): Promise<void> {
 }
 
 /** `NAME  TEAMMATES  TMUX`: TMUX is `yes` when a live tmux session has the name, else `-` (also with tmux off). */
-async function list(ctx: Context, argv: string[]): Promise<void> {
-  const { positionals } = parseCommandArgs(argv, {} as const)
-  if (positionals.length > 0) throw usageError(SESSION_USAGE)
+async function list(ctx: Context): Promise<void> {
   const found = await directoryOf(ctx, null)
   const live = ctx.settings.tmux.enabled ? new Set((await ctx.tmux.inventory.listSessions().catch(() => [])).map((item) => item.name)) : new Set<string>()
   const rows = [["NAME", "TEAMMATES", "TMUX"], ...found.sessions.map((item) => [item.name,

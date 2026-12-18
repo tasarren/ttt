@@ -1,23 +1,36 @@
-import { ThreadFilterState, boundedInt, parseCommandArgs, usageError } from "@ttt/core"
+import { ThreadFilterState, boundedInt, cliCommand, usageError } from "@ttt/core"
 import type { ThreadListItemV1, ThreadsDataV1 } from "@ttt/core"
+import type { Command } from "commander"
 
 import { actorOf, query } from "../context.ts"
-import type { Handler } from "../context.ts"
+import type { CliScopes, Context } from "../context.ts"
 import { shortStamp } from "./inbox.ts"
 import { ensureRegistered } from "./messages.ts"
+import { COMMAND_USAGE } from "./usage.ts"
 
-const THREADS_OPTIONS = {
-  session: { type: "string" },
-  state: { type: "string" },
-  with: { type: "string" },
-  op: { type: "string" },
-  max: { type: "string" },
-  json: { type: "boolean", default: false },
-} as const
+interface ThreadsOptions {
+  session?: string
+  state?: string
+  with?: string
+  op?: string
+  max?: string
+  json?: boolean
+}
 
-export const threads: Handler = async(argv, ctx) => {
-  const { values, positionals } = parseCommandArgs(argv, THREADS_OPTIONS)
-  if (positionals.length > 0) throw usageError("threads takes no positional arguments")
+export function threadsCommand(scopes: CliScopes): Command {
+  return cliCommand("threads", COMMAND_USAGE.threads, "list threads")
+    .option("--session <name>")
+    .option("--state <state>")
+    .option("--with <name>")
+    .option("--op <name>")
+    .option("--max <count>")
+    .option("--json")
+    .action(async(options: ThreadsOptions) => {
+      await scopes.caller((ctx) => threads(ctx, options))
+    })
+}
+
+async function threads(ctx: Context, values: ThreadsOptions): Promise<void> {
   const states = Object.values(ThreadFilterState)
   if (values.state !== undefined && !states.includes(values.state as ThreadFilterState)) {
     throw usageError("--state must be open, closed, or stale")

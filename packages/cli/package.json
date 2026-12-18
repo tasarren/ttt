@@ -15,6 +15,7 @@
     "@ttt/events": "workspace:*",
     "@ttt/harnesses": "workspace:*",
     "@ttt/tmux": "workspace:*",
+    "commander": "catalog:runtime",
     "drizzle-orm": "catalog:runtime",
     "jsonc-parser": "catalog:runtime"
   }

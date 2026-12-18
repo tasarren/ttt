@@ -4,13 +4,13 @@ import { lstat, opendir, stat } from "node:fs/promises"
 import { uptime } from "node:os"
 import { dirname, join } from "node:path"
 import { parentPort, workerData } from "node:worker_threads"
-import { LayoutOperations, MailboxOperations, bodyReferences, parseRecordsRequest, recordsResult } from "@ttt/board"
+import { Board, LayoutRepository, ResultCodec } from "@ttt/board"
+import type { MailboxScheduler, WaitContext } from "@ttt/board"
 import { OperationCode, OperationError, SavedRecordError, canonicalJson, errorMessage, isErrno } from "@ttt/core"
 import type { BodyReferenceV1, DeliveryJob, ResolvedRefsV1 } from "@ttt/core"
-import { SCHEMA_DIGEST, SCHEMA_VERSION, StoreError, openReader, openWriter } from "@ttt/engine"
+import { EngineStore, SCHEMA_DIGEST, SCHEMA_VERSION, StoreError } from "@ttt/engine"
 import type { BoardDatabase } from "@ttt/engine"
-import type { WaitContext } from "@ttt/board"
-import { ControlCode, UnavailableCode, WorkerRole, isUuid, parseWorkerInput } from "./protocol.ts"
+import { ControlCode, UnavailableCode, WorkerRole, controlProtocol, isUuid } from "./protocol.ts"
 import type { DeliveryCommand, JobDone, StreamHeader, StreamPlan, WorkerJob, WorkerMessage } from "./protocol.ts"
 
 async function present(path: string): Promise<boolean> {
@@ -49,6 +49,7 @@ function field(value: unknown, key: string): unknown {
 }
 function id(value: unknown): string | null { return isUuid(value) ? value : null }
 const quote = (value: string | null): string => JSON.stringify(value)
+const codec = new ResultCodec()
 type Framed = Omit<JobDone, "kind" | "jobId">
 
 /** Pre-commit refusals keep every readable correlation ID; everything else is a worker failure. */
@@ -66,7 +67,7 @@ function rejection(callId: string, value: unknown, error: OperationError): strin
 /** A body-refs result becomes start metadata plus bounded chunk jobs; the stored result text is embedded unchanged. */
 function framed(header: Omit<StreamHeader, "streamId">, outcome: string, result: unknown, resultText: string, nextRequestId: string | null, resolved: ResolvedRefsV1 | null): Framed {
   const prefix = `{"v":1,"callId":${quote(header.callId)},"requestId":${quote(header.requestId)},"incarnation":${quote(header.incarnation)},"outcome":${quote(outcome)}${resolved === null ? "" : `,"resolved":${canonicalJson(resolved)}`}`
-  const references = bodyReferences(result)
+  const references = codec.bodyReferences(result)
   if (references.length === 0) return { frame: `${prefix},"kind":"result","result":${resultText},"nextRequestId":${quote(nextRequestId)}}`, stream: null }
   const streamId = randomUUID()
   const metadataSha256 = createHash("sha256").update(resultText).digest("hex")
@@ -78,7 +79,7 @@ function framed(header: Omit<StreamHeader, "streamId">, outcome: string, result:
   return { frame: `${prefix},"kind":"result-start","streamId":${quote(streamId)},"result":${resultText},"metadataSha256":${quote(metadataSha256)}}`, stream }
 }
 
-function chunk(ops: MailboxOperations, header: StreamHeader, body: BodyReferenceV1, offset: number): string {
+function chunk(ops: MailboxScheduler, header: StreamHeader, body: BodyReferenceV1, offset: number): string {
   const data = Buffer.from(ops.bodyChunk(body, offset)).toString("base64")
   return JSON.stringify({ v: 1, callId: header.callId, requestId: header.requestId, incarnation: header.incarnation, kind: "result-chunk",
     streamId: header.streamId, messageId: body.messageId, offset, data })
@@ -91,7 +92,8 @@ function context(stamp: { socket: string; live: string[] }): WaitContext {
   return { clock: { bootId: BOOT_ID, uptimeMs: Math.floor(uptime() * 1000), wallMs: Date.now() }, ...stamp }
 }
 
-function perform(ops: MailboxOperations, saved: LayoutOperations, job: WorkerJob): Framed {
+function perform(board: Board, job: WorkerJob): Framed {
+  const ops = board.mailbox
   switch (job.type) {
     case "chunk": return { frame: chunk(ops, job.header, { kind: "reference", ...job.body }, job.offset), stream: null }
     case "execute": {
@@ -112,8 +114,8 @@ function perform(ops: MailboxOperations, saved: LayoutOperations, job: WorkerJob
       return framed({ callId: job.callId, requestId, incarnation }, "observed", found.result, found.resultText, found.nextRequestId, found.resolved)
     }
     case "records": {
-      const request = parseRecordsRequest(job.value)
-      const result = recordsResult(saved, request)
+      const request = LayoutRepository.parseRequest(job.value)
+      const result = board.records.execute(request)
       return { frame: JSON.stringify({ v: 1, callId: job.callId, kind: "records", op: request.op, result }), stream: null }
     }
   }
@@ -138,20 +140,20 @@ async function run(): Promise<void> {
     close()
   }
   try {
-    const options = parseWorkerInput(workerData as unknown)
+    const options = controlProtocol.parseWorkerInput(workerData as unknown)
     const blocked = await barrier(options.path)
     if (blocked !== null) {
       send({ kind: "fatal", code: blocked, message: blocked })
       close()
       return
     }
-    const store = options.role === WorkerRole.Writer ? openWriter(options.path) : openReader(options.path)
+    const engineStore = new EngineStore(options.path)
+    const store = options.role === WorkerRole.Writer ? engineStore.openWriter() : engineStore.openReader()
     db = store
     const meta = store.read((tx) => tx.get<{ incarnation: unknown; schema_version: unknown; schema_digest: unknown }>(
       "select incarnation,schema_version,schema_digest from store_meta where id=1"))
     if (meta === undefined || !isUuid(meta.incarnation) || meta.schema_version !== SCHEMA_VERSION || meta.schema_digest !== SCHEMA_DIGEST) throw new Error("worker metadata did not match verified schema")
-    const ops = new MailboxOperations(store, { configRevision: options.configRevision })
-    const saved = new LayoutOperations(store)
+    const board = new Board(store, { configRevision: options.configRevision })
     port.on("message", (value: unknown) => {
       if (closed) return
       try {
@@ -163,7 +165,7 @@ async function run(): Promise<void> {
             throw new Error("mutation sent to a reader")
           }
           let done: Framed
-          try { done = perform(ops, saved, job) } catch(error) {
+          try { done = perform(board, job) } catch(error) {
             if (job.type === "chunk") throw error
             if (error instanceof SavedRecordError) {
               done = { frame: JSON.stringify({ v: 1, callId: job.callId, requestId: null, incarnation: null, outcome: "rejected", kind: "error", code: error.code }), stream: null }
@@ -177,7 +179,7 @@ async function run(): Promise<void> {
           if (options.role !== WorkerRole.Writer) throw new Error("delivery sent to a reader")
           const command = value as DeliveryCommand
           try {
-            send({ kind: "delivered", id: command.id, result: ops.delivery(command.value as DeliveryJob, context(command.stamp)), error: null })
+            send({ kind: "delivered", id: command.id, result: board.mailbox.delivery(command.value as DeliveryJob, context(command.stamp)), error: null })
           } catch(error) {
             if (!(error instanceof OperationError)) throw error
             send({ kind: "delivered", id: command.id, result: null, error: error.message })

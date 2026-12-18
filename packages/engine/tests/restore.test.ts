@@ -8,10 +8,9 @@ import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { DatabaseSync } from "node:sqlite"
 import { afterAll, test } from "vitest"
-import { SCHEMA_VERSION, inspectStore, openWriter } from "../src/index.ts"
+import { EngineStore, SCHEMA_VERSION } from "../src/index.ts"
 
-import { backupStore, verifyBackup } from "../src/backup.ts"
-import { RestoreStep, restoreStore, resumeRestore } from "../src/restore.ts"
+import { RestoreStep, StoreBackup } from "../src/backup.ts"
 
 const NOW = "2026-11-10T12:00:00.000Z"
 const id = (n: number): string => `00000000-0000-4000-8000-00000000000${String(n)}`
@@ -20,13 +19,13 @@ if (child !== undefined) {
   const { store, home, backup, step } = JSON.parse(child) as { store?: string; home: string; backup: string; step: RestoreStep }
   if (store !== undefined) {
     // Commit one row in WAL mode, then die without closing so the commit lives only in `-wal`.
-    openWriter(store).close()
+    new EngineStore(store).openWriter().close()
     const db = new DatabaseSync(store)
     db.exec("pragma wal_autocheckpoint = 0")
     db.prepare("insert into sessions values (?, 'Old', 'old', ?)").run(id(1), NOW)
     process.kill(process.pid, "SIGKILL")
   }
-  restoreStore({ home, backup, interrupt: (at) => { if (at === step) process.kill(process.pid, "SIGKILL") } })
+  new StoreBackup(home).restore(backup, (at) => { if (at === step) process.kill(process.pid, "SIGKILL") })
   process.exit(3)
 }
 
@@ -51,36 +50,37 @@ for (const step of [null, ...Object.values(RestoreStep)]) {
     killed({ store })
     assert.ok(existsSync(`${store}-wal`), "the commit exists only in the WAL")
     const backup = `${home}-snap`
-    const manifest = backupStore({ databasePath: store, target: backup, now: NOW })
+    const homeBackup = new StoreBackup(home, store)
+    const manifest = homeBackup.create(backup, NOW)
     const copy = await readFile(join(backup, "ttt.sqlite"))
     assert.deepEqual([manifest.bytes, manifest.sha256, manifest.schemaVersion], [copy.length, createHash("sha256").update(copy).digest("hex"), SCHEMA_VERSION])
     assert.deepEqual(sessions(join(backup, "ttt.sqlite")), ["Old"])
-    assert.equal(verifyBackup(backup).manifest.incarnation, manifest.incarnation)
+    assert.equal(StoreBackup.verify(backup).manifest.incarnation, manifest.incarnation)
     const edited = `${home}-edited`
-    backupStore({ databasePath: store, target: edited, now: NOW })
+    homeBackup.create(edited, NOW)
     await writeFile(join(edited, "manifest.json"), (await readFile(join(edited, "manifest.json"), "utf8")).replace(manifest.incarnation, id(8)))
-    assert.throws(() => restoreStore({ home, backup: edited }), /incarnation differs/)
+    assert.throws(() => homeBackup.restore(edited), /incarnation differs/)
     // The two backup-publication boundaries: a copy without its manifest, and a copy changed after it.
     await rm(join(edited, "manifest.json"))
-    assert.throws(() => restoreStore({ home, backup: edited }), /backup is incomplete/)
+    assert.throws(() => homeBackup.restore(edited), /backup is incomplete/)
     const corrupt = `${home}-corrupt`
-    backupStore({ databasePath: store, target: corrupt, now: NOW })
+    homeBackup.create(corrupt, NOW)
     const bytes = await readFile(join(corrupt, "ttt.sqlite"))
     bytes.writeUInt8(bytes.readUInt8(bytes.length - 1) ^ 0xff, bytes.length - 1)
     await writeFile(join(corrupt, "ttt.sqlite"), bytes)
-    assert.throws(() => restoreStore({ home, backup: corrupt }), /differs from its manifest size or SHA-256/)
-    assert.throws(() => restoreStore({ home, backup: `${home}-missing` }))
+    assert.throws(() => homeBackup.restore(corrupt), /differs from its manifest size or SHA-256/)
+    assert.throws(() => homeBackup.restore(`${home}-missing`))
     const db = new DatabaseSync(store)
     db.prepare("insert into sessions values (?, 'Newer', 'newer', ?)").run(id(2), NOW)
     db.close()
-    const before = inspectStore(store).incarnation
+    const before = new EngineStore(store).inspect().incarnation
     const envelope = join(home, "recovery", before, `${id(9)}.json`)
     const owner = join(home, "run", "owner.db")
     for (const file of [envelope, owner]) { await mkdir(dirname(file), { recursive: true }); await writeFile(file, file) }
     const kept = [hash(envelope), hash(owner)]
     if (step !== null) killed({ home, backup, step })
-    const result = step === null ? restoreStore({ home, backup }) : resumeRestore(home)
-    assert.throws(() => resumeRestore(home), /no interrupted restore/)
+    const result = step === null ? homeBackup.restore(backup) : homeBackup.resume()
+    assert.throws(() => homeBackup.resume(), /no interrupted restore/)
     assert.deepEqual([hash(envelope), hash(owner)], kept)
     if (ROLLED_BACK.includes(step)) {
       assert.deepEqual(result, { outcome: "rolled-back", incarnation: before, original: null })
@@ -89,7 +89,7 @@ for (const step of [null, ...Object.values(RestoreStep)]) {
     }
     assert.equal(result.outcome, "restored")
     assert.deepEqual(sessions(store), ["Old"])
-    assert.ok(inspectStore(store).incarnation === result.incarnation && result.incarnation !== before)
+    assert.ok(new EngineStore(store).inspect().incarnation === result.incarnation && result.incarnation !== before)
     assert.deepEqual(sessions(result.original ?? ""), ["Newer", "Old"], "the replaced history is kept")
   })
 }

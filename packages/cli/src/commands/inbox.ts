@@ -1,12 +1,14 @@
 import { createHash, randomUUID } from "node:crypto"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 
-import { wakeWarningLine } from "@ttt/board"
-import { boundedInt, parseCommandArgs, usageError, wakePath } from "@ttt/core"
+import { WarningRepository } from "@ttt/board"
+import { boundedInt, cliCommand, usageError, wakePath } from "@ttt/core"
 import type { ActorRef, MessageHeaderV1, MessageViewV1, ReceiptViewV1, RetainedResultV1, ThreadSummaryV1, ThreadsDataV1, WaitPolicyV1 } from "@ttt/core"
+import type { Command } from "commander"
 
 import { actorOfOptional, query, registrationOf } from "../context.ts"
-import type { Context, Handler } from "../context.ts"
+import type { CliScopes, Context } from "../context.ts"
+import { COMMAND_USAGE } from "./usage.ts"
 import { actorInput, auditOf, awaitMail, dispatch, ensureRegistered, labelOf, openWait, shown } from "./messages.ts"
 import type { ShownMessage } from "./messages.ts"
 
@@ -40,16 +42,31 @@ export async function queryThread(ctx: Context, messageId: string, headersOnly =
   return query(ctx, { op: "thread", input: { messageId, max: 1_000, headersOnly, after: null } })
 }
 
-const READ_OPTIONS = {
-  max: { type: "string" },
-  peek: { type: "boolean", default: false },
-  latest: { type: "boolean", default: false },
-  "headers-only": { type: "boolean", default: false },
-  wait: { type: "boolean", default: false },
-  gui: { type: "boolean", default: false },
-  count: { type: "boolean", default: false },
-  timeout: { type: "string" },
-} as const
+interface ReadOptions {
+  max?: string
+  peek: boolean
+  latest: boolean
+  headersOnly: boolean
+  wait: boolean
+  gui: boolean
+  count: boolean
+  timeout?: string
+}
+
+export function readCommand(scopes: CliScopes): Command {
+  return cliCommand("read", COMMAND_USAGE.read, "read your mail")
+    .option("--max <count>")
+    .option("--peek", "", false)
+    .option("--latest", "", false)
+    .option("--headers-only", "", false)
+    .option("--wait", "", false)
+    .option("--gui", "", false)
+    .option("--count", "", false)
+    .option("--timeout <seconds>")
+    .action(async(options: ReadOptions) => {
+      await scopes.caller((ctx) => read(ctx, options))
+    })
+}
 
 async function stampGuiSeat(ctx: Context): Promise<void> {
   if (ctx.senderPane === "") return
@@ -60,12 +77,12 @@ async function stampGuiSeat(ctx: Context): Promise<void> {
   }
 }
 
-export const read: Handler = async(argv, ctx) => {
-  const { values, positionals } = parseCommandArgs(argv, READ_OPTIONS)
-  if (positionals.length > 0) throw usageError("read takes no positional arguments")
+async function read(ctx: Context, values: ReadOptions): Promise<void> {
   if (values.gui) await stampGuiSeat(ctx)
   if (values.count) {
-    if (values.peek || values.latest || values.wait || values["headers-only"] || values.max !== undefined) throw usageError("--count cannot be combined with other read options")
+    if (values.peek || values.latest || values.wait || values.headersOnly || values.max !== undefined) {
+      throw usageError("--count cannot be combined with other read options")
+    }
     await ensureRegistered(ctx)
     const self = await actorOfOptional(ctx)
     // Sender warnings go to stderr, so stdout stays one number for scripts.
@@ -74,7 +91,7 @@ export const read: Handler = async(argv, ctx) => {
     return
   }
   const max = boundedInt(values.max, "--max", ctx.settings.readMax, 1_000)
-  const headersOnly = values["headers-only"]
+  const headersOnly = values.headersOnly
   if (values.timeout !== undefined && !values.wait) throw usageError("--timeout needs --wait")
   if (values.wait) {
     if (values.peek || values.latest || headersOnly) throw usageError("--wait cannot be combined with --peek, --latest, or --headers-only")
@@ -160,7 +177,7 @@ export async function wakeWarnings(ctx: Context, actor: ActorRef, bindingId: str
   const { outcome, complete } = await dispatch(ctx, "warnings", { actor, warnSeconds: ctx.settings.wake.warnSeconds, bindingId, maxBytes }, registrationOf(ctx))
   await complete()
   const { actor: self, warnings } = (outcome.result as Extract<RetainedResultV1, { op: "warnings" }>).data
-  return warnings.map((warning) => wakeWarningLine(self, warning)).join("")
+  return warnings.map((warning) => WarningRepository.line(self, warning)).join("")
 }
 
 function plural(count: number, noun: string): string {

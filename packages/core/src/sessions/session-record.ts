@@ -1,5 +1,16 @@
+import { z } from "zod"
+
 import { canonicalJson } from "../constants.ts"
 import { CliError, errorMessage } from "../errors.ts"
+
+const SessionRecordSchema = z.object({
+  version: z.literal(1),
+  session: z.string().min(1),
+  profile: z.string().min(1),
+  hookBin: z.string().min(1),
+  layout: z.string().min(1).optional(),
+  createdAt: z.string().min(1),
+})
 
 /** What `ttt session create --tmux` or `ttt tmux restore` wrote for a session; read back by `doctor` and as `save` defaults. */
 export interface SessionRecord {
@@ -13,14 +24,14 @@ export interface SessionRecord {
   createdAt: string
 }
 
-export function parseSessionRecordText(text: string, path: string): SessionRecord {
-  let raw: unknown
+export function parseSessionRecordText(text: string, filePath: string): SessionRecord {
+  let rawRecord: unknown
   try {
-    raw = JSON.parse(text)
+    rawRecord = JSON.parse(text)
   } catch(error) {
-    throw new CliError(`${path}: ${errorMessage(error)}`, 2)
+    throw new CliError(`${filePath}: ${errorMessage(error)}`, 2)
   }
-  return parseSessionRecord(raw, path)
+  return parseSessionRecord(rawRecord, filePath)
 }
 
 export function serializeSessionRecord(record: SessionRecord): string {
@@ -31,23 +42,27 @@ export function sessionRecordData(record: SessionRecord): string {
   return canonicalJson(record)
 }
 
-function parseSessionRecord(raw: unknown, path: string): SessionRecord {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new CliError(`${path}: must be an object`, 2)
-  const record = raw as Record<string, unknown>
-  if (record["version"] !== 1) throw new CliError(`${path}: version must be 1`, 2)
-  const text = (key: string): string => {
-    const value = record[key]
-    if (typeof value !== "string" || value === "") throw new CliError(`${path}: ${key} must be a non-empty string`, 2)
-    return value
+function parseSessionRecord(rawRecord: unknown, filePath: string): SessionRecord {
+  const parsed = SessionRecordSchema.safeParse(rawRecord)
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]
+    const field = issue?.path[0]
+    if (field === "version") {
+      throw new CliError(`${filePath}: version must be 1`, 2)
+    }
+    if (typeof field === "string") {
+      throw new CliError(`${filePath}: ${field} must be a non-empty string`, 2)
+    }
+    throw new CliError(`${filePath}: must be an object`, 2)
   }
-  const layout = record["layout"]
-  if (layout !== undefined && (typeof layout !== "string" || layout === "")) throw new CliError(`${path}: layout must be a non-empty string`, 2)
+
+  const data = parsed.data
   return {
-    version: 1,
-    session: text("session"),
-    profile: text("profile"),
-    hookBin: text("hookBin"),
-    ...(typeof layout === "string" ? { layout } : {}),
-    createdAt: text("createdAt"),
+    version: data.version,
+    session: data.session,
+    profile: data.profile,
+    hookBin: data.hookBin,
+    ...(data.layout !== undefined ? { layout: data.layout } : {}),
+    createdAt: data.createdAt,
   }
 }

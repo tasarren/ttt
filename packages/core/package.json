@@ -18,6 +18,8 @@
   },
   "dependencies": {
     "@ttt/events": "workspace:*",
-    "jsonc-parser": "catalog:runtime"
+    "commander": "catalog:runtime",
+    "jsonc-parser": "catalog:runtime",
+    "zod": "catalog:runtime"
   }
 }

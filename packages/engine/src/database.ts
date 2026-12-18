@@ -7,7 +7,11 @@ import { readMigrationFiles } from "drizzle-orm/migrator"
 import { drizzle } from "drizzle-orm/node-sqlite"
 import type { NodeSQLiteDatabase } from "drizzle-orm/node-sqlite"
 import { NAME_RE, UUID_RE, canonicalJson } from "@ttt/core"
-import { deliveries, idleStreaks, importLedger, layouts, mailboxSequences, messageRecipients, messages, operationResultBodies, operationResults, queuedWakes, receipts, runtimeBindings, sessionRecords, sessions, storeMeta, teammates, threads, tmuxSessionBindings, waits } from "./schema.ts"
+import {
+  deliveries, idleStreaks, importLedger, layouts, mailboxSequences, messageRecipients, messages, operationResultBodies,
+  operationResults, queuedWakes, receipts, runtimeBindings, sessionRecords, sessions, storeMeta, teammates, threads,
+  tmuxSessionBindings, waits,
+} from "./schema.ts"
 import { array, choice, digest, messageId, nullable, parseObject, sequence, stamp, text, unique, uuid } from "./validate.ts"
 
 export const SCHEMA_VERSION = 10
@@ -107,7 +111,8 @@ function classifyAny(db: Executor): { fresh: true } | { fresh: false; incarnatio
     throw new StoreError(StoreErrorCode.Unknown, "store_meta versions must be positive integers")
   }
   if (version > SCHEMA_VERSION || minReader > READER_VERSION) {
-    throw new StoreError(StoreErrorCode.Newer, `schema ${String(version)} needs reader ${String(minReader)}; this TTT reads ${String(READER_VERSION)}`)
+    const needed = `schema ${String(version)} needs reader ${String(minReader)}`
+    throw new StoreError(StoreErrorCode.Newer, `${needed}; this TTT reads ${String(READER_VERSION)}`)
   }
   const keys = Object.keys(meta).sort().join(",")
   if (keys !== META_COLUMNS) throw new StoreError(StoreErrorCode.Unknown, `store_meta columns ${keys} are not this TTT's`)
@@ -134,25 +139,6 @@ function isStamp(value: string): boolean {
   return !Number.isNaN(time.getTime()) && time.toISOString() === value
 }
 
-/**
- * Valid only while the caller holds the home's ownership lock, so no other TTT process writes.
- * Without a `-wal` or `-journal` file the main file holds every commit, so an immutable open reads it
- * without creating sidecars. Otherwise SQLite's normal read-only path runs: it reuses WAL sidecars and
- * fails on a hot rollback journal, which `classify` reports as `STORE_UNKNOWN` instead of guessing.
- */
-function probe(path: string, upgradable = false): boolean {
-  if (!existsSync(path)) return true
-  const location = pathToFileURL(path)
-  if (!existsSync(`${path}-wal`) && !existsSync(`${path}-journal`)) location.searchParams.set("immutable", "1")
-  const client = new DatabaseSync(location, { readOnly: true })
-  try {
-    const db = drizzle({ client })
-    return (upgradable ? classifyAny(db) : classify(db)).fresh
-  } finally {
-    client.close()
-  }
-}
-
 /** WAL journal and FULL sync, which every installed store keeps; refuses a store that stays in another mode. */
 function enableWal(orm: Orm): void {
   const mode = orm.get<{ journal_mode: string }>(sql`pragma journal_mode = WAL`)
@@ -166,20 +152,6 @@ function closeAfter(client: DatabaseSync | undefined, cause: unknown, what: stri
     return new AggregateError([cause, closeError], `${what} and store close failed`)
   }
   return cause
-}
-
-function connect(path: string, readOnly: boolean): { client: DatabaseSync; orm: Orm } {
-  const client = new DatabaseSync(path, { readOnly })
-  try {
-    const orm = drizzle({ client })
-    orm.run(sql`pragma foreign_keys = ON`)
-    orm.run(sql.raw(`pragma busy_timeout = ${String(BUSY_TIMEOUT_MS)}`))
-    if (readOnly) orm.run(sql`pragma query_only = ON`)
-    return { client, orm }
-  } catch(error) {
-    client.close()
-    throw error
-  }
 }
 
 /** Result of a write callback. `changed` reports whether the operation committed a new durable change. */
@@ -263,70 +235,6 @@ export class BoardDatabase {
   }
 }
 
-/**
- * Opens the single writer. Refuses an unknown or newer store before any write. Creates a fresh store,
- * or applies the missing packaged migrations to an older one, in one immediate transaction. An upgrade
- * keeps every row, the incarnation and `write_count`. The caller must hold the home's ownership lock.
- */
-export function openWriter(path: string): BoardDatabase {
-  const steps = migrationSteps()
-  const fresh = probe(path, true)
-  const { client, orm } = connect(path, false)
-  try {
-    enableWal(orm)
-    // A table rebuild drops a referenced table; SQLite allows that only with foreign keys off. The pragma is a
-    // no-op inside a transaction, so it must stay here, before `orm.transaction` opens: the migration's own
-    // `PRAGMA foreign_keys=OFF` lines run inside it and do nothing. `foreign_key_check` below proves the result.
-    orm.run(sql`pragma foreign_keys = OFF`)
-    const incarnation = orm.transaction((tx) => {
-      const found = classifyAny(tx)
-      if (!found.fresh) {
-        if (found.version === SCHEMA_VERSION) return found.incarnation
-        for (const statement of steps.slice(found.version).flat()) tx.run(sql.raw(statement))
-        tx.update(storeMeta).set({ schemaVersion: SCHEMA_VERSION, minReaderVersion: READER_VERSION, schemaDigest: SCHEMA_DIGEST }).run()
-        if (tx.all(sql`pragma foreign_key_check`).length > 0) throw new StoreError(StoreErrorCode.Unknown, "upgrade broke a foreign key")
-        return found.incarnation
-      }
-      if (!fresh) throw new StoreError(StoreErrorCode.Unknown, "store changed during open")
-      const statements = steps.flat()
-      for (const statement of statements) tx.run(sql.raw(statement))
-      const created = randomUUID()
-      tx.insert(storeMeta).values({
-        id: 1,
-        schemaVersion: SCHEMA_VERSION,
-        minReaderVersion: READER_VERSION,
-        schemaDigest: SCHEMA_DIGEST,
-        incarnation: created,
-        createdAt: new Date().toISOString(),
-        writeCount: 0,
-      }).run()
-      return created
-    }, { behavior: "immediate" })
-    orm.run(sql`pragma foreign_keys = ON`)
-    return new BoardDatabase(client, orm, incarnation, true)
-  } catch(error) {
-    client.close()
-    throw error
-  }
-}
-
-/** Opens a query-only connection to an existing compatible WAL store. Never initializes. */
-export function openReader(path: string): BoardDatabase {
-  migrationStatements()
-  if (probe(path)) throw new StoreError(StoreErrorCode.Unknown, "store does not exist or is not initialized")
-  const { client, orm } = connect(path, true)
-  try {
-    const found = orm.transaction((tx) => classify(tx))
-    if (found.fresh) throw new StoreError(StoreErrorCode.Unknown, "store is not initialized")
-    const mode = orm.get<{ journal_mode: string }>(sql`pragma journal_mode`)
-    if (mode?.journal_mode !== "wal") throw new StoreError(StoreErrorCode.Unknown, "store is not in WAL mode")
-    return new BoardDatabase(client, orm, found.incarnation, false)
-  } catch(error) {
-    client.close()
-    throw error
-  }
-}
-
 /** Validated legacy input; storage derives sizes/digests rather than accepting copied source hashes. */
 export type ImportSeed = {
   sessions: (typeof sessions.$inferInsert)[]
@@ -356,45 +264,6 @@ export class ForceRefusedError extends Error {
   }
 }
 
-/** Creates schema and imported facts atomically. The caller holds offline ownership of this destination. */
-export function createImportedStore(path: string, seed: ImportSeed): void {
-  const statements = migrationStatements()
-  validateImport(seed)
-  const sidecars = ["-wal", "-shm", "-journal"].map((suffix) => `${path}${suffix}`)
-  // lstat sees dangling links too. Never adopt, recover or delete a pre-existing database/sidecar.
-  for (const candidate of [path, ...sidecars]) if (lstatSync(candidate, { throwIfNoEntry: false }) !== undefined) {
-    throw new Error(`import destination already exists: ${candidate}`)
-  }
-  const reserved = openSync(path, "wx", 0o600)
-  const owned = fstatSync(reserved)
-  closeSync(reserved)
-  let client: DatabaseSync | undefined
-  let committed = false
-  try {
-    const connection = connect(path, false)
-    client = connection.client
-    const { orm } = connection
-    enableWal(orm)
-    orm.transaction((tx) => {
-      if (!classify(tx).fresh) throw new Error("import destination changed after reservation")
-      for (const statement of statements) tx.run(sql.raw(statement))
-      insertSeed(tx, seed)
-      if (tx.all(sql`pragma foreign_key_check`).length > 0) throw new Error("import broke a foreign key")
-    }, { behavior: "immediate" })
-    committed = true
-    client.close()
-  } catch(cause) {
-    const failure = closeAfter(client, cause, "import")
-    if (!committed && !client?.isOpen) {
-      const current = lstatSync(path, { throwIfNoEntry: false })
-      // Leftover journals require explicit investigation; never unlink their main file or unknown sidecars.
-      if (current?.isFile() && current.ino === owned.ino && current.dev === owned.dev
-        && sidecars.every((file) => lstatSync(file, { throwIfNoEntry: false }) === undefined)) unlinkSync(path)
-    }
-    throw new ImportStoreError(committed, failure)
-  }
-}
-
 function insertSeed(tx: BoardTransaction, seed: ImportSeed): void {
   for (const row of seed.sessions) tx.insert(sessions).values(row).run()
   for (const row of seed.teammates) tx.insert(teammates).values(row).run()
@@ -419,6 +288,12 @@ export interface StoreInspection {
   importedAt: string | null
   sourceDigest: string | null
 }
+
+/** Tables a force rebuild empties before reinserting the import, children before their parents. */
+const IMPORTED_TABLES_CHILD_FIRST = [
+  queuedWakes, deliveries, operationResultBodies, operationResults, receipts, messageRecipients, mailboxSequences,
+  messages, threads, teammates, sessions, importLedger, storeMeta,
+] as const
 
 /** Per schema version, `sqlite_master` of a store created by the packaged migrations, built once in memory. */
 const expectedShapes = new Map<number, string>()
@@ -449,7 +324,9 @@ function packagedShape(version: number): string {
 function inspection(tx: Executor): StoreInspection {
   const found = classifyAny(tx)
   if (found.fresh) throw new StoreError(StoreErrorCode.Unknown, "store is not initialized")
-  if (schemaShape(tx) !== packagedShape(found.version)) throw new StoreError(StoreErrorCode.Unknown, "store schema objects differ from the packaged migration")
+  if (schemaShape(tx) !== packagedShape(found.version)) {
+    throw new StoreError(StoreErrorCode.Unknown, "store schema objects differ from the packaged migration")
+  }
   const integrity = tx.all<{ integrity_check: string }>(sql`pragma integrity_check`)
   if (integrity.length !== 1 || integrity[0]?.integrity_check !== "ok" || tx.all(sql`pragma foreign_key_check`).length > 0) {
     throw new StoreError(StoreErrorCode.Unknown, "store fails integrity or foreign key checks")
@@ -458,55 +335,15 @@ function inspection(tx: Executor): StoreInspection {
   if (meta === undefined) throw new StoreError(StoreErrorCode.Unknown, "store_meta disappeared")
   const ledgers = tx.select().from(importLedger).all()
   const [ledger] = ledgers
-  if (ledger === undefined) return { incarnation: found.incarnation, schemaVersion: found.version, writeCount: meta.writeCount, importedAt: null, sourceDigest: null }
+  const facts = { incarnation: found.incarnation, schemaVersion: found.version, writeCount: meta.writeCount }
+  if (ledger === undefined) return { ...facts, importedAt: null, sourceDigest: null }
   try {
     if (ledgers.length !== 1 || ledger.id !== 1) throw new Error("import_ledger must hold one row")
     validateLedger(ledger)
   } catch(error) {
     throw new StoreError(StoreErrorCode.Unknown, "import ledger is malformed", { cause: error })
   }
-  return { incarnation: found.incarnation, schemaVersion: found.version, writeCount: meta.writeCount, importedAt: ledger.importedAt, sourceDigest: ledger.sourceDigest }
-}
-
-/** Offline-import destinations must be regular files; a symlink could redirect the rebuild outside the home. */
-function regularFiles(path: string): { main: boolean; sidecars: boolean } {
-  const main = lstatSync(path, { throwIfNoEntry: false })
-  if (main !== undefined && !main.isFile()) throw new StoreError(StoreErrorCode.Unknown, `store path is not a regular file: ${path}`)
-  let sidecars = false
-  for (const suffix of ["-wal", "-shm", "-journal"]) {
-    const found = lstatSync(`${path}${suffix}`, { throwIfNoEntry: false })
-    if (found === undefined) continue
-    if (!found.isFile()) throw new StoreError(StoreErrorCode.Unknown, `store sidecar is not a regular file: ${path}${suffix}`)
-    sidecars = true
-  }
-  return { main: main !== undefined, sidecars }
-}
-
-/**
- * Reads the force-guard facts in one read snapshot, without writing or creating sidecars. Throws
- * `StoreError` for a missing, uninitialized, unknown, newer, corrupt or non-regular store, or one with
- * crash sidecars (only `rebuildImportedStore` recovers those). The caller holds offline ownership.
- */
-export function inspectStore(path: string): StoreInspection {
-  migrationStatements()
-  const files = regularFiles(path)
-  if (!files.main) throw new StoreError(StoreErrorCode.Unknown, "store does not exist")
-  if (files.sidecars) throw new StoreError(StoreErrorCode.Unknown, "store has journal sidecars; only a force rebuild recovers them")
-  const location = pathToFileURL(path)
-  location.searchParams.set("immutable", "1")
-  const client = new DatabaseSync(location, { readOnly: true })
-  try {
-    return drizzle({ client }).transaction((tx) => inspection(tx))
-  } catch(error) {
-    if (error instanceof StoreError) throw error
-    throw new StoreError(StoreErrorCode.Unknown, "store is not readable", { cause: error })
-  } finally {
-    client.close()
-  }
-}
-
-function closedWithoutSidecars(path: string): void {
-  if (regularFiles(path).sidecars) throw new StoreError(StoreErrorCode.Unknown, `store kept journal sidecars after close: ${path}`)
+  return { ...facts, importedAt: ledger.importedAt, sourceDigest: ledger.sourceDigest }
 }
 
 function flushFile(path: string): void {
@@ -515,146 +352,336 @@ function flushFile(path: string): void {
 }
 
 /**
- * Snapshot of a stopped store under caller-held ownership. The source must pass schema and integrity
- * checks; `VACUUM INTO` writes a consistent copy that includes committed WAL pages. The copy is flushed,
- * then checked again from its own bytes. Returns the copy's facts. `target` must not exist.
+ * One SQLite store file and its lifecycle: opening the writer or readers, offline import and rebuild,
+ * inspection, snapshots, settling and incarnation replacement. Every method assumes the caller holds
+ * offline ownership of the home (or the daemon's ownership lock for the writer).
  */
-export function snapshotStore(source: string, target: string): StoreInspection {
-  migrationStatements()
-  if (!regularFiles(source).main) throw new StoreError(StoreErrorCode.Unknown, "store does not exist")
-  if (lstatSync(target, { throwIfNoEntry: false }) !== undefined) throw new Error(`snapshot target already exists: ${target}`)
-  const { client, orm } = connect(source, false)
-  let found: StoreInspection
-  try {
-    found = orm.transaction((tx) => inspection(tx))
-    orm.run(sql`vacuum into ${target}`)
-  } finally {
-    client.close()
-  }
-  closedWithoutSidecars(source)
-  flushFile(target)
-  const copy = inspectStore(target)
-  if (copy.incarnation !== found.incarnation || copy.writeCount !== found.writeCount) throw new StoreError(StoreErrorCode.Unknown, "snapshot differs from its source")
-  return copy
-}
+export class EngineStore {
+  readonly path: string
 
-/**
- * Lets SQLite recover the stopped store's journal, checkpoints any WAL and closes, so the main file holds
- * every commit and no sidecar remains to replay into a different main file. Any SQLite file qualifies;
- * restore may replace a store that fails TTT checks. The caller holds offline ownership.
- */
-export function settleStore(path: string): void {
-  if (!regularFiles(path).main) throw new StoreError(StoreErrorCode.Unknown, "store does not exist")
-  const { client, orm } = connect(path, false)
-  try {
-    orm.get(sql`select count(*) from sqlite_master`)
-    const checkpoint = orm.get<{ busy: number }>(sql`pragma wal_checkpoint(TRUNCATE)`)
-    if (checkpoint?.busy !== 0) throw new StoreError(StoreErrorCode.Unknown, "WAL checkpoint did not complete")
-  } finally {
-    client.close()
+  constructor(path: string) {
+    this.path = path
   }
-  closedWithoutSidecars(path)
-}
 
-/**
- * Gives a checked, closed store copy a new incarnation in one immediate transaction, then flushes and closes
- * it without sidecars. Restore runs this on its staged copy before installation, so intake never sees the
- * snapshot's old incarnation. The caller holds offline ownership of this file.
- */
-export function replaceIncarnation(path: string, incarnation: string): void {
-  migrationStatements()
-  if (!UUID_RE.test(incarnation)) throw new Error("incarnation must be a canonical UUID")
-  const files = regularFiles(path)
-  if (!files.main || files.sidecars) throw new StoreError(StoreErrorCode.Unknown, "store copy is missing or has journal sidecars")
-  const { client, orm } = connect(path, false)
-  try {
-    // `VACUUM INTO` copies are delete-journal; every installed store is WAL so readers may open it first.
-    enableWal(orm)
-    orm.transaction((tx) => {
-      inspection(tx)
-      tx.update(storeMeta).set({ incarnation }).run()
-    }, { behavior: "immediate" })
-  } finally {
-    client.close()
+  /**
+   * Valid only while the caller holds the home's ownership lock, so no other TTT process writes.
+   * Without a `-wal` or `-journal` file the main file holds every commit, so an immutable open reads it
+   * without creating sidecars. Otherwise SQLite's normal read-only path runs: it reuses WAL sidecars and
+   * fails on a hot rollback journal, which `classify` reports as `STORE_UNKNOWN` instead of guessing.
+   */
+  private probe(upgradable = false): boolean {
+    if (!existsSync(this.path)) return true
+    const location = pathToFileURL(this.path)
+    if (!existsSync(`${this.path}-wal`) && !existsSync(`${this.path}-journal`)) location.searchParams.set("immutable", "1")
+    const client = new DatabaseSync(location, { readOnly: true })
+    try {
+      const db = drizzle({ client })
+      return (upgradable ? classifyAny(db) : classify(db)).fresh
+    } finally {
+      client.close()
+    }
   }
-  closedWithoutSidecars(path)
-  flushFile(path)
-}
 
-/**
- * Force rebuild in place, also repeating an interrupted import. Without sidecars a read-only snapshot
- * refuses unknown, newer or written stores before any write. Sidecars from a killed import or rebuild go
- * through SQLite's normal recovery on the writable open. One immediate transaction then either imports
- * into a store with no schema objects (an interrupted fresh import) or rechecks schema, integrity, ledger
- * and `write_count = 0` and replaces every domain row with a new incarnation. A refusal throws
- * `ForceRefusedError` and commits nothing. The caller holds offline ownership of this destination.
- */
-export function rebuildImportedStore(path: string, seed: ImportSeed): void {
-  const statements = migrationStatements()
-  validateImport(seed)
-  let files: { main: boolean; sidecars: boolean }
-  try {
-    files = regularFiles(path)
-    if (!files.main) throw new StoreError(StoreErrorCode.Unknown, "store does not exist")
-    if (!files.sidecars && !probe(path, true)) guard(inspectStore(path))
-  } catch(error) {
-    throw error instanceof ForceRefusedError ? error : new ForceRefusedError("existing store schema is unknown or newer", error)
+  private connect(readOnly: boolean): { client: DatabaseSync; orm: Orm } {
+    const client = new DatabaseSync(this.path, { readOnly })
+    try {
+      const orm = drizzle({ client })
+      orm.run(sql`pragma foreign_keys = ON`)
+      orm.run(sql.raw(`pragma busy_timeout = ${String(BUSY_TIMEOUT_MS)}`))
+      if (readOnly) orm.run(sql`pragma query_only = ON`)
+      return { client, orm }
+    } catch(error) {
+      client.close()
+      throw error
+    }
   }
-  let committed = false
-  // Set inside the transaction callback; the assertion stops narrowing to `false` at the catch.
-  let guarded = false as boolean
-  let client: DatabaseSync | undefined
-  try {
-    const connection = connect(path, false)
-    client = connection.client
-    const { orm } = connection
-    // A store without schema objects (zero bytes, or a rolled-back initialization in DELETE mode) holds no
-    // data yet; give it WAL/FULL before the schema transaction, like `createImportedStore`. The read lets
-    // SQLite recover any journal first. Unknown stores refuse here, before any TTT write.
-    if (classifyAny(orm).fresh) enableWal(orm)
-    else orm.run(sql`pragma synchronous = FULL`)
-    // Foreign keys off for an older store's table rebuild, as in `openWriter`: outside the transaction, or the
-    // pragma is ignored. Checked before commit.
-    orm.run(sql`pragma foreign_keys = OFF`)
-    orm.transaction((tx) => {
-      let fresh: boolean
-      try {
-        fresh = classifyAny(tx).fresh
-        if (!fresh) {
-          const found = inspection(tx)
-          guard(found)
-          // The seed has the current shape: bring an older imported store up first, inside this transaction.
-          for (const statement of migrationSteps().slice(found.schemaVersion).flat()) tx.run(sql.raw(statement))
-          // Runtime facts the sources cannot recreate. Under `write_count = 0` these stay empty; check anyway.
-          for (const table of [runtimeBindings, tmuxSessionBindings, waits, idleStreaks, deliveries, queuedWakes, layouts, sessionRecords]) {
-            const rows = tx.select({ n: count() }).from(table).get()?.n ?? 0
-            if (rows > 0) throw new ForceRefusedError(`${String(rows)} ${getTableName(table)} row${rows === 1 ? "" : "s"} after the import`)
-          }
+
+  /** Offline-import destinations must be regular files; a symlink could redirect the rebuild outside the home. */
+  private regularFiles(): { main: boolean; sidecars: boolean } {
+    const main = lstatSync(this.path, { throwIfNoEntry: false })
+    if (main !== undefined && !main.isFile()) throw new StoreError(StoreErrorCode.Unknown, `store path is not a regular file: ${this.path}`)
+    let sidecars = false
+    for (const suffix of ["-wal", "-shm", "-journal"]) {
+      const found = lstatSync(`${this.path}${suffix}`, { throwIfNoEntry: false })
+      if (found === undefined) continue
+      if (!found.isFile()) throw new StoreError(StoreErrorCode.Unknown, `store sidecar is not a regular file: ${this.path}${suffix}`)
+      sidecars = true
+    }
+    return { main: main !== undefined, sidecars }
+  }
+
+  private closedWithoutSidecars(): void {
+    if (this.regularFiles().sidecars) throw new StoreError(StoreErrorCode.Unknown, `store kept journal sidecars after close: ${this.path}`)
+  }
+
+  /**
+   * Opens the single writer. Refuses an unknown or newer store before any write. Creates a fresh store,
+   * or applies the missing packaged migrations to an older one, in one immediate transaction. An upgrade
+   * keeps every row, the incarnation and `write_count`. The caller must hold the home's ownership lock.
+   */
+  openWriter(): BoardDatabase {
+    const steps = migrationSteps()
+    const fresh = this.probe(true)
+    const { client, orm } = this.connect(false)
+    try {
+      enableWal(orm)
+      // A table rebuild drops a referenced table; SQLite allows that only with foreign keys off. The pragma is a
+      // no-op inside a transaction, so it must stay here, before `orm.transaction` opens: the migration's own
+      // `PRAGMA foreign_keys=OFF` lines run inside it and do nothing. `foreign_key_check` below proves the result.
+      orm.run(sql`pragma foreign_keys = OFF`)
+      const incarnation = orm.transaction((tx) => {
+        const found = classifyAny(tx)
+        if (!found.fresh) {
+          if (found.version === SCHEMA_VERSION) return found.incarnation
+          for (const statement of steps.slice(found.version).flat()) tx.run(sql.raw(statement))
+          tx.update(storeMeta).set({ schemaVersion: SCHEMA_VERSION, minReaderVersion: READER_VERSION, schemaDigest: SCHEMA_DIGEST }).run()
+          if (tx.all(sql`pragma foreign_key_check`).length > 0) throw new StoreError(StoreErrorCode.Unknown, "upgrade broke a foreign key")
+          return found.incarnation
         }
-      } catch(error) {
-        throw error instanceof ForceRefusedError ? error : new ForceRefusedError("existing store schema is unknown or newer", error)
-      }
-      guarded = true
-      if (fresh) {
+        if (!fresh) throw new StoreError(StoreErrorCode.Unknown, "store changed during open")
+        const statements = steps.flat()
         for (const statement of statements) tx.run(sql.raw(statement))
-      } else {
-        for (const table of [queuedWakes, deliveries, operationResultBodies, operationResults, receipts, messageRecipients, mailboxSequences, messages, threads, teammates, sessions, importLedger, storeMeta]) {
-          tx.delete(table).run()
-        }
-        // A rebuild assigns the same `store_seq` values as a fresh import of the same sources.
-        tx.run(sql`delete from sqlite_sequence where name = 'messages'`)
+        const created = randomUUID()
+        tx.insert(storeMeta).values({
+          id: 1,
+          schemaVersion: SCHEMA_VERSION,
+          minReaderVersion: READER_VERSION,
+          schemaDigest: SCHEMA_DIGEST,
+          incarnation: created,
+          createdAt: new Date().toISOString(),
+          writeCount: 0,
+        }).run()
+        return created
+      }, { behavior: "immediate" })
+      orm.run(sql`pragma foreign_keys = ON`)
+      return new BoardDatabase(client, orm, incarnation, true)
+    } catch(error) {
+      client.close()
+      throw error
+    }
+  }
+
+  /** Opens a query-only connection to an existing compatible WAL store. Never initializes. */
+  openReader(): BoardDatabase {
+    migrationStatements()
+    if (this.probe()) throw new StoreError(StoreErrorCode.Unknown, "store does not exist or is not initialized")
+    const { client, orm } = this.connect(true)
+    try {
+      const found = orm.transaction((tx) => classify(tx))
+      if (found.fresh) throw new StoreError(StoreErrorCode.Unknown, "store is not initialized")
+      const mode = orm.get<{ journal_mode: string }>(sql`pragma journal_mode`)
+      if (mode?.journal_mode !== "wal") throw new StoreError(StoreErrorCode.Unknown, "store is not in WAL mode")
+      return new BoardDatabase(client, orm, found.incarnation, false)
+    } catch(error) {
+      client.close()
+      throw error
+    }
+  }
+
+  /** Creates schema and imported facts atomically. The caller holds offline ownership of this destination. */
+  createImported(seed: ImportSeed): void {
+    const statements = migrationStatements()
+    validateImport(seed)
+    const sidecars = ["-wal", "-shm", "-journal"].map((suffix) => `${this.path}${suffix}`)
+    // lstat sees dangling links too. Never adopt, recover or delete a pre-existing database/sidecar.
+    for (const candidate of [this.path, ...sidecars]) if (lstatSync(candidate, { throwIfNoEntry: false }) !== undefined) {
+      throw new Error(`import destination already exists: ${candidate}`)
+    }
+    const reserved = openSync(this.path, "wx", 0o600)
+    const owned = fstatSync(reserved)
+    closeSync(reserved)
+    let client: DatabaseSync | undefined
+    let committed = false
+    try {
+      const connection = this.connect(false)
+      client = connection.client
+      const { orm } = connection
+      enableWal(orm)
+      orm.transaction((tx) => {
+        if (!classify(tx).fresh) throw new Error("import destination changed after reservation")
+        for (const statement of statements) tx.run(sql.raw(statement))
+        insertSeed(tx, seed)
+        if (tx.all(sql`pragma foreign_key_check`).length > 0) throw new Error("import broke a foreign key")
+      }, { behavior: "immediate" })
+      committed = true
+      client.close()
+    } catch(cause) {
+      const failure = closeAfter(client, cause, "import")
+      if (!committed && !client?.isOpen) {
+        const current = lstatSync(this.path, { throwIfNoEntry: false })
+        // Leftover journals require explicit investigation; never unlink their main file or unknown sidecars.
+        if (current?.isFile() && current.ino === owned.ino && current.dev === owned.dev
+          && sidecars.every((file) => lstatSync(file, { throwIfNoEntry: false }) === undefined)) unlinkSync(this.path)
       }
-      insertSeed(tx, seed)
-      if (tx.all(sql`pragma foreign_key_check`).length > 0) throw new Error("import broke a foreign key")
-    }, { behavior: "immediate" })
-    committed = true
-    enableWal(orm)
-    client.close()
-  } catch(cause) {
-    const failure = closeAfter(client, cause, "rebuild")
-    // Before the guard passed nothing was written: an open or recovery failure is a refusal too.
-    if (!guarded) throw cause instanceof ForceRefusedError ? cause : new ForceRefusedError("existing store could not be opened", failure)
-    throw new ImportStoreError(committed, failure)
+      throw new ImportStoreError(committed, failure)
+    }
+  }
+
+  /**
+   * Reads the force-guard facts in one read snapshot, without writing or creating sidecars. Throws
+   * `StoreError` for a missing, uninitialized, unknown, newer, corrupt or non-regular store, or one with
+   * crash sidecars (only `rebuildImportedStore` recovers those). The caller holds offline ownership.
+   */
+  inspect(): StoreInspection {
+    migrationStatements()
+    const files = this.regularFiles()
+    if (!files.main) throw new StoreError(StoreErrorCode.Unknown, "store does not exist")
+    if (files.sidecars) throw new StoreError(StoreErrorCode.Unknown, "store has journal sidecars; only a force rebuild recovers them")
+    const location = pathToFileURL(this.path)
+    location.searchParams.set("immutable", "1")
+    const client = new DatabaseSync(location, { readOnly: true })
+    try {
+      return drizzle({ client }).transaction((tx) => inspection(tx))
+    } catch(error) {
+      if (error instanceof StoreError) throw error
+      throw new StoreError(StoreErrorCode.Unknown, "store is not readable", { cause: error })
+    } finally {
+      client.close()
+    }
+  }
+
+  /**
+   * Snapshot of a stopped store under caller-held ownership. The source must pass schema and integrity
+   * checks; `VACUUM INTO` writes a consistent copy that includes committed WAL pages. The copy is flushed,
+   * then checked again from its own bytes. Returns the copy's facts. `target` must not exist.
+   */
+  snapshot(target: string): StoreInspection {
+    migrationStatements()
+    if (!this.regularFiles().main) throw new StoreError(StoreErrorCode.Unknown, "store does not exist")
+    if (lstatSync(target, { throwIfNoEntry: false }) !== undefined) throw new Error(`snapshot target already exists: ${target}`)
+    const { client, orm } = this.connect(false)
+    let found: StoreInspection
+    try {
+      found = orm.transaction((tx) => inspection(tx))
+      orm.run(sql`vacuum into ${target}`)
+    } finally {
+      client.close()
+    }
+    this.closedWithoutSidecars()
+    flushFile(target)
+    const copy = new EngineStore(target).inspect()
+    if (copy.incarnation !== found.incarnation || copy.writeCount !== found.writeCount) {
+      throw new StoreError(StoreErrorCode.Unknown, "snapshot differs from its source")
+    }
+    return copy
+  }
+
+  /**
+   * Lets SQLite recover the stopped store's journal, checkpoints any WAL and closes, so the main file holds
+   * every commit and no sidecar remains to replay into a different main file. Any SQLite file qualifies;
+   * restore may replace a store that fails TTT checks. The caller holds offline ownership.
+   */
+  settle(): void {
+    if (!this.regularFiles().main) throw new StoreError(StoreErrorCode.Unknown, "store does not exist")
+    const { client, orm } = this.connect(false)
+    try {
+      orm.get(sql`select count(*) from sqlite_master`)
+      const checkpoint = orm.get<{ busy: number }>(sql`pragma wal_checkpoint(TRUNCATE)`)
+      if (checkpoint?.busy !== 0) throw new StoreError(StoreErrorCode.Unknown, "WAL checkpoint did not complete")
+    } finally {
+      client.close()
+    }
+    this.closedWithoutSidecars()
+  }
+
+  /**
+   * Gives a checked, closed store copy a new incarnation in one immediate transaction, then flushes and closes
+   * it without sidecars. Restore runs this on its staged copy before installation, so intake never sees the
+   * snapshot's old incarnation. The caller holds offline ownership of this file.
+   */
+  replaceIncarnation(incarnation: string): void {
+    migrationStatements()
+    if (!UUID_RE.test(incarnation)) throw new Error("incarnation must be a canonical UUID")
+    const files = this.regularFiles()
+    if (!files.main || files.sidecars) throw new StoreError(StoreErrorCode.Unknown, "store copy is missing or has journal sidecars")
+    const { client, orm } = this.connect(false)
+    try {
+      // `VACUUM INTO` copies are delete-journal; every installed store is WAL so readers may open it first.
+      enableWal(orm)
+      orm.transaction((tx) => {
+        inspection(tx)
+        tx.update(storeMeta).set({ incarnation }).run()
+      }, { behavior: "immediate" })
+    } finally {
+      client.close()
+    }
+    this.closedWithoutSidecars()
+    flushFile(this.path)
+  }
+
+  /**
+   * Force rebuild in place, also repeating an interrupted import. Without sidecars a read-only snapshot
+   * refuses unknown, newer or written stores before any write. Sidecars from a killed import or rebuild go
+   * through SQLite's normal recovery on the writable open. One immediate transaction then either imports
+   * into a store with no schema objects (an interrupted fresh import) or rechecks schema, integrity, ledger
+   * and `write_count = 0` and replaces every domain row with a new incarnation. A refusal throws
+   * `ForceRefusedError` and commits nothing. The caller holds offline ownership of this destination.
+   */
+  rebuildImported(seed: ImportSeed): void {
+    const statements = migrationStatements()
+    validateImport(seed)
+    let files: { main: boolean; sidecars: boolean }
+    try {
+      files = this.regularFiles()
+      if (!files.main) throw new StoreError(StoreErrorCode.Unknown, "store does not exist")
+      if (!files.sidecars && !this.probe(true)) guard(this.inspect())
+    } catch(error) {
+      throw error instanceof ForceRefusedError ? error : new ForceRefusedError("existing store schema is unknown or newer", error)
+    }
+    let committed = false
+    // Set inside the transaction callback; the assertion stops narrowing to `false` at the catch.
+    let guarded = false as boolean
+    let client: DatabaseSync | undefined
+    try {
+      const connection = this.connect(false)
+      client = connection.client
+      const { orm } = connection
+      // A store without schema objects (zero bytes, or a rolled-back initialization in DELETE mode) holds no
+      // data yet; give it WAL/FULL before the schema transaction, like `createImportedStore`. The read lets
+      // SQLite recover any journal first. Unknown stores refuse here, before any TTT write.
+      if (classifyAny(orm).fresh) enableWal(orm)
+      else orm.run(sql`pragma synchronous = FULL`)
+      // Foreign keys off for an older store's table rebuild, as in `openWriter`: outside the transaction, or the
+      // pragma is ignored. Checked before commit.
+      orm.run(sql`pragma foreign_keys = OFF`)
+      orm.transaction((tx) => {
+        let fresh: boolean
+        try {
+          fresh = classifyAny(tx).fresh
+          if (!fresh) {
+            const found = inspection(tx)
+            guard(found)
+            // The seed has the current shape: bring an older imported store up first, inside this transaction.
+            for (const statement of migrationSteps().slice(found.schemaVersion).flat()) tx.run(sql.raw(statement))
+            // Runtime facts the sources cannot recreate. Under `write_count = 0` these stay empty; check anyway.
+            for (const table of [runtimeBindings, tmuxSessionBindings, waits, idleStreaks, deliveries, queuedWakes, layouts, sessionRecords]) {
+              const rows = tx.select({ n: count() }).from(table).get()?.n ?? 0
+              if (rows > 0) throw new ForceRefusedError(`${String(rows)} ${getTableName(table)} row${rows === 1 ? "" : "s"} after the import`)
+            }
+          }
+        } catch(error) {
+          throw error instanceof ForceRefusedError ? error : new ForceRefusedError("existing store schema is unknown or newer", error)
+        }
+        guarded = true
+        if (fresh) {
+          for (const statement of statements) tx.run(sql.raw(statement))
+        } else {
+          for (const table of IMPORTED_TABLES_CHILD_FIRST) tx.delete(table).run()
+          // A rebuild assigns the same `store_seq` values as a fresh import of the same sources.
+          tx.run(sql`delete from sqlite_sequence where name = 'messages'`)
+        }
+        insertSeed(tx, seed)
+        if (tx.all(sql`pragma foreign_key_check`).length > 0) throw new Error("import broke a foreign key")
+      }, { behavior: "immediate" })
+      committed = true
+      enableWal(orm)
+      client.close()
+    } catch(cause) {
+      const failure = closeAfter(client, cause, "rebuild")
+      // Before the guard passed nothing was written: an open or recovery failure is a refusal too.
+      if (!guarded) throw cause instanceof ForceRefusedError ? cause : new ForceRefusedError("existing store could not be opened", failure)
+      throw new ImportStoreError(committed, failure)
+    }
   }
 }
 
@@ -673,7 +700,9 @@ function validateLedger(ledger: Omit<typeof importLedger.$inferSelect, "id">): v
     if (canonicalJson(parsed) !== value) throw new Error("import provenance must be canonical JSON")
     return parsed
   }
-  if (createHash("sha256").update(ledger.sourceManifest).digest("hex") !== ledger.sourceDigest) throw new Error("import source digest differs from manifest")
+  if (createHash("sha256").update(ledger.sourceManifest).digest("hex") !== ledger.sourceDigest) {
+    throw new Error("import source digest differs from manifest")
+  }
   const name = (value: unknown): string => {
     const result = text(value)
     if (!NAME_RE.test(result)) throw new Error("invalid provenance name")
@@ -696,19 +725,20 @@ function validateLedger(ledger: Omit<typeof importLedger.$inferSelect, "id">): v
     return text(session["name"])
   }), (session) => session)
   // Source labels are historical text; generated targets must be valid current names.
-  const assignment = (o: Record<string, unknown>): string => {
-    text(o["source"])
-    name(o["target"])
-    text(o["reason"])
-    return uuid(o["id"])
+  const assignment = (entry: Record<string, unknown>): string => {
+    text(entry["source"])
+    name(entry["target"])
+    text(entry["reason"])
+    return uuid(entry["id"])
   }
   const mapping = parseObject(canonical(ledger.identityMapping), ["sessions", "teammates"])
-  const sessionIds = new Set(unique(array(mapping["sessions"], (item) => assignment(parseObject(item, ["source", "target", "reason", "id"]))), (id) => id))
+  const sessionEntries = array(mapping["sessions"], (item) => assignment(parseObject(item, ["source", "target", "reason", "id"])))
+  const sessionIds = new Set(unique(sessionEntries, (id) => id))
   unique(array(mapping["teammates"], (item) => {
-    const o = parseObject(item, ["source", "target", "reason", "session", "sessionId", "id"])
-    text(o["session"])
-    if (!sessionIds.has(uuid(o["sessionId"]))) throw new Error("teammate mapping names an unknown session")
-    return assignment(o)
+    const entry = parseObject(item, ["source", "target", "reason", "session", "sessionId", "id"])
+    text(entry["session"])
+    if (!sessionIds.has(uuid(entry["sessionId"]))) throw new Error("teammate mapping names an unknown session")
+    return assignment(entry)
   }), (id) => id)
   const report = parseObject(canonical(ledger.report), ["importedAt", "sourceDigest", "mapping", "counts", "files", "missingReceipts"])
   if (report["importedAt"] !== ledger.importedAt || report["sourceDigest"] !== ledger.sourceDigest
@@ -718,25 +748,30 @@ function validateLedger(ledger: Omit<typeof importLedger.$inferSelect, "id">): v
   const counts = parseObject(report["counts"], ["sessions", "teammates", "threads", "messages", "recipients", "receipts"])
   for (const count of Object.values(counts)) sequence(count)
   array(report["missingReceipts"], (item) => {
-    const o = parseObject(item, ["session", "messageId", "recipient"])
-    return [text(o["session"]), messageId(o["messageId"]), text(o["recipient"])]
+    const entry = parseObject(item, ["session", "messageId", "recipient"])
+    return [text(entry["session"]), messageId(entry["messageId"]), text(entry["recipient"])]
   })
 }
-
 
 function validateImport(seed: ImportSeed): void {
   validateLedger(seed.ledger)
   for (const row of [...seed.sessions, ...seed.teammates, ...seed.threads, ...seed.messages]) stamp(row.createdAt)
   for (const row of seed.messages) {
-    if (row.sourceMeta === undefined || row.sourceMeta === null || !row.body.isWellFormed()) throw new Error("imported message needs original metadata and valid UTF-8 text")
+    if (row.sourceMeta === undefined || row.sourceMeta === null || !row.body.isWellFormed()) {
+      throw new Error("imported message needs original metadata and valid UTF-8 text")
+    }
     if (row.expiresAt !== undefined && row.expiresAt !== null) stamp(row.expiresAt)
   }
   for (const row of seed.receipts) {
     if (row.sourceRecord === undefined || row.sourceRecord === null) throw new Error("imported receipt needs original source record")
-    if (row.mailboxSeq !== undefined && row.mailboxSeq !== null && !Number.isSafeInteger(row.mailboxSeq)) throw new Error("invalid imported mailbox sequence")
+    if (row.mailboxSeq !== undefined && row.mailboxSeq !== null && !Number.isSafeInteger(row.mailboxSeq)) {
+      throw new Error("invalid imported mailbox sequence")
+    }
     for (const value of [row.enqueuedAt, row.notifiedAt, row.readAt, row.ackedAt, row.cancelledAt, row.supersededAt]) {
       if (value !== undefined && value !== null) stamp(value)
     }
   }
-  for (const row of seed.sequences) if (!Number.isSafeInteger(row.nextSeq) || row.nextSeq < 1) throw new Error("next imported mailbox sequence overflows")
+  for (const row of seed.sequences) {
+    if (!Number.isSafeInteger(row.nextSeq) || row.nextSeq < 1) throw new Error("next imported mailbox sequence overflows")
+  }
 }

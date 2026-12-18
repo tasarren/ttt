@@ -1,4 +1,5 @@
-import { CliError, errorMessage, parseCommandArgs, usageError } from "@ttt/core"
+import { CliError, cliCommand, errorMessage, usageError } from "@ttt/core"
+import type { Command } from "commander"
 import { RecoveryOutput, RecoveryStore, connectDaemon, invokeWithRecovery } from "@ttt/daemon-client"
 import type { SavedRequest } from "@ttt/daemon-client"
 import { daemonHome, daemonStatus, isUuid, socketPath, startDaemon } from "@ttt/daemon"
@@ -29,60 +30,73 @@ async function findSaved(store: RecoveryStore, requestId: string, incarnation?: 
   return store.read(matches[0]!.incarnation!, requestId)
 }
 
-export async function recover(argv: string[], binPath: string): Promise<void> {
-  const [command, ...args] = argv
-  if (command === undefined || ["--help", "-h", "help"].includes(command)) {
-    if (args.length > 0) throw usageError(USAGE)
-    process.stdout.write(`${USAGE}\n`)
-    return
+interface RecoverOptions {
+  json?: boolean
+  max?: string
+  after?: string
+  incarnation?: string
+}
+
+/** `ttt recover list|show|retry`: inspect or retry exact saved requests. */
+export function recoverCommand(binPath: string): Command {
+  const recover = cliCommand("recover", USAGE, "inspect or retry exact saved requests")
+  recover.addCommand(cliCommand("list", USAGE)
+    .option("--json")
+    .option("--max <count>")
+    .option("--after <cursor>")
+    .action(async(options: RecoverOptions) => {
+      await withOutput(async(store, output) => {
+        const limit = options.max === undefined ? 100 : Number(options.max)
+        await output.write(`${JSON.stringify(await store.list(limit, options.after))}\n`)
+      })
+    }))
+  type RequestAction = (store: RecoveryStore, output: RecoveryOutput, requestId: string, incarnation?: string) => Promise<void>
+  const byRequest = (name: string, run: RequestAction): void => {
+    recover.addCommand(cliCommand(name, USAGE)
+      .argument("<request-id>")
+      .option("--json")
+      .option("--incarnation <id>")
+      .action(async(requestId: string, options: RecoverOptions) => {
+        if (!isUuid(requestId)) throw usageError(USAGE)
+        const { incarnation } = options
+        if (incarnation !== undefined && !isUuid(incarnation)) throw usageError("--incarnation must be a canonical UUID")
+        await withOutput((store, output) => run(store, output, requestId, incarnation))
+      }))
   }
-  if (command !== "list" && command !== "show" && command !== "retry") throw usageError(USAGE)
-  const { values, positionals } = parseCommandArgs(args, {
-    json: { type: "boolean" },
-    help: { type: "boolean", short: "h" },
-    max: { type: "string" },
-    after: { type: "string" },
-    incarnation: { type: "string" },
-  })
-  if (command === "list" ? values.incarnation !== undefined : values.max !== undefined || values.after !== undefined) throw usageError(USAGE)
-  if (values.help) { process.stdout.write(`${USAGE}\n`); return }
-  if (command === "list" ? positionals.length !== 0 : positionals.length !== 1 || !isUuid(positionals[0])) throw usageError(USAGE)
+  byRequest("show", (store, output, requestId, incarnation) => show({ store, output, requestId, incarnation }))
+  byRequest("retry", (store, output, requestId, incarnation) => retry(store, output, binPath, requestId, incarnation))
+  return recover
+}
+
+async function withOutput(run: (store: RecoveryStore, output: RecoveryOutput) => Promise<void>): Promise<void> {
   const store = await RecoveryStore.open(daemonHome())
   const output = new RecoveryOutput(process.stdout)
   try {
-    if (command === "list") {
-      const limit = values.max === undefined ? 100 : Number(values.max)
-      await output.write(`${JSON.stringify(await store.list(limit, values.after))}\n`)
-      return
-    }
-    const requestId = positionals[0]!
-    const incarnation = values.incarnation
-    if (incarnation !== undefined && !isUuid(incarnation)) throw usageError("--incarnation must be a canonical UUID")
-    if (command === "show") {
-      await show({ store, output, requestId, incarnation })
-      return
-    }
-    const saved = await findSaved(store, requestId, incarnation)
-    if (saved === null) throw new CliError(`no valid local envelope for ${requestId}; retry cannot infer input`, 2)
-    const status = await startDaemon({ home: store.home, binPath })
-    requireReady(status, saved.request.incarnation)
-    const client = await connectDaemon({ kind: "unix", socketPath: socketPath(status.home) })
-    try {
-      await invokeWithRecovery({
-        client,
-        store,
-        request: saved.request,
-        registration: saved.registration,
-        saved,
-        output,
-        render: (reply) => `${JSON.stringify({ v: 1, kind: "result", outcome: reply.outcome, result: reply.result, nextRequestId: reply.nextRequestId })}\n`,
-        sink: (messageId, bytes) => output.body(messageId, bytes),
-      })
-    } finally {
-      await client.close()
-    }
+    await run(store, output)
   } finally {
     output.close()
+  }
+}
+
+async function retry(store: RecoveryStore, output: RecoveryOutput, binPath: string, requestId: string, incarnation?: string): Promise<void> {
+  const saved = await findSaved(store, requestId, incarnation)
+  if (saved === null) throw new CliError(`no valid local envelope for ${requestId}; retry cannot infer input`, 2)
+  const status = await startDaemon({ home: store.home, binPath })
+  requireReady(status, saved.request.incarnation)
+  const client = await connectDaemon({ kind: "unix", socketPath: socketPath(status.home) })
+  try {
+    await invokeWithRecovery({
+      client,
+      store,
+      request: saved.request,
+      registration: saved.registration,
+      saved,
+      output,
+      render: (reply) => `${JSON.stringify({ v: 1, kind: "result", outcome: reply.outcome, result: reply.result, nextRequestId: reply.nextRequestId })}\n`,
+      sink: (messageId, bytes) => output.body(messageId, bytes),
+    })
+  } finally {
+    await client.close()
   }
 }
 

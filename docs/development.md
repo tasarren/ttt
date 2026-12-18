@@ -29,32 +29,49 @@ Ownership rules:
 - `@ttt/tmux` is optional. `tmux.enabled` is `true`, `false` or `"auto"`; `tmuxEnabled` resolves `"auto"` with
   `findBinary("tmux", PATH)`, no subprocess. A disabled module is never added and `ttt tmux` runs
   `disabledTmuxCommand` (exit 2). The CLI decides with the caller's environment, the daemon with its own.
-- `@ttt/engine` owns `src/schema.ts`, `src/database.ts` and the generated `migrations/`. `openWriter` initializes
-  the schema and metadata in one immediate Drizzle transaction; `openReader` cannot create or initialize a store.
-  Both validate the packaged SQL digest and refuse incompatible stores. Synchronous `write` callbacks return
-  `{value, changed}` to update the newer-write counter atomically; `read` callbacks enforce `query_only`.
-  Transaction handles must not escape callbacks. Released migrations never change; see
-  [Adding a schema version](#adding-a-schema-version).
-- `@ttt/board`'s `MailboxOperations` holds that database and a validated config revision. Its `execute` validates
-  immutable requests, commits mailbox effects with exact retained results, and replays without fresh effects.
-  `query` supplies receipt-neutral pages; `lookup` observes retained results only; `bodyChunk` returns bounded
-  immutable bytes; `settleExpired` changes at most 100 overdue unread receipts. Request/result decoders live in
-  `src/operations/`.
-- Offline import (`@ttt/engine`): `importBoards({boardsRoot, databasePath, now})` scans without changing source
-  files, validates historical facts and creates schema, rows, provenance ledger and metadata in one immediate
-  transaction (`createImportedStore`; `rebuildImportedStore` with `force: true` refuses a nonzero write counter).
-  `inspectStore` is read-only and refuses sidecars. `legacy/cleanup.ts` takes explicit cleanup consent and backup
-  selection; ZIPs are readback-verified before deletion (ZIP32: 64 MiB source bytes, 8,192 entries, 1,024 UTF-8
-  bytes per name; engineering limits, not measured capacity). `copyLegacySettings` (daemon) validates through the
-  shared settings parser. Offline callers hold home ownership throughout.
-- Store backup/restore (TASK-28, `@ttt/engine`): `snapshotStore`, `settleStore` and `replaceIncarnation` own the
-  SQLite steps. `backup.ts` publishes `ttt.sqlite` then `manifest.json` (no replace) and `verifyBackup` checks
-  it; `restore.ts` owns the `recovery/restore.json` phase record (`prepared`, `old-moved`, `installed`) and
-  `resumeRestore`. `ttt db` and `ttt migrate` are engine commands and hold daemon ownership for the whole
-  operation. The worker barrier refuses intake while any restore record exists.
-- Daemon lifecycle (`@ttt/daemon`): `ownership.ts` retains the separate SQLite lifetime lock; `start.ts` performs
-  client control/election; `guardian.ts` supervises candidate activation; `serve.ts` owns sockets, the optional
-  WebSocket listener (`ws-server.ts`) and one writer/two reader workers. Application SQL stays in `worker.ts`.
+- Owners are cohesive classes; a package root composes them. Free functions stay only for stateless pure
+  utilities with real external callers (`assertName`, `canonicalJson`, `isErrno`, `findBinary`, `boundedInt`,
+  the `@ttt/engine` validators). No function forwards to a class method.
+- Libraries: `zod` v4 validates every boundary (wire frames, retained results, config, layouts); `commander` builds
+  every command tree; Drizzle typed query builders write all application SQL, with raw `sql` only for SQLite
+  primitives (pragmas, blob slices, `coalesce` ordering); `fflate` writes and reads back legacy ZIP backups.
+  Repeated domain values are closed `as const` vocabularies in `@ttt/core` (`RequestOp`, `QueryOp`, `ReceiptState`).
+- `@ttt/engine` owns `src/schema.ts`, `src/database.ts` and the generated `migrations/`. `EngineStore(path)` is the
+  path owner: `openWriter` initializes the schema and metadata in one immediate Drizzle transaction; `openReader`
+  cannot create or initialize a store. Both validate the packaged SQL digest and refuse incompatible stores and
+  return a `BoardDatabase`. Synchronous `write` callbacks return `{value, changed}` to update the newer-write counter
+  atomically; `read` callbacks enforce `query_only`. Transaction handles must not escape callbacks. Released
+  migrations never change; see [Adding a schema version](#adding-a-schema-version).
+- `@ttt/board`: `Board` composes `mailbox` (`MailboxScheduler`) and `records` (`LayoutRepository`) over one
+  `BoardDatabase`.
+  - `mailbox/mailbox-scheduler.ts`: `MailboxScheduler` owns the transaction, store incarnation and config revision
+    checks, idempotent replay and result retention (`operation_results`, body pins). Its dispatch is one switch over
+    `RequestOp`, one `MailboxOperations` call per case. `query` supplies receipt-neutral pages; `lookup` observes
+    retained results only; `bodyChunk` returns bounded immutable bytes; `settleExpired` changes at most 100
+    overdue unread receipts.
+  - `mailbox/mailbox-operations.ts`: `MailboxOperations`, one method per `RequestOp`; it never opens a transaction.
+    `mailbox/request-parser.ts` (`RequestParser`) and `mailbox/result-codec.ts` (`ResultCodec`) are the closed
+    request and result decoders.
+  - `repositories/`: transaction-scoped `ThreadRepository`, `WaitRepository`, `NoticeRepository`,
+    `IdentityRepository`, `QueryRepository`, `WarningRepository` and `ViewBuilder`, plus database-scoped
+    `LayoutRepository` (saved layouts and session records).
+- Offline import (`@ttt/engine`): `LegacyImporter(boardsRoot)` scans without changing source files (`scan`, `plan`),
+  validates historical facts and `import`s schema, rows, provenance ledger and metadata in one immediate
+  transaction (`force: true` refuses a nonzero write counter). `EngineStore.inspect` is read-only and refuses
+  sidecars. `cleanup` takes explicit consent and backup selection; `fflate` ZIPs are read back and verified before
+  deletion (64 MiB source bytes, 8,192 entries, 1,024 UTF-8 bytes per name; engineering limits, not measured
+  capacity). `DaemonConfig.copyLegacy` validates through the shared settings parser. Offline callers hold home
+  ownership throughout.
+- Store backup/restore (`@ttt/engine`): `EngineStore` owns the SQLite steps (`snapshot`, `settle`,
+  `replaceIncarnation`). `StoreBackup` publishes `ttt.sqlite` then `manifest.json` (no replace) and
+  `StoreBackup.verify` checks it; `restore` owns the `recovery/restore.json` phase record (`prepared`,
+  `old-moved`, `installed`) and `resume` finishes an interrupted one. `ttt db` and `ttt migrate` are engine
+  commands and hold daemon ownership for the whole operation. The worker barrier refuses intake while any
+  restore record exists.
+- Daemon lifecycle (`@ttt/daemon`): `HomeOwnership` retains the separate SQLite lifetime lock; `start.ts` performs
+  client control/election; `guardian.ts` supervises candidate activation; `DaemonServer` (`serve.ts`) owns sockets,
+  the optional WebSocket listener (`RemoteWsServer`) and one writer/two reader workers. `ControlProtocol` parses
+  and encodes control and worker frames. Application SQL stays in `worker.ts`, which runs `Board`.
   The CLI's `daemon-entry.ts` builds the daemon's `ModuleRegistry`. The owner releases its lock only after
   worker exits, client closure, listener closure and owned socket cleanup. Only separate clients may probe
   `owner.db`; opening/closing it elsewhere in the owning process can release POSIX locks.
@@ -73,7 +90,7 @@ Ownership rules:
   Local `recover list`/`show` bypass ordinary context and never autostart; retry requires saved input and
   may start the owner. List output is bounded to 1 MiB and 1,000 records with lexical continuation.
   Status/stop bypass config parsing; start/restart load runtime config solely in the daemon candidate
-  (`loadDaemonConfig`), keeping one in-memory snapshot until restart. Restart validates the file before
+  (`DaemonConfig.load`), keeping one in-memory snapshot until restart. Restart validates the file before
   stopping the current daemon and uses that exact validated snapshot for the replacement.
 - `config show` / `config validate` use the daemon-owned config path without leaving a daemon running when
   stopped (`show` reports `source: "active"` from a running daemon or `source: "disk"` when stopped; `validate`
@@ -82,8 +99,8 @@ Ownership rules:
   runtime config file; they read only caller environment (`callerEnv`) and fetch runtime settings and the
   daemon-issued `configRevision`/`instanceId` snapshot from the daemon control socket (`op: "config"` / `status`),
   binding every follow-up API/records call to that snapshot (refusing if the owner changes mid-invocation).
-  `loadDaemonConfig` enforces the 64 KiB `CONTROL_LIMIT` wire frame bound at preflight, and `parseControlResponse`
-  validates the nested config snapshot strictly. Changed revisions
+  `DaemonConfig.load` enforces the 64 KiB `CONTROL_LIMIT` wire frame bound at preflight, and
+  `ControlProtocol.parseControlResponse` validates the nested config snapshot strictly. Changed revisions
   after restart still fence incompatible pending requests while exact retained replay stays intact.
 - The `Tmux` adapter in `@ttt/tmux` never reads settings or the board. It takes `TmuxOptions` and an injectable
   command runner — the only injection point. Every failure surfaces as a typed `TmuxError` over the closed
@@ -93,10 +110,12 @@ Ownership rules:
 - Application `process.env` reads live in `packages/daemon/src/settings.ts` (`callerEnv`: `TTT_HOME`, `TMUX_PANE`,
   `PATH`, chat IDs, `TTT_REMOTE_URL`, `TTT_REMOTE_TOKEN`).
   Application code receives typed options; tests and verification may set isolated child environments.
-- `packages/cli/src/context.ts` is the composition root: it resolves settings, resolves the caller
-  (joined chat, else registered tmux pane), registers module CLI subscribers on the bus, and opens one daemon
-  connection and recovery store per invocation. Mail commands are `(argv, ctx) => Promise<void>` in `COMMANDS`
-  (`main.ts`); module commands are `CommandDef`s dispatched from `ttt.ts`/`main.ts`.
+- `TttApp` (`packages/cli/src/main.ts`) is the composition root: it builds one `commander` program, mounts the
+  mail commands and each module's `CommandDef` subtree, and runs it. `context.ts` resolves settings, resolves the
+  caller (joined chat, else registered tmux pane), registers module CLI subscribers on the bus, and opens one
+  daemon connection and recovery store per invocation; command builders receive it through `CliScopes`.
+- `@ttt/harnesses`: `HarnessRegistry` routes wakes and chat titles to `ClaudeHarness`, `CodexHarness`,
+  `OpenCodeHarness` and `AntigravityHarness` (each a `HarnessAdapter`); `HarnessSetup` owns `ttt setup`.
 - `packages/tmux/src/commands/tmux-context.ts` builds the `ttt tmux` verb context from the shared
   `CommandContext`: records client, pane registration, no sender identity. `--session NAME` after the verb
   selects the session, else `pickSession`; running outside tmux is fine.
@@ -122,8 +141,9 @@ Ownership rules:
 - One operation lives in one file. `commands/send.ts` holds `send` (one target, several, or `--all`) and the shared
   `deliver` flow; `commands/thread.ts` holds the `ttt thread` verbs (new, reply, send, add, view, name/close/reopen);
   `commands/inbox.ts` holds the read side and its formatters; `commands/cancel.ts` owns the sender's retract flow.
-- Short IDs (schema 10): `threads.ref` (`T<YYYYMMDD>-<N>`) and `messages.thread_seq`; the board's `storedId`
-  resolves a typed short ID to the stored `ttt-...` one, and `messageView` adds `ref`, `threadRef`, `threadName`.
+- Short IDs (schema 10): `threads.ref` (`T<YYYYMMDD>-<N>`) and `messages.thread_seq`; `ThreadRepository.storedId`
+  resolves a typed short ID to the stored `ttt-...` one, and `ViewBuilder.message` adds `ref`, `threadRef`,
+  `threadName`.
 
 ## Toolchain
 
@@ -274,23 +294,27 @@ a window with no registered agent is an unknown target; mail queued before regis
 
 1. Add the field to `RuntimeSettings` (or `CallerEnv`) in `packages/core/src/types.ts` and its default in
    `packages/daemon/src/settings.ts`.
-2. Add its key to the matching `section(...)` known-key list in `settings.ts` and validate it there.
-3. Modules read it from `CommandContext.settings` or `DaemonSubscriberContext.settings`.
-4. Document it in the README table. Cover it in the command scenario that reads it, not a unit test.
+2. Add its key to the matching `SECTION_KEYS` list in `settings.ts` and validate it there (a `zod` schema for a
+   new section).
+3. Add it to `config.schema.json` with the same bounds and default.
+4. Modules read it from `CommandContext.settings` or `DaemonSubscriberContext.settings`.
+5. Document it in the README table. Cover it in the command scenario that reads it, not a unit test.
 
 ## Adding a command
 
-1. Mail commands: write the handler in `packages/cli/src/commands/` and register it in `COMMANDS` in `main.ts`.
-   Module commands: export a `CommandDef` from the owning package and list it in that module's `commands`.
-2. Add a line to `USAGE` (or the module's usage text).
-3. Parse arguments with `parseCommandArgs` (`node:util` parseArgs, strict) and `splitAtTerminator` when the
-   command takes a `-- body`.
+1. Mail commands: write a `commander` builder in `packages/cli/src/commands/` that takes `CliScopes`, and mount
+   it in `TttApp`. Module commands: export a `CommandDef` (`build(scope)` returns a `Command`) from the owning
+   package and list it in that module's `commands`.
+2. Add a line to `COMMAND_USAGE` (or the module's usage text).
+3. Declare options with `cliCommand` and `commander`; read a `-- body` through `commandBody`, and message
+   options through `withMessageOptions`. Unknown options exit 2.
 4. Cover it in a workflow scenario in `packages/cli/tests/e2e.test.ts` or `commands.test.ts`. Add no unit test a scenario already proves.
 
 ## Adding a tmux verb
 
-1. Write `packages/tmux/src/commands/<verb>.ts` as a `TmuxVerb`.
-2. Register it in `VERBS` in `commands/index.ts` and add it to `TMUX_USAGE`.
+1. Write `packages/tmux/src/commands/<verb>.ts` with a function taking `TmuxVerbContext` and typed options.
+2. Declare it with `verb(...)` and its options in `buildTmuxCommand` (`commands/index.ts`) and add it to
+   `TMUX_USAGE`.
 3. Cover it in `packages/tmux/tests/tmux.test.ts` or the CLI e2e. Verbs starting with `_` are
    internal hook entries and stay out of the usage list.
 
@@ -364,8 +388,9 @@ a window with no registered agent is an unknown target; mail queued before regis
 
 ## Structure
 
-- `packages/board/src/operations/` keeps one operation per file: mailbox, identities, queries, waits,
-  notices, layouts. `packages/engine/src/schema.ts` and `database.ts` own the generated store.
+- `packages/board/src/mailbox/` holds the scheduler, the per-op operations and the two codecs;
+  `packages/board/src/repositories/` holds one class per store area. `packages/engine/src/schema.ts` and
+  `database.ts` own the generated store.
 - `packages/tmux/src/` is one class per file composed by the `Tmux` root; `inventory.ts` also owns the tree
   parsers.
 - `packages/cli/src/commands/inbox.ts` keeps the read side and its formatters together. The formatters have

@@ -1,7 +1,8 @@
 import { OptionScope, PROFILES, UserOption } from "../index.ts"
 
-import { parseCommandArgs, usageError } from "@ttt/core"
-import type { TmuxVerb } from "./tmux-context.ts"
+import { usageError } from "@ttt/core"
+
+import type { TmuxVerbContext } from "./tmux-context.ts"
 import { generateWindowName } from "./names.ts"
 
 /** Stem of the name a hand-made window gets: `W-1`, `W-2`; visibly not a harness, nobody's chosen name. */
@@ -18,10 +19,8 @@ export function isScratchName(name: string): boolean {
  * `bash` for a chosen name. No stamp: the first ttt run inside registers the seat. Silent on success; a failure line lands in tmux's
  * `show-messages`, where `doctor` finds it. Idempotent.
  */
-export const normalizeWindow: TmuxVerb = async(argv, ctx) => {
-  const { positionals } = parseCommandArgs(argv, {} as const)
-  const [windowId, ...extra] = positionals
-  if (windowId === undefined || extra.length > 0 || !windowId.startsWith("@")) throw usageError("usage: ttt tmux _normalize-window @id")
+export async function normalizeWindow(ctx: TmuxVerbContext, windowId: string): Promise<void> {
+  if (!windowId.startsWith("@")) throw usageError("usage: ttt tmux _normalize-window @id")
   const session = (await ctx.tmux.inventory.listAllPanes()).find((pane) => pane.windowId === windowId)?.session
   if (session === undefined) throw usageError(`no such window: ${windowId}`)
   const profileName = await ctx.tmux.options.get({ scope: OptionScope.Session, target: session, key: UserOption.Setup })

@@ -4,22 +4,18 @@ import { promisify } from "node:util"
 
 import type { TreePane, TreeWindow } from "../index.ts"
 
-import { parseCommandArgs, parseSessionRecordText, usageError } from "@ttt/core"
+import { parseSessionRecordText } from "@ttt/core"
 import { layoutRecord, serializeLayout } from "../layout.ts"
 import type { Layout, LayoutPane, LayoutWindow } from "../layout.ts"
 import type { HarnessSettings } from "@ttt/core"
-import type { TmuxVerb } from "./tmux-context.ts"
+import type { TmuxVerbContext } from "./tmux-context.ts"
 
-const SAVE_OPTIONS = { force: { type: "boolean", default: false } } as const
 
 /** Foreground process names that mean "a shell is idle here": saved as `command: null`. */
 const SHELLS = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh"])
 
 /** `ttt tmux save NAME [--force]`: the live session as a layout file, verbatim geometry included. */
-export const save: TmuxVerb = async(argv, ctx) => {
-  const { values, positionals } = parseCommandArgs(argv, SAVE_OPTIONS)
-  const [name, ...extra] = positionals
-  if (name === undefined || extra.length > 0) throw usageError("usage: ttt tmux save NAME [--force] [--session S]")
+export async function save(ctx: TmuxVerbContext, name: string, options: { force?: boolean }): Promise<void> {
   const session = ctx.session
   const tree = await ctx.tmux.inventory.tree(session)
   const stored = await ctx.records.readSessionRecord(session)
@@ -43,7 +39,7 @@ export const save: TmuxVerb = async(argv, ctx) => {
     windows.push({ name: window.name, ...(panes.length > 1 ? { layout: geometry } : {}), panes })
   }
   const text = serializeLayout({ ...layout, windows })
-  const saved = await ctx.records.saveLayout(name, layoutRecord(text, `layout ${name}`), values.force)
+  const saved = await ctx.records.saveLayout(name, layoutRecord(text, `layout ${name}`), options.force === true)
   process.stdout.write(`saved ${windows.length} window${windows.length === 1 ? "" : "s"} to layout ${name} (revision ${String(saved.revision)})\n`)
   if (guessed > 0) process.stdout.write(`ttt: ${guessed} pane${guessed === 1 ? "" : "s"} had no @ttt_command; saved the process name with "source": "process", check them before restoring.\n`)
 }

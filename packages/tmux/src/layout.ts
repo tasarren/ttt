@@ -5,7 +5,32 @@ import { join } from "node:path"
 import { assertName, canonicalJson, checkName, CliError, isErrno } from "@ttt/core"
 import { parse, printParseErrorCode } from "jsonc-parser"
 import type { ParseError } from "jsonc-parser"
+import { z } from "zod"
 
+const PaneSourceSchema = z.enum(["process", "tree"])
+
+const LayoutPaneSchema = z.strictObject({
+  command: z.string().min(1).nullable().optional(),
+  agent: z.union([z.boolean(), z.string().min(1)]).optional(),
+  title: z.string().min(1).optional(),
+  harness: z.string().min(1).optional(),
+  cwd: z.string().min(1).optional(),
+  source: PaneSourceSchema.optional(),
+})
+
+const LayoutWindowSchema = z.strictObject({
+  name: z.string().min(1),
+  layout: z.string().min(1).optional(),
+  panes: z.array(z.unknown()).optional(),
+})
+
+const LayoutRootSchema = z.strictObject({
+  version: z.literal(1),
+  session: z.string().min(1).optional(),
+  cwd: z.string().min(1).optional(),
+  profile: z.string().min(1).optional(),
+  windows: z.array(z.unknown()).min(1),
+})
 
 /** A stored session shape: `~/.ttt/layouts/<name>.jsonc`, hand-editable. */
 export interface Layout {
@@ -39,8 +64,7 @@ export interface LayoutPane {
   /** The harness ttt started here (`@ttt_harness`); validated against the declared harnesses. */
   harness?: string
   cwd?: string
-  /** `process` when `save` could only read the foreground process name, so a human should check it. */
-  /** The launch line came from the pane's process tree, not from ttt; check before restoring. */
+  /** The launch line came from the pane's process tree or foreground process, not from ttt; check before restoring. */
   source?: "process" | "tree"
 }
 
@@ -55,8 +79,12 @@ export interface LayoutRecord {
 /** Validate JSONC text and keep it byte-exact while deriving the canonical model. */
 export function layoutRecord(text: string, file: string): LayoutRecord {
   const layout = parseLayout(text, file)
-  return { version: 1, content: text, data: canonicalJson(layout),
-    ...(layout.session === undefined ? {} : { sourceSession: layout.session }) }
+  return {
+    version: 1,
+    content: text,
+    data: canonicalJson(layout),
+    ...(layout.session === undefined ? {} : { sourceSession: layout.session }),
+  }
 }
 
 export function serializeLayout(layout: Layout): string {
@@ -86,83 +114,126 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
+function throwLayoutSchemaError(error: z.ZodError, file: string, sectionPath: string): never {
+  const issue = error.issues[0]
+  if (issue?.code === "unrecognized_keys") {
+    const unknownKey = issue.keys[0] ?? ""
+    throw new CliError(`${file}: unknown key ${sectionPath}.${unknownKey}`, 2)
+  }
+  const field = issue?.path[0]
+  if (typeof field !== "string") {
+    throw new CliError(`${file}: ${sectionPath} must be an object`, 2)
+  }
+  if (sectionPath === "layout") {
+    if (field === "version") throw new CliError(`${file}: version must be 1`, 2)
+    if (field === "windows") throw new CliError(`${file}: windows must be a non-empty array`, 2)
+    throw new CliError(`${file}: ${field} must be a non-empty string`, 2)
+  }
+  if (field === "name") throw new CliError(`${file}: ${sectionPath}.name is required`, 2)
+  if (field === "command") throw new CliError(`${file}: ${sectionPath}.command must be a non-empty string or null`, 2)
+  if (field === "agent") throw new CliError(`${file}: ${sectionPath}.agent must be true, false, or an agent name`, 2)
+  if (field === "source") throw new CliError(`${file}: ${sectionPath}.source may only be "process" or "tree"`, 2)
+  throw new CliError(`${file}: ${sectionPath}.${field} must be a non-empty string`, 2)
+}
+
 /** Strict: unknown keys, wrong types, duplicate window names, and pane/cell mismatches are exit-2 errors naming the path. */
 export function parseLayout(text: string, file: string): Layout {
   const errors: ParseError[] = []
-  const raw: unknown = parse(text, errors, { allowTrailingComma: true })
+  const rawLayout: unknown = parse(text, errors, { allowTrailingComma: true })
   if (errors[0]) throw new CliError(`${file}: ${printParseErrorCode(errors[0].error)} at offset ${errors[0].offset}`, 2)
-  const root = record(raw, file, "layout", ["version", "cwd", "profile", "session", "windows"])
-  if (root["version"] !== 1) throw new CliError(`${file}: version must be 1`, 2)
-  const windowsRaw = root["windows"]
-  if (!Array.isArray(windowsRaw) || windowsRaw.length === 0) throw new CliError(`${file}: windows must be a non-empty array`, 2)
-  const windows = windowsRaw.map((window, index) => parseWindow(window, file, `windows[${index}]`))
-  const names = new Set<string>()
-  for (const window of windows) {
-    if (names.has(window.name)) throw new CliError(`${file}: window name ${window.name} appears twice`, 2)
-    names.add(window.name)
+
+  const parsedRoot = LayoutRootSchema.safeParse(rawLayout)
+  if (!parsedRoot.success) {
+    throwLayoutSchemaError(parsedRoot.error, file, "layout")
   }
-  const cwd = optionalText(root["cwd"], file, "cwd")
-  const session = optionalText(root["session"], file, "session")
+
+  const root = parsedRoot.data
+  const windows = root.windows.map((rawWindow, index) => parseWindow(rawWindow, file, `windows[${index}]`))
+  const seenWindowNames = new Set<string>()
+  for (const windowEntry of windows) {
+    if (seenWindowNames.has(windowEntry.name)) {
+      throw new CliError(`${file}: window name ${windowEntry.name} appears twice`, 2)
+    }
+    seenWindowNames.add(windowEntry.name)
+  }
+
   return {
     version: 1,
-    ...(session !== undefined ? { session } : {}),
-    ...(cwd !== undefined ? { cwd: expandHome(cwd) } : {}),
-    profile: optionalText(root["profile"], file, "profile") ?? "agents",
+    ...(root.session !== undefined ? { session: root.session } : {}),
+    ...(root.cwd !== undefined ? { cwd: expandHome(root.cwd) } : {}),
+    profile: root.profile ?? "agents",
     windows,
   }
 }
 
-function parseWindow(raw: unknown, file: string, path: string): LayoutWindow {
-  if (typeof raw === "object" && raw !== null && "harness" in raw) throw new CliError(`${file}: ${path}.harness moved to ${path}.panes[j].harness (the pane that runs it)`, 2)
-  const window = record(raw, file, path, ["name", "layout", "panes"])
-  const name = optionalText(window["name"], file, `${path}.name`)
-  if (name === undefined) throw new CliError(`${file}: ${path}.name is required`, 2)
-  checkName(() => { assertName(name, `${path}.name`) }, file)
-  const panesRaw = window["panes"]
+function parseWindow(rawWindow: unknown, file: string, windowPath: string): LayoutWindow {
+  if (typeof rawWindow === "object" && rawWindow !== null && "harness" in rawWindow) {
+    throw new CliError(`${file}: ${windowPath}.harness moved to ${windowPath}.panes[j].harness (the pane that runs it)`, 2)
+  }
+
+  const parsedWindow = LayoutWindowSchema.safeParse(rawWindow)
+  if (!parsedWindow.success) {
+    throwLayoutSchemaError(parsedWindow.error, file, windowPath)
+  }
+
+  const windowData = parsedWindow.data
+  checkName(() => { assertName(windowData.name, `${windowPath}.name`) }, file)
+
   // `{ "name": "LEAD" }` is the one-agent shorthand: one shell pane with an agent named LEAD.
   // A window that lists panes and marks none is built with no agent.
-  const panes = Array.isArray(panesRaw) && panesRaw.length > 0
-    ? panesRaw.map((pane, index) => parsePane(pane, file, `${path}.panes[${index}]`))
+  const panes = windowData.panes !== undefined && windowData.panes.length > 0
+    ? windowData.panes.map((rawPane, index) => parsePane(rawPane, file, `${windowPath}.panes[${index}]`))
     : [{ command: null, agent: true }]
+
   // `agent: true` is shorthand for an agent named like the window; one name seats one pane.
-  const named = panes.flatMap((pane) => (pane.agent === true ? [name] : typeof pane.agent === "string" ? [pane.agent] : []))
-  const twice = named.find((agent, index) => named.indexOf(agent) !== index)
-  if (twice !== undefined) throw new CliError(`${file}: ${path} seats agent ${JSON.stringify(twice)} twice`, 2)
-  const layout = optionalText(window["layout"], file, `${path}.layout`)
-  if (layout !== undefined) {
-    const cells = layoutCellCount(layout)
-    if (cells === undefined) throw new CliError(`${file}: ${path}.layout is not a tmux window_layout string`, 2)
-    if (cells !== panes.length) throw new CliError(`${file}: ${path}.panes has ${panes.length} entries but the layout has ${cells} cells`, 2)
-  } else if (panes.length > 1) {
-    throw new CliError(`${file}: ${path} has ${panes.length} panes but no layout string (save one with ttt tmux save)`, 2)
+  const namedAgents = panes.flatMap((pane) => (
+    pane.agent === true ? [windowData.name] : typeof pane.agent === "string" ? [pane.agent] : []
+  ))
+  const duplicateAgent = namedAgents.find((agent, index) => namedAgents.indexOf(agent) !== index)
+  if (duplicateAgent !== undefined) {
+    throw new CliError(`${file}: ${windowPath} seats agent ${JSON.stringify(duplicateAgent)} twice`, 2)
   }
-  return { name, ...(layout !== undefined ? { layout } : {}), panes }
+
+  if (windowData.layout !== undefined) {
+    const cells = layoutCellCount(windowData.layout)
+    if (cells === undefined) {
+      throw new CliError(`${file}: ${windowPath}.layout is not a tmux window_layout string`, 2)
+    }
+    if (cells !== panes.length) {
+      throw new CliError(`${file}: ${windowPath}.panes has ${panes.length} entries but the layout has ${cells} cells`, 2)
+    }
+  } else if (panes.length > 1) {
+    throw new CliError(`${file}: ${windowPath} has ${panes.length} panes but no layout string (save one with ttt tmux save)`, 2)
+  }
+
+  return {
+    name: windowData.name,
+    ...(windowData.layout !== undefined ? { layout: windowData.layout } : {}),
+    panes,
+  }
 }
 
-function parsePane(raw: unknown, file: string, path: string): LayoutPane {
-  const pane = record(raw, file, path, ["command", "agent", "title", "harness", "cwd", "source"])
-  const command = pane["command"]
-  if (command !== null && command !== undefined && (typeof command !== "string" || command === "")) {
-    throw new CliError(`${file}: ${path}.command must be a non-empty string or null`, 2)
+function parsePane(rawPane: unknown, file: string, panePath: string): LayoutPane {
+  const parsedPane = LayoutPaneSchema.safeParse(rawPane)
+  if (!parsedPane.success) {
+    throwLayoutSchemaError(parsedPane.error, file, panePath)
   }
-  const agent = pane["agent"]
-  if (agent !== undefined && typeof agent !== "boolean" && (typeof agent !== "string" || agent === "")) throw new CliError(`${file}: ${path}.agent must be true, false, or an agent name`, 2)
-  if (typeof agent === "string") {
-    checkName(() => { assertName(agent, `${path}.agent`) }, file)
+
+  const pane = parsedPane.data
+  if (typeof pane.agent === "string") {
+    checkName(() => { assertName(pane.agent as string, `${panePath}.agent`) }, file)
   }
-  const source = pane["source"]
-  if (source !== undefined && source !== "process" && source !== "tree") throw new CliError(`${file}: ${path}.source may only be "process" or "tree"`, 2)
-  const cwd = optionalText(pane["cwd"], file, `${path}.cwd`)
-  const title = optionalText(pane["title"], file, `${path}.title`)
-  if (title !== undefined && agent !== undefined && agent !== false) throw new CliError(`${file}: ${path} is an agent pane and cannot carry a title`, 2)
-  const harness = optionalText(pane["harness"], file, `${path}.harness`)
+  if (pane.title !== undefined && pane.agent !== undefined && pane.agent !== false) {
+    throw new CliError(`${file}: ${panePath} is an agent pane and cannot carry a title`, 2)
+  }
+
   return {
-    command: command ?? null,
-    ...(agent !== undefined ? { agent } : {}),
-    ...(title !== undefined ? { title } : {}),
-    ...(harness !== undefined ? { harness } : {}),
-    ...(cwd !== undefined ? { cwd } : {}),
-    ...(source !== undefined ? { source } : {}),
+    command: pane.command ?? null,
+    ...(pane.agent !== undefined ? { agent: pane.agent } : {}),
+    ...(pane.title !== undefined ? { title: pane.title } : {}),
+    ...(pane.harness !== undefined ? { harness: pane.harness } : {}),
+    ...(pane.cwd !== undefined ? { cwd: pane.cwd } : {}),
+    ...(pane.source !== undefined ? { source: pane.source } : {}),
   }
 }
 
@@ -176,19 +247,6 @@ function layoutCellCount(layout: string): number | undefined {
   if (!/^\d+x\d+,\d+,\d+/.test(body)) return undefined
   const leaves = body.match(/\d+x\d+,\d+,\d+,\d+(?=[,}\]]|$)/g)
   return leaves ? leaves.length : undefined
-}
-
-function record(value: unknown, file: string, path: string, known: string[]): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new CliError(`${file}: ${path} must be an object`, 2)
-  const unknown = Object.keys(value).find((key) => !known.includes(key))
-  if (unknown) throw new CliError(`${file}: unknown key ${path}.${unknown}`, 2)
-  return value as Record<string, unknown>
-}
-
-function optionalText(value: unknown, file: string, path: string): string | undefined {
-  if (value === undefined) return undefined
-  if (typeof value !== "string" || value === "") throw new CliError(`${file}: ${path} must be a non-empty string`, 2)
-  return value
 }
 
 function expandHome(path: string): string {

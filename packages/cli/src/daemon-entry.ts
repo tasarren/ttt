@@ -3,15 +3,13 @@ import { join } from "node:path"
 import { CliError, ModuleRegistry, errorMessage } from "@ttt/core"
 import type { DaemonEventMap } from "@ttt/core"
 import {
+  DaemonConfig,
+  DaemonServer,
+  HomeOwnership,
   START_TIMEOUT_MS,
-  acquireOwnership,
   callerEnv,
-  canonicalHome,
-  isActivation,
+  controlProtocol,
   isBusy,
-  loadDaemonConfig,
-  recoverSocket,
-  serve,
   stopDaemon,
 } from "@ttt/daemon"
 import type { LaunchOptions, LoadedDaemonConfig } from "@ttt/daemon"
@@ -46,10 +44,11 @@ async function buildDaemonRegistry(config: LoadedDaemonConfig): Promise<ModuleRe
  */
 export async function runDaemonCandidate(options: LaunchOptions, foreground = false): Promise<void> {
   process.umask(0o077)
-  const home = await canonicalHome(options.home, true)
+  const home = await HomeOwnership.canonical(options.home, true)
   if (home === undefined) throw new Error("home unavailable")
+  const ownership = new HomeOwnership(home)
 
-  const config = await loadDaemonConfig(home).catch(async(error: unknown) => {
+  const config = await DaemonConfig.load(home).catch(async(error: unknown) => {
     if (foreground) throw error
     await reportIpcError(options.instanceId, error, 2)
     return null
@@ -67,7 +66,7 @@ export async function runDaemonCandidate(options: LaunchOptions, foreground = fa
 
   let release: () => void
   try {
-    release = acquireOwnership(home)
+    release = ownership.acquire()
   } catch(error) {
     if (isBusy(error)) { process.exitCode = 75; return }
     throw error
@@ -79,13 +78,13 @@ export async function runDaemonCandidate(options: LaunchOptions, foreground = fa
     : undefined
 
   try {
-    await recoverSocket(home)
+    await ownership.recoverSocket()
     const registry = await buildDaemonRegistry(config)
     const bus = new EventBus<DaemonEventMap>({ source: EventSource.Daemon })
     const workerUrl = import.meta.url.endsWith(".ts")
       ? new URL("../../daemon/src/worker.ts", import.meta.url)
       : new URL("./daemon-worker.mjs", import.meta.url)
-    await serve({
+    await new DaemonServer({
       home,
       instanceId: options.instanceId,
       config,
@@ -98,7 +97,7 @@ export async function runDaemonCandidate(options: LaunchOptions, foreground = fa
         if (!foreground) process.send?.({ kind: "prepared", instanceId: options.instanceId })
       },
       releaseOwnership: release,
-    })
+    }).run()
   } finally {
     clearTimeout(startupTimer)
     gate.cleanup()
@@ -114,7 +113,7 @@ function createIpcGate(instanceId: string): { promise: Promise<void>; cleanup: (
   const promise = new Promise<void>((resolve, reject) => { grant = resolve; deny = reject })
   void promise.catch(() => {})
   const onMessage = (value: unknown): void => {
-    if (!settled && isActivation(value, "grant", instanceId)) { settled = true; grant() }
+    if (!settled && controlProtocol.isActivation(value, "grant", instanceId)) { settled = true; grant() }
   }
   const onDisconnect = (): void => {
     if (!settled) { settled = true; deny(new Error("guardian disconnected before activation")) }

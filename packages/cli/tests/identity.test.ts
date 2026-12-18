@@ -17,8 +17,12 @@ import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
 
 import { DEFAULT_TMUX_OPTIONS, Tmux, createRunner } from "@ttt/tmux"
-import { IdentityOperations, MailboxOperations, MessagePriority, canonicalJson, openReader, openWriter } from "@ttt/board"
-import type { ActorRef, BoardDatabase, RegistrationClaimV1, RegistrationV1, RequestV1 } from "@ttt/board"
+import { Board } from "@ttt/board"
+import type { MailboxScheduler } from "@ttt/board"
+import { MessagePriority, canonicalJson } from "@ttt/core"
+import type { ActorRef, RegistrationClaimV1, RegistrationV1, RequestV1 } from "@ttt/core"
+import { EngineStore } from "@ttt/engine"
+import type { BoardDatabase } from "@ttt/engine"
 import { sql } from "drizzle-orm"
 import { codexControlServer, dispose, seededHome, tempHome, ttt, tttEnv, tttIn } from "./fixtures/daemon.ts"
 import type { Run } from "./fixtures/daemon.ts"
@@ -53,12 +57,13 @@ async function paneOf(socket: string, target: string): Promise<string> {
   return (await raw(socket, "display-message", "-p", "-t", target, "#{pane_id}")).trim()
 }
 
-async function database(): Promise<{ db: BoardDatabase; ops: MailboxOperations; identity: IdentityOperations }> {
+async function database(): Promise<{ db: BoardDatabase; ops: MailboxScheduler; identity: Board }> {
   const home = await mkdtemp(join(tmpdir(), "ttt-id-"))
   HOMES.push(home)
-  const db = openWriter(join(home, "ttt.db"))
+  const db = new EngineStore(join(home, "ttt.db")).openWriter()
   DATABASES.push(db)
-  return { db, ops: new MailboxOperations(db, { configRevision: CONFIG }), identity: new IdentityOperations(db) }
+  const board = new Board(db, { configRevision: CONFIG })
+  return { db, ops: board.mailbox, identity: board }
 }
 
 /** Exact claim from one verified seat; the label arguments are desired names, never identity proof. */
@@ -97,7 +102,7 @@ function counts(db: BoardDatabase): { sessions: number; teammates: number; bindi
 /** The stdout of a run that must exit 0. */
 async function ok(run: Promise<Run>): Promise<string> { const done = await run; assert.equal(done.code, 0, done.stderr); return done.stdout }
 function rowsOf(home: string, query: string): Record<string, unknown>[] {
-  const db = openReader(join(home, "ttt.sqlite"))
+  const db = new EngineStore(join(home, "ttt.sqlite")).openReader()
   try { return db.read((tx) => tx.all(sql.raw(query))) } finally { db.close() }
 }
 const tmuxOf = async(socket: string): Promise<string> => `${(await raw(socket, "display-message", "-p", "#{socket_path}")).trim()},0,0`

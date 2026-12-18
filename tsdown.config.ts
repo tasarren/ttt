@@ -13,7 +13,7 @@ export default defineConfig([
     clean: ["dist", "migrations"],
     dts: false,
     outputOptions: { chunkFileNames: "[name].mjs" },
-    deps: { alwaysBundle: [/^@ttt\//, /^drizzle-orm(?:\/|$)/, "jsonc-parser", "ws"], onlyBundle: false },
+    deps: { alwaysBundle: [/^@ttt\//, /^drizzle-orm(?:\/|$)/, "jsonc-parser", "ws", "commander"], onlyBundle: false },
     // jsonc-parser ships a UMD `main` whose inner requires cannot be inlined; its `module` build can.
     inputOptions: { resolve: { mainFields: ["module", "main"] } },
     copy: { from: "packages/engine/migrations", to: "." },
@@ -42,6 +42,8 @@ export default defineConfig([
     clean: false,
     dts: true,
     outputOptions: { chunkFileNames: "[name].mjs" },
-    deps: { alwaysBundle: [/^@ttt\//, "ws"], onlyBundle: false },
+    // ponytail: Commander (CommonJS, never tree-shaken) rides the shared core chunk that `./client` also loads,
+    // like zod. Move core's command builders to their own entry when a `@ttt/core` subpath export is allowed.
+    deps: { alwaysBundle: [/^@ttt\//, "ws", "commander"], onlyBundle: false },
   },
 ])

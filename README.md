@@ -85,7 +85,7 @@ shutdown timeout does not prove the owner stopped. The daemon log lives at `TTT_
 
 The internal daemon transport serves versioned mailbox operations and observations with bounded queues,
 exact replay and validated body streams. Its SQLite schema (version 10) has nineteen tables, including an
-offline-import provenance ledger. The `@ttt/migrations` library creates an imported store atomically from
+offline-import provenance ledger. The internal `@ttt/engine` importer creates an imported store atomically from
 validated JSON history while preserving source files; `ttt migrate` runs it. See
 [development](docs/development.md) for the library boundaries.
 

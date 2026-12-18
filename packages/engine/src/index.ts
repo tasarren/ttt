@@ -22,6 +22,7 @@ export {
 
 export {
   BoardDatabase,
+  EngineStore,
   ForceRefusedError,
   ImportStoreError,
   READER_VERSION,
@@ -29,42 +30,43 @@ export {
   SCHEMA_VERSION,
   StoreError,
   StoreErrorCode,
-  createImportedStore,
-  inspectStore,
-  openReader,
-  openWriter,
-  rebuildImportedStore,
-  replaceIncarnation,
-  settleStore,
-  snapshotStore,
 } from "./database.ts"
 export type { BoardTransaction, ImportSeed } from "./database.ts"
 
 export {
   anyId,
+  anyIdSchema,
   array,
   boolean,
   choice,
   digest,
+  digestSchema,
   fail,
+  isoStampSchema,
   messageId,
+  messageIdSchema,
+  nameSchema,
   nameText,
+  newNameSchema,
   newNameText,
   nullable,
   optional,
   parseJson,
   parseObject,
+  parseWithOperationError,
+  safeIntSchema,
   sequence,
   stamp,
   text,
   unique,
   uuid,
+  uuidSchema,
+  wellFormedTextSchema,
 } from "./validate.ts"
 
-export { importBoards } from "./import.ts"
+export { LegacyImporter } from "./import.ts"
 export type { ImportReport } from "./import.ts"
-export { backupStore, verifyBackup } from "./backup.ts"
-export { RestoreStep, restorePath, restoreStore, resumeRestore } from "./restore.ts"
+export { RestoreStep, StoreBackup, restorePath } from "./backup.ts"
 export { scanBoards } from "./legacy/scan.ts"
 export type { LegacyScan } from "./legacy/scan.ts"
 export { planImport } from "./legacy/plan.ts"

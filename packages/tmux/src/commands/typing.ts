@@ -1,13 +1,13 @@
-import { parseCommandArgs, splitAtTerminator, usageError } from "@ttt/core"
-import type { TmuxVerb } from "./tmux-context.ts"
+import { usageError } from "@ttt/core"
+import type { TmuxVerbContext } from "./tmux-context.ts"
 import { requireTypable, resolvePaneTarget } from "./target.ts"
 
 /** `ttt tmux type TARGET -- TEXT`: bracketed paste into a pane (`NAME`, `NAME.N`, `%id`), no Enter. Messages go through `ttt send`. */
-export const type: TmuxVerb = async(argv, ctx) => {
-  const { head, body } = splitAtTerminator(argv)
-  const { positionals } = parseCommandArgs(head, {} as const)
-  const [name, ...extra] = positionals
-  if (name === undefined || extra.length > 0 || body === undefined || body.length === 0) throw usageError("usage: ttt tmux type TARGET -- TEXT (TARGET: NAME, NAME.N or %id)")
+export async function type(ctx: TmuxVerbContext, operands: string[], body: string[] | undefined): Promise<void> {
+  const [name, ...extra] = operands
+  if (name === undefined || extra.length > 0 || body === undefined || body.length === 0) {
+    throw usageError("usage: ttt tmux type TARGET -- TEXT (TARGET: NAME, NAME.N or %id)")
+  }
   const target = await resolvePaneTarget(ctx, name)
   await requireTypable(ctx, target)
   await ctx.tmux.input.type(target.paneId, body.join(" "))
@@ -15,10 +15,7 @@ export const type: TmuxVerb = async(argv, ctx) => {
 }
 
 /** `ttt tmux press TARGET KEY`: one tmux key name (`Enter`, `Escape`, `C-c`, `M-x`, ...). */
-export const press: TmuxVerb = async(argv, ctx) => {
-  const { positionals } = parseCommandArgs(argv, {} as const)
-  const [name, key, ...extra] = positionals
-  if (name === undefined || key === undefined || extra.length > 0) throw usageError("usage: ttt tmux press TARGET KEY")
+export async function press(ctx: TmuxVerbContext, name: string, key: string): Promise<void> {
   const target = await resolvePaneTarget(ctx, name)
   await requireTypable(ctx, target)
   await ctx.tmux.input.press(target.paneId, key)

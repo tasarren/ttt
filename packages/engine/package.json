@@ -20,7 +20,10 @@
   "dependencies": {
     "@ttt/core": "workspace:*",
     "@ttt/events": "workspace:*",
-    "drizzle-orm": "catalog:runtime"
+    "commander": "catalog:runtime",
+    "drizzle-orm": "catalog:runtime",
+    "fflate": "catalog:runtime",
+    "zod": "catalog:runtime"
   },
   "devDependencies": {
     "drizzle-kit": "catalog:devTools"

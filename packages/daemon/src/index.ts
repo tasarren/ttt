@@ -1,4 +1,4 @@
-export { serve } from "./serve.ts"
+export { DaemonServer } from "./serve.ts"
 export type { ServeOptions } from "./serve.ts"
 export {
   assertSnapshot,
@@ -18,11 +18,12 @@ export type { DeliverySchedulerOptions } from "./delivery.ts"
 export { Dispatcher, WakeReason } from "./dispatch.ts"
 export { candidate, guardian } from "./guardian.ts"
 export type { LaunchOptions } from "./guardian.ts"
-export { acquireOwnership, canonicalHome, isBusy, probeOwnership, recoverSocket, socketPath } from "./ownership.ts"
+export { HomeOwnership, acquireOwnership, canonicalHome, isBusy, probeOwnership, recoverSocket, socketPath } from "./ownership.ts"
 export { RemoteWsServer } from "./ws-server.ts"
 export type { RemoteWsServerOptions } from "./ws-server.ts"
 export {
   DEPRECATED_KEYS,
+  DaemonConfig,
   ROOT_KEYS,
   SECTION_KEYS,
   callerEnv,
@@ -50,6 +51,8 @@ export {
   CONTROL_TIMEOUT_MS,
   ControlCode,
   ControlError,
+  ControlProtocol,
+  controlProtocol,
   DaemonState,
   GLOBAL_INPUT_LIMIT,
   GLOBAL_JOB_LIMIT,
@@ -68,7 +71,6 @@ export {
   isUuid,
   parseControlRequest,
   parseControlResponse,
-  parseWorkerInput,
   parseWorkerMessage,
 } from "./protocol.ts"
-export { configCommand, daemonCommand, daemonModule, recoverCommand } from "./commands.ts"
+export { DAEMON_USAGE, daemonCommand } from "./commands.ts"

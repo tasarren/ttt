@@ -1,40 +1,38 @@
 import { SplitDirection, WaitOutcome } from "../index.ts"
 import type { LivePane } from "../index.ts"
 
-import { boundedInt, CliError, errorMessage, parseCommandArgs, splitAtTerminator, usageError } from "@ttt/core"
-import type { HarnessSettings, Parsed, ResolvedHarness } from "@ttt/core"
+import { boundedInt, CliError, errorMessage, usageError } from "@ttt/core"
+import type { HarnessSettings, ResolvedHarness } from "@ttt/core"
 import { seatClaim } from "./tmux-context.ts"
-import type { TmuxVerb, TmuxVerbContext } from "./tmux-context.ts"
+import type { TmuxVerbContext } from "./tmux-context.ts"
 import { checkWindowName, generateSeatName, generateWindowName } from "./names.ts"
 import { resolvePaneTarget } from "./target.ts"
 
-const CREATE_OPTIONS = {
-  window: { type: "string" },
-  pane: { type: "string" },
-  in: { type: "string" },
-  harness: { type: "string" },
-  shell: { type: "boolean", default: false },
-  standalone: { type: "boolean", default: false },
-  ready: { type: "string" },
-  "ready-timeout": { type: "string" },
-  horizontal: { type: "boolean", default: false },
-  size: { type: "string" },
-  cwd: { type: "string" },
-} as const
+/** `--harness` and `--pane` take an optional value: bare, Commander gives `true` (default harness, generated name). */
+export interface CreateOptions {
+  window?: string
+  pane?: string | true
+  in?: string
+  harness?: string | true
+  shell?: boolean
+  standalone?: boolean
+  ready?: string
+  readyTimeout?: string
+  horizontal?: boolean
+  size?: string
+  cwd?: string
+}
 
 /**
  * Creates a registered teammate, running a shell, a harness, or a custom command.
  */
-export const create: TmuxVerb = async(argv, ctx) => {
+export async function create(ctx: TmuxVerbContext, values: CreateOptions, body: string[] | undefined): Promise<void> {
   try {
-    const { head, body } = splitAtTerminator(argv)
-    const { values, positionals } = parseCommandArgs(withBareValues(head), CREATE_OPTIONS)
-    if (positionals.length > 0) throw usageError("create takes names through --window or --pane")
     const wantsWindow = values.window !== undefined
     const wantsPane = values.pane !== undefined
     if (wantsWindow === wantsPane) throw usageError("create needs exactly one of --window or --pane")
     if (body !== undefined && !body.join(" ").trim()) throw usageError("custom command must not be empty")
-    if (values.standalone && values.harness !== undefined) throw usageError("--standalone cannot be combined with --harness")
+    if (values.standalone === true && values.harness !== undefined) throw usageError("--standalone cannot be combined with --harness")
     const program = resolveProgram(ctx, values, body?.join(" "))
     if (wantsWindow) {
       for (const flag of ["in", "horizontal", "size"] as const) {
@@ -45,27 +43,12 @@ export const create: TmuxVerb = async(argv, ctx) => {
     }
     await createPane(ctx, values, program)
   } catch(error) {
-    if (error instanceof CliError && error.exitCode === 2) throw new CliError(error.message.replace("(see: ttt --help)", "(see: ttt tmux create --help)"), 2)
+    if (error instanceof CliError && error.exitCode === 2) {
+      throw new CliError(error.message.replace("(see: ttt --help)", "(see: ttt tmux create --help)"), 2)
+    }
     throw error
   }
 }
-
-const BARE_FLAGS = new Set(["--harness", "--pane"])
-
-/**
- * `parseArgs` has no optional-valued string option, so a bare `--harness` or `--pane` (followed
- * by another flag or nothing) is spelled `--harness=` / `--pane=` before parsing; the empty
- * value means "the default harness" / "no name".
- */
-function withBareValues(argv: string[]): string[] {
-  return argv.map((arg, index) => {
-    if (!BARE_FLAGS.has(arg)) return arg
-    const next = argv[index + 1]
-    return next === undefined || next.startsWith("-") ? `${arg}=` : arg
-  })
-}
-
-type CreateValues = Parsed<typeof CREATE_OPTIONS>["values"]
 
 /** What a new pane runs and what "ready" means for it: a declared harness, or a shell/command. */
 interface Program {
@@ -74,20 +57,25 @@ interface Program {
   ready: RegExp | undefined
 }
 
-function resolveProgram(ctx: TmuxVerbContext, values: CreateValues, commandArg: string | undefined): Program {
-  if (values.shell && (values.harness !== undefined || commandArg !== undefined)) throw usageError("--shell cannot be combined with --harness or -- COMMAND")
+function resolveProgram(ctx: TmuxVerbContext, values: CreateOptions, commandArg: string | undefined): Program {
+  if (values.shell === true && (values.harness !== undefined || commandArg !== undefined)) {
+    throw usageError("--shell cannot be combined with --harness or -- COMMAND")
+  }
   if (values.harness !== undefined && commandArg !== undefined) throw usageError("--harness cannot be combined with -- COMMAND")
-  if (values.harness === undefined && commandArg === undefined && (values.ready !== undefined || values["ready-timeout"] !== undefined)) throw usageError("shells do not wait; readiness options need --harness or -- COMMAND")
+  const waits = values.ready !== undefined || values.readyTimeout !== undefined
+  if (values.harness === undefined && commandArg === undefined && waits) {
+    throw usageError("shells do not wait; readiness options need --harness or -- COMMAND")
+  }
   const harness = values.harness === undefined ? undefined : pickHarness(ctx.settings.harnesses, values.harness)
   const command = commandArg ?? harness?.bin
   return { command, harness, ready: readinessOf(values, harness, command) }
 }
 
-/** Empty name = the settings' default; any other name must be declared (or shipped, without a section). */
-function pickHarness(settings: HarnessSettings, requested: string): ResolvedHarness {
+/** A bare `--harness` = the settings' default; any other name must be declared (or shipped, without a section). */
+function pickHarness(settings: HarnessSettings, requested: string | true): ResolvedHarness {
   const declared = Object.keys(settings.declared).join(", ")
   const where = settings.source === "shipped" ? `shipped: ${declared}` : `declared in ${settings.source}: ${declared}`
-  if (requested === "") {
+  if (requested === true) {
     if (settings.defaultName === undefined) throw usageError(`no default harness; set harnesses.NAME.default to true in ${settings.source === "shipped" ? "~/.ttt/config.jsonc" : settings.source} (${where})`)
     return settings.declared[settings.defaultName]!
   }
@@ -97,7 +85,7 @@ function pickHarness(settings: HarnessSettings, requested: string): ResolvedHarn
 }
 
 /** `--ready REGEX` wins, `--ready none` opts out, else the harness's regex, else nothing to wait for. */
-function readinessOf(values: CreateValues, harness: ResolvedHarness | undefined, command: string | undefined): RegExp | undefined {
+function readinessOf(values: CreateOptions, harness: ResolvedHarness | undefined, command: string | undefined): RegExp | undefined {
   if (values.ready === "none") return undefined
   if (values.ready !== undefined) {
     if (command === undefined) throw usageError("--ready needs something to wait for: pass --harness or -- COMMAND")
@@ -110,11 +98,11 @@ function readinessOf(values: CreateValues, harness: ResolvedHarness | undefined,
   return harness?.ready
 }
 
-async function createWindow(ctx: TmuxVerbContext, values: CreateValues, program: Program): Promise<void> {
+async function createWindow(ctx: TmuxVerbContext, values: CreateOptions, program: Program): Promise<void> {
   const session = ctx.session
   const name = await pickWindow(ctx, session, values.window!, program.harness?.name)
   const { windowId, paneId } = await ctx.tmux.windows.open({ session, name, ...(values.cwd !== undefined ? { cwd: values.cwd } : {}), ...(program.command ? { command: program.command } : {}) })
-  if (values.standalone) {
+  if (values.standalone === true) {
     process.stdout.write(`created ${name} ${windowId} pane ${paneId} (standalone)\n`)
     return
   }
@@ -133,9 +121,9 @@ async function createWindow(ctx: TmuxVerbContext, values: CreateValues, program:
  * Blocks until the harness's ready line shows (visible screen only: history may hold the previous
  * process's prompt). Returns the `ready after N.Ns` note, or undefined when there was nothing to wait for.
  */
-async function awaitReady(ctx: TmuxVerbContext, values: CreateValues, program: Program, paneId: string, failure: string, kept: string): Promise<string | undefined> {
+async function awaitReady(ctx: TmuxVerbContext, values: CreateOptions, program: Program, paneId: string, failure: string, kept: string): Promise<string | undefined> {
   if (program.ready === undefined) return undefined
-  const seconds = boundedInt(values["ready-timeout"], "--ready-timeout", ctx.settings.wait.seconds, ctx.settings.wait.maxSeconds)
+  const seconds = boundedInt(values.readyTimeout, "--ready-timeout", ctx.settings.wait.seconds, ctx.settings.wait.maxSeconds)
   const started = Date.now()
   const result = await ctx.tmux.screen.waitFor({ target: paneId, pattern: program.ready, timeoutMs: seconds * 1_000, lines: 0 })
   if (result.outcome !== WaitOutcome.Matched) {
@@ -173,8 +161,8 @@ async function firstIndex(ctx: TmuxVerbContext, name: string): Promise<number> {
 }
 
 /** Every new pane has its own teammate name, even when it starts a plain shell. */
-async function createPane(ctx: TmuxVerbContext, values: CreateValues, program: Program): Promise<void> {
-  const given = values.pane === "" ? undefined : values.pane
+async function createPane(ctx: TmuxVerbContext, values: CreateOptions, program: Program): Promise<void> {
+  const given = values.pane === true ? undefined : values.pane
   const windowName = values.in ?? ctx.self?.windowName
   if (windowName === undefined) throw usageError("--pane needs --in WINDOW when not run from inside an agent window")
   const target = await resolvePaneTarget(ctx, `${windowName}.${await firstIndex(ctx, windowName)}`)
@@ -187,12 +175,12 @@ async function createPane(ctx: TmuxVerbContext, values: CreateValues, program: P
   }
   const paneId = await ctx.tmux.panes.split({
     target: target.paneId,
-    direction: values.horizontal ? SplitDirection.Horizontal : SplitDirection.Vertical,
+    direction: values.horizontal === true ? SplitDirection.Horizontal : SplitDirection.Vertical,
     ...(values.size !== undefined ? { sizePercent: boundedInt(values.size, "--size", 50, 99) } : {}),
     ...(values.cwd !== undefined ? { cwd: values.cwd } : {}),
     ...(program.command ? { command: program.command } : {}),
   })
-  if (values.standalone) {
+  if (values.standalone === true) {
     process.stdout.write(`created pane ${paneId} in ${windowName} (standalone)\n`)
     return
   }
@@ -221,11 +209,8 @@ async function register(ctx: TmuxVerbContext, seat: { session: string; windowNam
 }
 
 /** Close a window or one explicitly targeted pane; the mailbox on disk is untouched. */
-export const close: TmuxVerb = async(argv, ctx) => {
-  const { values, positionals } = parseCommandArgs(argv, { pane: { type: "boolean", default: false } } as const)
-  const [name, ...extra] = positionals
-  if (name === undefined || extra.length > 0) throw usageError("usage: ttt tmux close NAME | close --pane TARGET")
-  if (values.pane) {
+export async function close(ctx: TmuxVerbContext, name: string, options: { pane?: boolean }): Promise<void> {
+  if (options.pane === true) {
     const target = await resolvePaneTarget(ctx, name)
     if (ctx.self?.paneId === target.paneId) throw new CliError("refusing to close the pane this command runs in")
     await ctx.tmux.panes.kill(target.paneId)
@@ -241,10 +226,8 @@ export const close: TmuxVerb = async(argv, ctx) => {
 }
 
 /** `ttt tmux respawn NAME [-- COMMAND]`: restarts NAME's seat (default: its recorded `@ttt_command`) and re-stamps it. */
-export const respawn: TmuxVerb = async(argv, ctx) => {
-  const { head, body } = splitAtTerminator(argv)
-  const { positionals } = parseCommandArgs(head, {} as const)
-  const [name, ...extra] = positionals
+export async function respawn(ctx: TmuxVerbContext, operands: string[], body: string[] | undefined): Promise<void> {
+  const [name, ...extra] = operands
   if (name === undefined || extra.length > 0) throw usageError("usage: ttt tmux respawn NAME [-- COMMAND]")
   const target = await resolvePaneTarget(ctx, name)
   const tree = await ctx.tmux.inventory.tree(target.session)

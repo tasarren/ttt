@@ -1,46 +1,53 @@
-import { CliError, assertNewName, canonicalJson, checkName, errorMessage, parseCommandArgs, pickSession, usageError } from "@ttt/core"
+import { CliError, assertNewName, canonicalJson, checkName, cliCommand, errorMessage, pickSession, usageError } from "@ttt/core"
 import type { RetainedResultV1 } from "@ttt/core"
-import { callerEnv, loadClientSettings } from "@ttt/daemon"
-import { Tmux } from "@ttt/tmux"
+import type { Command } from "commander"
 
-import { directoryOf, nativeContext, registrationOf, withBase } from "../context.ts"
-import type { Context, Handler } from "../context.ts"
+import { directoryOf, nativeContext, registrationOf } from "../context.ts"
+import type { CliScopes, Context } from "../context.ts"
 import { actorInput, dispatch } from "./messages.ts"
-import { COMMAND_USAGE } from "./usage.ts"
+import { COMMAND_USAGE, verbUsage } from "./usage.ts"
 
-const USAGE = COMMAND_USAGE["teammate"] ?? ""
-const LIST_OPTIONS = { session: { type: "string" }, all: { type: "boolean", default: false }, offline: { type: "boolean", default: false },
-  json: { type: "boolean", default: false } } as const
+interface ListOptions {
+  session?: string
+  all: boolean
+  offline: boolean
+  json: boolean
+}
 
 /** `ttt teammate list|rename`. Rename renames the caller only (DEC-132); ID, mailbox, history and bindings stay. */
-export const teammate: Handler = async(argv, ctx) => {
-  const [verb, ...rest] = argv
-  const { positionals } = parseCommandArgs(rest, {} as const)
-  const [name, ...extra] = positionals
-  if (verb !== "rename" || name === undefined || extra.length > 0) throw usageError(USAGE)
-  await renameSelf(ctx, name)
+export function teammateCommand(scopes: CliScopes): Command {
+  const teammate = cliCommand("teammate", COMMAND_USAGE.teammate, "list teammates or rename yourself")
+  teammate.addCommand(cliCommand("rename", verbUsage(COMMAND_USAGE.teammate, "rename"))
+    .argument("<name>")
+    .action(async(name: string) => {
+      await scopes.caller((ctx) => renameSelf(ctx, name))
+    }))
+  teammate.addCommand(cliCommand("list", verbUsage(COMMAND_USAGE.teammate, "list"))
+    .option("--session <name>")
+    .option("--all", "", false)
+    .option("--offline", "", false)
+    .option("--json", "", false)
+    .action(async(options: ListOptions) => {
+      if (options.all && options.session !== undefined) throw usageError(COMMAND_USAGE.teammate)
+      await scopes.base((ctx) => listTeammates(ctx, options))
+    }))
+  return teammate
 }
 
 /**
  * `NAME  STATUS  HARNESS  WINDOW` (SESSION first with `--all`) from the receipt-neutral directory. STATUS is `online`
  * (an active binding), `offline` (bindings ended without `ttt leave`) or `left`. HARNESS is the active chat
  * kind, WINDOW the window of a tmux binding whose exact descriptor is live on this server; else `-`, never an error.
+ * Needs no identity: an owner shell lists too. The default session follows the join/tmux order.
  */
-export async function listTeammates(argv: string[], binPath: string): Promise<void> {
-  const { values, positionals } = parseCommandArgs(argv, LIST_OPTIONS)
-  if (positionals.length > 0 || values.all && values.session !== undefined) throw usageError(USAGE)
-  // Needs no identity: an owner shell lists too. The default session follows the join/tmux order.
-  const client = await loadClientSettings(callerEnv(), binPath)
-  const { settings } = client
-  return withBase(client, new Tmux(settings.tmux), binPath, async(ctx) => {
-    const session = values.all ? null : values.session ?? await pickSession(undefined,
-      settings.tmux.enabled ? await ctx.tmux.identity.detect(settings.currentPane).catch(() => undefined) : undefined,
-      (await nativeContext(ctx))?.session)
-    await list(ctx, session, values)
-  })
+async function listTeammates(ctx: Context, options: ListOptions): Promise<void> {
+  const { settings } = ctx
+  const pane = settings.tmux.enabled ? await ctx.tmux.identity.detect(settings.currentPane).catch(() => undefined) : undefined
+  const session = options.all ? null : options.session ?? await pickSession(undefined, pane, (await nativeContext(ctx))?.session)
+  await list(ctx, session, options)
 }
 
-async function list(ctx: Context, session: string | null, values: { all: boolean; offline: boolean; json: boolean }): Promise<void> {
+async function list(ctx: Context, session: string | null, values: ListOptions): Promise<void> {
   const found = await directoryOf(ctx, session)
   const windows = await liveWindows(ctx)
   const sessionName = new Map(found.sessions.map((item) => [item.id, item.name]))

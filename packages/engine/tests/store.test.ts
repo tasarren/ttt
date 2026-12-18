@@ -9,7 +9,7 @@ import { sql } from "drizzle-orm"
 import { readMigrationFiles } from "drizzle-orm/migrator"
 import { afterAll, test, vi } from "vitest"
 
-import { SCHEMA_DIGEST, SCHEMA_VERSION, StoreError, StoreErrorCode, openReader, openWriter } from "../src/index.ts"
+import { EngineStore, SCHEMA_DIGEST, SCHEMA_VERSION, StoreError, StoreErrorCode } from "../src/index.ts"
 import type { BoardDatabase } from "../src/index.ts"
 
 const STAMP = "2026-10-23T12:00:00.000Z"
@@ -39,9 +39,9 @@ test("ACC-11 store init, reopen, query-only readers, committed write_count and u
   assert.equal(migrations.at(-1)?.hash, SCHEMA_DIGEST)
   const dir = await home()
   const path = join(dir, "ttt.sqlite")
-  assert.throws(() => openReader(path), coded(StoreErrorCode.Unknown))
+  assert.throws(() => new EngineStore(path).openReader(), coded(StoreErrorCode.Unknown))
   assert.deepEqual(await readdir(dir), [], "a missing store is never created by a reader")
-  const db = openWriter(path)
+  const db = new EngineStore(path).openWriter()
   const pragma = (name: string) => db.read((tx) => Object.values(tx.get(sql.raw(`pragma ${name}`)) ?? {})[0])
   assert.deepEqual(["journal_mode", "synchronous", "foreign_keys", "busy_timeout", "query_only"].map(pragma), ["wal", 2, 1, 5000, 1])
   assert.deepEqual(db.read((tx) => tx.get(sql`select id, schema_version, min_reader_version, schema_digest, write_count from store_meta`)),
@@ -56,7 +56,7 @@ test("ACC-11 store init, reopen, query-only readers, committed write_count and u
   assert.equal(writeCount(db), 1)
   const { incarnation } = db
   db.close()
-  const reader = openReader(path)
+  const reader = new EngineStore(path).openReader()
   try {
     assert.equal(reader.incarnation, incarnation)
     assert.equal(reader.read((tx) => tx.all(sql`select * from sessions`)).length, 1)
@@ -67,13 +67,13 @@ test("ACC-11 store init, reopen, query-only readers, committed write_count and u
     [`update store_meta set schema_version = ${SCHEMA_VERSION}, schema_digest = '${"0".repeat(64)}'`, StoreErrorCode.Unknown]] as const) {
     raw(path, statement)
     const before = await files(dir)
-    assert.throws(() => openWriter(path), coded(code))
-    assert.throws(() => openReader(path), coded(code))
+    assert.throws(() => new EngineStore(path).openWriter(), coded(code))
+    assert.throws(() => new EngineStore(path).openReader(), coded(code))
     assert.deepEqual(await files(dir), before)
   }
   const junk = join(await home(), "ttt.sqlite")
   await writeFile(junk, "not a database ".repeat(8))
-  assert.throws(() => openWriter(junk), coded(StoreErrorCode.Unknown))
+  assert.throws(() => new EngineStore(junk).openWriter(), coded(StoreErrorCode.Unknown))
   // eslint-disable-next-line @typescript-eslint/unbound-method -- re-bound with `call` below
   const prepare = DatabaseSync.prototype.prepare
   const spy = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function(this: DatabaseSync, statement: string) {
@@ -81,7 +81,7 @@ test("ACC-11 store init, reopen, query-only readers, committed write_count and u
     return prepare.call(this, statement)
   })
   const partial = join(await home(), "ttt.sqlite")
-  assert.throws(() => openWriter(partial))
+  assert.throws(() => new EngineStore(partial).openWriter())
   spy.mockRestore()
   raw(partial, "select 1")
   const check = new DatabaseSync(partial, { readOnly: true })

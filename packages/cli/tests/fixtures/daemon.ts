@@ -10,8 +10,8 @@ import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { promisify } from "node:util"
 
-import { openWriter } from "@ttt/board"
-import type { RequestV1 } from "@ttt/board"
+import { EngineStore } from "@ttt/engine"
+import type { RequestV1 } from "@ttt/core"
 
 import { probeOwnership, socketPath } from "@ttt/daemon"
 import { wsFrame, wsFrames } from "@ttt/harnesses"
@@ -31,7 +31,7 @@ export async function tempHome(): Promise<string> { return realpath(await mkdtem
 /** A store with one session and Alice/Bob; returns its home and incarnation. */
 export async function seededHome(): Promise<{ home: string; incarnation: string }> {
   const home = await tempHome()
-  const writer = openWriter(join(home, "ttt.sqlite"))
+  const writer = new EngineStore(join(home, "ttt.sqlite")).openWriter()
   const { incarnation } = writer
   writer.close()
   const db = new DatabaseSync(join(home, "ttt.sqlite"))

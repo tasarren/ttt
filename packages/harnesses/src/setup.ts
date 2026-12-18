@@ -11,26 +11,33 @@ import type { Node, ParseError } from "jsonc-parser"
 
 import {
   CliError,
-  CommandGroup,
+  NATIVE_HARNESSES,
+  RuntimeBindingKind,
+  cliCommand,
   errorMessage,
   isErrno,
-  parseCommandArgs,
+  runCommand,
   usageError,
   wakePath,
 } from "@ttt/core"
 import type { CommandContext, CommandDef, SetupPaths } from "@ttt/core"
-
-const HARNESSES = ["claude", "codex", "opencode", "antigravity"] as const
-type SetupHarness = (typeof HARNESSES)[number]
+import type { Command } from "commander"
 
 const USAGE = "usage: ttt setup [claude|codex|opencode|antigravity] [--project] [--remove]"
 const execFileAsync = promisify(execFile)
-const HOOK_TIMEOUT = 20
-const END_TIMEOUT = 3
+const HOOK_TIMEOUT_SECONDS = 20
+const END_HOOK_TIMEOUT_SECONDS = 3
+
+export type SetupPathResolver = (ctx: CommandContext) => SetupPaths
+
+interface SetupOptions {
+  project?: boolean
+  remove?: boolean
+}
 
 interface Target {
   path: string
-  /** OpenCode reads JSONC; Claude and Codex hook files are strict JSON. */
+  /** OpenCode reads JSONC; Claude, Codex and Antigravity hook files are strict JSON. */
   jsonc: boolean
 }
 
@@ -39,13 +46,69 @@ interface HookEntry {
   hook: { type: "command"; command: string; timeout: number; asyncRewake?: true }
 }
 
-function hookEntries(harness: "claude" | "codex"): HookEntry[] {
-  const entry = (event: string, command: string, asyncRewake?: true): HookEntry =>
-    ({ event, hook: { type: "command", command, timeout: HOOK_TIMEOUT, ...(asyncRewake ? { asyncRewake } : {}) } })
-  const prompt = entry("UserPromptSubmit", `ttt hook ${harness}`)
-  if (harness === "codex") return [prompt, entry("SessionStart", "ttt hook codex --start")]
-  const end: HookEntry = { event: "SessionEnd", hook: { type: "command", command: "ttt hook claude --end", timeout: END_TIMEOUT } }
-  return [prompt, entry("SessionStart", "ttt hook claude --watch"), entry("FileChanged", "ttt hook claude --wake", true), end]
+function hookEntry(event: string, command: string, timeout = HOOK_TIMEOUT_SECONDS, asyncRewake = false): HookEntry {
+  return { event, hook: { type: "command", command, timeout, ...(asyncRewake ? { asyncRewake: true as const } : {}) } }
+}
+
+/** One harness's config file: where it lives (user folder, then the file per scope) and how TTT edits it. */
+interface SetupTarget {
+  /** The user-scope folder whose presence means the harness is installed. */
+  userFolder(paths: SetupPaths): string
+  target(project: boolean, paths: SetupPaths): Target
+  edit(target: Target, remove: boolean, home: string): Promise<boolean>
+}
+
+function hookTarget(
+  entries: HookEntry[],
+  userFolder: (paths: SetupPaths) => string,
+  file: (project: boolean, paths: SetupPaths) => string,
+): SetupTarget {
+  return {
+    userFolder,
+    target: (project, paths) => ({ path: file(project, paths), jsonc: false }),
+    edit: (target, remove) => editHooks(target, entries, remove),
+  }
+}
+
+const SETUP_TARGETS: Readonly<Record<SetupHarness, SetupTarget>> = {
+  [RuntimeBindingKind.Claude]: hookTarget(
+    [
+      hookEntry("UserPromptSubmit", "ttt hook claude"),
+      hookEntry("SessionStart", "ttt hook claude --watch"),
+      hookEntry("FileChanged", "ttt hook claude --wake", HOOK_TIMEOUT_SECONDS, true),
+      hookEntry("SessionEnd", "ttt hook claude --end", END_HOOK_TIMEOUT_SECONDS),
+    ],
+    (paths) => join(paths.home, ".claude"),
+    (project, paths) => join(project ? paths.cwd : paths.home, ".claude", "settings.json"),
+  ),
+  [RuntimeBindingKind.Codex]: hookTarget(
+    [hookEntry("UserPromptSubmit", "ttt hook codex"), hookEntry("SessionStart", "ttt hook codex --start")],
+    (paths) => paths.codexHome,
+    (project, paths) => join(project ? join(paths.cwd, ".codex") : paths.codexHome, "hooks.json"),
+  ),
+  [RuntimeBindingKind.OpenCode]: {
+    userFolder: (paths) => (paths.opencodeConfig === undefined ? join(paths.xdgConfigHome, "opencode") : dirname(paths.opencodeConfig)),
+    target(project, paths) {
+      if (!project && paths.opencodeConfig !== undefined) return { path: paths.opencodeConfig, jsonc: true }
+      return { path: opencodeFile(project ? paths.cwd : join(paths.xdgConfigHome, "opencode")), jsonc: true }
+    },
+    edit: editOpenCode,
+  },
+  [RuntimeBindingKind.Antigravity]: {
+    userFolder: (paths) => join(paths.home, ".gemini"),
+    target: (project, paths) => ({
+      path: project ? join(paths.cwd, ".agents", "hooks.json") : join(paths.home, ".gemini", "config", "hooks.json"),
+      jsonc: false,
+    }),
+    edit: (target, remove) => editAntigravity(target, remove),
+  },
+}
+
+const SETUP_HARNESSES = NATIVE_HARNESSES
+type SetupHarness = (typeof SETUP_HARNESSES)[number]
+
+function isSetupHarness(value: string): value is SetupHarness {
+  return (SETUP_HARNESSES as readonly string[]).includes(value)
 }
 
 export function defaultSetupPaths(ctx?: CommandContext): SetupPaths {
@@ -58,109 +121,93 @@ export function defaultSetupPaths(ctx?: CommandContext): SetupPaths {
   }
 }
 
+async function checkoutRoot(cwd: string): Promise<string> {
+  const root = await execFileAsync("git", ["rev-parse", "--show-toplevel"], { cwd }).then(({ stdout }) => stdout.trim(), () => "")
+  return root || cwd
+}
+
 /**
  * `ttt setup [HARNESS] [--project] [--remove]`: add or remove only the TTT entries in a harness file.
  * No harness means every installed one, or all four with `--project`.
  * `claude --remove` also deletes the wake trigger folder `<TTT_HOME>/wake/`.
  */
-export async function setup(
-  argv: string[],
-  paths: SetupPaths,
-  home: string,
-  stdout: NodeJS.WritableStream = process.stdout,
-): Promise<void> {
-  if (argv.includes("--help") || argv.includes("-h")) {
-    stdout.write(`${USAGE}\n`)
-    return
-  }
-  const { values, positionals } = parseCommandArgs(argv, {
-    project: { type: "boolean", default: false },
-    remove: { type: "boolean", default: false },
-  })
-  const [name, ...extra] = positionals
-  if (extra.length > 0 || (name !== undefined && !isHarness(name))) throw usageError(USAGE)
-  const scope = values.project ? { ...paths, cwd: await checkoutRoot(paths.cwd) } : paths
-  if (name !== undefined) {
-    const { path, changed } = await apply(name, values.project, values.remove, scope, home)
-    stdout.write(changed ? `updated ${path}\n` : "unchanged\n")
-    if (changed && name === "codex" && !values.remove) stdout.write("run /hooks in Codex once to trust the TTT hook\n")
-    return
-  }
-  for (const harness of HARNESSES) {
-    if (!values.project && !existsSync(userFolder(harness, paths))) {
-      stdout.write(`skipped ${harness}: not installed\n`)
-      continue
-    }
-    const { path, changed } = await apply(harness, values.project, values.remove, scope, home)
-    stdout.write(`${changed ? "updated" : "unchanged"} ${path}\n`)
-    if (changed && harness === "codex" && !values.remove) stdout.write("run /hooks in Codex once to trust the TTT hook\n")
-  }
-}
+export class HarnessSetup {
+  private readonly resolvePaths: SetupPathResolver
 
-export function createSetupCommand(resolvePaths?: (ctx: CommandContext) => SetupPaths): CommandDef {
-  return {
+  constructor(resolvePaths: SetupPathResolver = defaultSetupPaths) {
+    this.resolvePaths = resolvePaths
+  }
+
+  readonly command: CommandDef = {
     name: "setup",
-    summary: "Install or remove TTT hooks/plugins for Claude, Codex, OpenCode, or Antigravity",
-    usage: USAGE,
-    group: CommandGroup.Admin,
-    needsIdentity: false,
-    async run(argv: string[], ctx: CommandContext): Promise<void> {
-      const paths = resolvePaths ? resolvePaths(ctx) : defaultSetupPaths(ctx)
-      await setup(argv, paths, ctx.settings.home, ctx.stdout)
-    },
+    build: (scope) => this.define(async(harness, options) => {
+      await scope(async(ctx) => {
+        await this.install(harness, options, this.resolvePaths(ctx), ctx.settings.home, ctx.stdout)
+      })
+    }),
+  }
+
+  /** Runs `ttt setup` ARGV against explicit PATHS and HOME. */
+  async run(argv: string[], paths: SetupPaths, home: string, stdout: NodeJS.WritableStream = process.stdout): Promise<void> {
+    await runCommand(this.define((harness, options) => this.install(harness, options, paths, home, stdout)), argv)
+  }
+
+  private define(action: (harness: string | undefined, options: SetupOptions) => Promise<void>): Command {
+    return cliCommand("setup", USAGE, "Install or remove TTT hooks/plugins for Claude, Codex, OpenCode, or Antigravity")
+      .argument("[harness]")
+      .option("--project")
+      .option("--remove")
+      .action(action)
+  }
+
+  private async install(
+    name: string | undefined,
+    options: SetupOptions,
+    paths: SetupPaths,
+    home: string,
+    stdout: NodeJS.WritableStream,
+  ): Promise<void> {
+    if (name !== undefined && !isSetupHarness(name)) throw usageError(USAGE)
+    const project = options.project === true
+    const remove = options.remove === true
+    const scope = project ? { ...paths, cwd: await checkoutRoot(paths.cwd) } : paths
+    if (name !== undefined) {
+      const { path, changed } = await this.apply(name, project, remove, scope, home)
+      stdout.write(changed ? `updated ${path}\n` : "unchanged\n")
+      this.codexTrustHint(name, changed, remove, stdout)
+      return
+    }
+    for (const harness of SETUP_HARNESSES) {
+      if (!project && !existsSync(SETUP_TARGETS[harness].userFolder(paths))) {
+        stdout.write(`skipped ${harness}: not installed\n`)
+        continue
+      }
+      const { path, changed } = await this.apply(harness, project, remove, scope, home)
+      stdout.write(`${changed ? "updated" : "unchanged"} ${path}\n`)
+      this.codexTrustHint(harness, changed, remove, stdout)
+    }
+  }
+
+  private async apply(
+    harness: SetupHarness,
+    project: boolean,
+    remove: boolean,
+    paths: SetupPaths,
+    home: string,
+  ): Promise<{ path: string; changed: boolean }> {
+    const setupTarget = SETUP_TARGETS[harness]
+    const target = setupTarget.target(project, paths)
+    const changed = await setupTarget.edit(target, remove, home)
+    if (harness === RuntimeBindingKind.Claude && remove) await rm(wakePath(home), { recursive: true, force: true })
+    return { path: target.path, changed }
+  }
+
+  private codexTrustHint(harness: SetupHarness, changed: boolean, remove: boolean, stdout: NodeJS.WritableStream): void {
+    if (changed && harness === RuntimeBindingKind.Codex && !remove) stdout.write("run /hooks in Codex once to trust the TTT hook\n")
   }
 }
 
-export const setupCommand: CommandDef = createSetupCommand()
-
-async function apply(
-  name: SetupHarness,
-  project: boolean,
-  remove: boolean,
-  paths: SetupPaths,
-  home: string,
-): Promise<{ path: string; changed: boolean }> {
-  const target = targetFor(name, project, paths)
-  const changed = name === "opencode"
-    ? await editOpenCode(target, remove, home)
-    : name === "antigravity"
-      ? await editAntigravity(target, remove)
-      : await editHooks(target, name, remove)
-  if (name === "claude" && remove) await rm(wakePath(home), { recursive: true, force: true })
-  return { path: target.path, changed }
-}
-
-function userFolder(harness: SetupHarness, paths: SetupPaths): string {
-  switch (harness) {
-    case "claude": return join(paths.home, ".claude")
-    case "codex": return paths.codexHome
-    case "opencode": return paths.opencodeConfig === undefined ? join(paths.xdgConfigHome, "opencode") : dirname(paths.opencodeConfig)
-    case "antigravity": return join(paths.home, ".gemini")
-  }
-}
-
-async function checkoutRoot(cwd: string): Promise<string> {
-  return (await execFileAsync("git", ["rev-parse", "--show-toplevel"], { cwd }).then(({ stdout }) => stdout.trim(), () => "")) || cwd
-}
-
-function isHarness(value: string): value is SetupHarness {
-  return (HARNESSES as readonly string[]).includes(value)
-}
-
-function targetFor(harness: SetupHarness, project: boolean, paths: SetupPaths): Target {
-  if (harness === "claude") {
-    return { path: join(project ? paths.cwd : paths.home, ".claude", "settings.json"), jsonc: false }
-  }
-  if (harness === "codex") {
-    return { path: join(project ? join(paths.cwd, ".codex") : paths.codexHome, "hooks.json"), jsonc: false }
-  }
-  if (harness === "antigravity") {
-    return { path: project ? join(paths.cwd, ".agents", "hooks.json") : join(paths.home, ".gemini", "config", "hooks.json"), jsonc: false }
-  }
-  if (!project && paths.opencodeConfig !== undefined) return { path: paths.opencodeConfig, jsonc: true }
-  const directory = project ? paths.cwd : join(paths.xdgConfigHome, "opencode")
-  return { path: opencodeFile(directory), jsonc: true }
-}
+export const setupCommand: CommandDef = new HarnessSetup().command
 
 function opencodeFile(directory: string): string {
   const jsonc = join(directory, "opencode.jsonc")
@@ -169,51 +216,50 @@ function opencodeFile(directory: string): string {
   return existsSync(json) ? json : jsonc
 }
 
-async function editHooks(target: Target, harness: "claude" | "codex", remove: boolean): Promise<boolean> {
-  const { text } = await read(target.path)
-  let next = text
-  for (const entry of hookEntries(harness)) next = remove ? removeHook(next, target, entry) : addHook(next, target, entry)
-  if (next === text) return false
-  await write(target.path, next)
+async function editHooks(target: Target, entries: HookEntry[], remove: boolean): Promise<boolean> {
+  const original = await readDocument(target.path)
+  let next = original
+  for (const entry of entries) next = remove ? removeHook(next, target, entry) : addHook(next, target, entry)
+  if (next === original) return false
+  await writeDocument(target.path, next)
   return true
 }
 
-const ANTIGRAVITY_HOOK = JSON.stringify(
-  Object.fromEntries(["PreInvocation", "Stop"].map((event) => [event, [{ type: "command", command: "ttt hook antigravity", timeout: HOOK_TIMEOUT }]])),
-)
+const ANTIGRAVITY_HOOK_COMMAND = { type: "command", command: "ttt hook antigravity", timeout: HOOK_TIMEOUT_SECONDS }
+const ANTIGRAVITY_HOOK = JSON.stringify({ PreInvocation: [ANTIGRAVITY_HOOK_COMMAND], Stop: [ANTIGRAVITY_HOOK_COMMAND] })
 
 async function editAntigravity(target: Target, remove: boolean): Promise<boolean> {
-  const { text } = await read(target.path)
+  const text = await readDocument(target.path)
   const tree = parseDocument(text, target)
-  if (tree.type !== "object") throw shape(target, "expected a JSON object")
+  if (tree.type !== "object") throw invalid(target, "expected a JSON object")
   const group = findNodeAtLocation(tree, ["ttt"])
   if (remove) {
     if (group === undefined) return false
-    await write(target.path, removeProperty(text, tree, "ttt"))
+    await writeDocument(target.path, removeProperty(text, tree, "ttt"))
     return true
   }
   if (group !== undefined && JSON.stringify(getNodeValue(group)) === ANTIGRAVITY_HOOK) return false
-  await write(
-    target.path,
-    group === undefined
-      ? insertProperty(text, tree, "ttt", ANTIGRAVITY_HOOK)
-      : text.slice(0, group.offset) + ANTIGRAVITY_HOOK + text.slice(group.offset + group.length),
-  )
+  const next = group === undefined
+    ? insertProperty(text, tree, "ttt", ANTIGRAVITY_HOOK)
+    : text.slice(0, group.offset) + ANTIGRAVITY_HOOK + text.slice(group.offset + group.length)
+  await writeDocument(target.path, next)
   return true
 }
 
 async function editOpenCode(target: Target, remove: boolean, home: string): Promise<boolean> {
   const plugin = join(home, "opencode-plugin")
-  const { text } = await read(target.path)
-  let next = removePlugins(text, target, (entry) => entry === plugin ? remove : LEGACY_PLUGIN.test(entry), remove)
+  const original = await readDocument(target.path)
+  // Remove: drop our plugin entry. Add: drop only legacy entries, then add ours once.
+  const isStale = (entry: string): boolean => (entry === plugin ? remove : LEGACY_PLUGIN.test(entry))
+  let next = removePlugins(original, target, isStale, remove)
   if (!remove) {
     await cp(pluginDirectory(), plugin, { recursive: true }).catch((error: unknown) => {
       throw new CliError(`cannot copy the OpenCode plugin to ${plugin}: ${errorMessage(error)}; not changed`, 2)
     })
     next = addPlugin(next, target, plugin)
   }
-  if (next === text) return false
-  await write(target.path, next)
+  if (next === original) return false
+  await writeDocument(target.path, next)
   return true
 }
 
@@ -227,16 +273,16 @@ function pluginDirectory(): string {
   }
 }
 
-async function read(path: string): Promise<{ text: string }> {
+async function readDocument(path: string): Promise<string> {
   try {
-    return { text: await readFile(path, "utf8") }
+    return await readFile(path, "utf8")
   } catch(error) {
-    if (isErrno(error, "ENOENT")) return { text: "{}\n" }
+    if (isErrno(error, "ENOENT")) return "{}\n"
     throw new CliError(`cannot read ${path}: ${errorMessage(error)}`, 2)
   }
 }
 
-async function write(path: string, text: string): Promise<void> {
+async function writeDocument(path: string, text: string): Promise<void> {
   try {
     await mkdir(dirname(path), { recursive: true })
     await writeFile(path, text, "utf8")
@@ -266,22 +312,18 @@ function invalid(target: Target, detail: string): CliError {
   return new CliError(`${target.path}: ${detail}; not changed`, 2)
 }
 
-function shape(target: Target, detail: string): CliError {
-  return new CliError(`${target.path}: ${detail}; not changed`, 2)
-}
-
 function addHook(text: string, target: Target, { event, hook }: HookEntry): string {
   const tree = parseDocument(text, target)
-  if (tree.type !== "object") throw shape(target, "expected a JSON object")
+  if (tree.type !== "object") throw invalid(target, "expected a JSON object")
   const entry = JSON.stringify({ hooks: [hook] })
   if (findHook(tree, event, hook.command) !== undefined) return text
 
   const hooks = findNodeAtLocation(tree, ["hooks"])
   if (hooks === undefined) return insertProperty(text, tree, "hooks", `{${JSON.stringify(event)}: [${entry}]}`)
-  if (hooks.type !== "object") throw shape(target, "hooks must be an object")
+  if (hooks.type !== "object") throw invalid(target, "hooks must be an object")
   const list = findNodeAtLocation(tree, ["hooks", event])
   if (list === undefined) return insertProperty(text, hooks, event, `[${entry}]`)
-  if (list.type !== "array") throw shape(target, `hooks.${event} must be an array`)
+  if (list.type !== "array") throw invalid(target, `hooks.${event} must be an array`)
   return insertChild(text, list, entry)
 }
 
@@ -326,11 +368,11 @@ function findHook(tree: Node, event: string, command: string): Node | undefined 
 
 function addPlugin(text: string, target: Target, plugin: string): string {
   const tree = parseDocument(text, target)
-  if (tree.type !== "object") throw shape(target, "expected a JSON object")
+  if (tree.type !== "object") throw invalid(target, "expected a JSON object")
   const entry = JSON.stringify({ package: plugin })
   const list = findNodeAtLocation(tree, ["plugins"])
   if (list === undefined) return insertProperty(text, tree, "plugins", JSON.stringify([{ package: plugin }]))
-  if (list.type !== "array") throw shape(target, "plugins must be an array")
+  if (list.type !== "array") throw invalid(target, "plugins must be an array")
   if ((list.children ?? []).some((item) => pluginEntry(item) === plugin)) return text
   return insertChild(text, list, entry)
 }

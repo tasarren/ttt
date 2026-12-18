@@ -40,14 +40,9 @@ export {
 } from "./constants.ts"
 export type { ChatKind } from "./constants.ts"
 
-export {
-  MESSAGE_OPTIONS,
-  boundedInt,
-  parseCommandArgs,
-  readMessagePayload,
-  splitAtTerminator,
-} from "./args.ts"
-export type { MessagePayload, Parsed } from "./args.ts"
+export { boundedInt, readMessagePayload, withMessageOptions } from "./args.ts"
+export type { MessageOptions, MessagePayload } from "./args.ts"
+export { cliCommand, commandBody, runCommand } from "./command.ts"
 
 export {
   CHAT_ENV,
@@ -163,13 +158,14 @@ export type {
   TttEventMap,
 } from "./events.ts"
 
-export { CommandGroup, ModuleRegistry, TransportKind } from "./contracts.ts"
+export { ModuleRegistry, TransportKind } from "./contracts.ts"
 export type {
   BodySink,
   CallerResolver,
   ClientTransport,
   CommandContext,
   CommandDef,
+  CommandScope,
   DaemonClient,
   DaemonSubscriberContext,
   DeliveryHandlerContext,
@@ -197,3 +193,48 @@ export {
   shippedHarnesses,
 } from "./harnesses.ts"
 export type { HarnessPreset } from "./harnesses.ts"
+export {
+  BroadcastAudience,
+  BroadcastAudienceSchema,
+  CallerMode,
+  CallerModeSchema,
+  CancelSelectionKind,
+  CancelSelectionKindSchema,
+  ChatKindSchema,
+  CliEvent,
+  CliEventSchema,
+  ControlCodeSchema,
+  ControlOp,
+  ControlOpSchema,
+  DaemonEvent,
+  DaemonEventSchema,
+  DaemonStateSchema,
+  DeliveryChannel,
+  DeliveryChannelSchema,
+  DeliveryMode,
+  DeliveryModeSchema,
+  HarnessName,
+  HarnessNameSchema,
+  MessageKindSchema,
+  MessagePrioritySchema,
+  OperationCodeSchema,
+  QueryOp,
+  QueryOpSchema,
+  ReceiptStateSchema,
+  RecordsOp,
+  RecordsOpSchema,
+  ReplyAudience,
+  ReplyAudienceSchema,
+  RequestOp,
+  RequestOpSchema,
+  SeatKind,
+  SeatKindSchema,
+  ThreadAction,
+  ThreadActionSchema,
+  ThreadFilterStateSchema,
+  ThreadStateSchema,
+  UnavailableCodeSchema,
+  WaitOutcome,
+  WaitOutcomeSchema,
+  WorkerRoleSchema,
+} from "./vocabularies.ts"
