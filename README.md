@@ -272,7 +272,7 @@ A Claude Code, Codex, OpenCode v2 or Antigravity CLI (`agy`) chat, or a plain sh
    - Teammate: `--name`, else a new one named from the harness and a short chat ID, such as
      `codex-01a2`. Join never takes the pane teammate on its own.
    TTT creates missing sessions (like `ttt session create`) and teammates. From a pane of that session,
-   join also binds the tmux session to it (like `session create --tmux`), never the pane. Rejoining the same teammate keeps its binding and can
+   join also binds the tmux session to it (like `ttt tmux create-session`), never the pane. Rejoining the same teammate keeps its binding and can
    [refresh its wake route](#native-wake). If another chat holds the teammate, join fails with one line:
    `S:N is held by a claude chat; if closed: ttt join S --name N --replace`. A chat joined before the
    last reboot is gone, so a plain join takes its teammate. TTT stores the boot ID with each chat
@@ -504,7 +504,6 @@ Ways to catch up. Reading marks messages read; triage does not:
 |---|---|
 | `ttt read [--max N] [--peek] [--latest]` | Print unread messages (oldest first) and mark them read. Each starts with one header, `T20261217-4 cache work · Senior T20261217-4.3 · 23:37 (47s ago) · reply needed` (thread ID and name, sender, message ID, local time and age, `reply needed` when owed), then the body; `---` separates messages. A last line appears only when more unread mail waits. Then `open: T20261217-4 cache work (Senior), ...` lists your five newest open threads, only when that line changed since your last read. `--peek` keeps them unread. `--latest` picks the newest N. An empty read reports `(N cancelled)` when senders have retracted mail. |
 | `ttt read --headers-only` | Headers + one-line previews. No bodies, no state change. |
-| `ttt read --gui` | Stamp this pane as a GUI seat (`@ttt_gui`) to suppress notification pastes. Does not disable native wake. |
 | `ttt read --count` | Print only the unread number. Any [sender warnings](#sender-warnings) go to stderr. |
 
 Ways to check what happened to something you sent, or to look at another agent's screen:
@@ -575,8 +574,8 @@ Thread and name errors (exit 1, nothing is sent or changed):
   normal paste, TTT waits for 2 seconds of screen quiet, up to 15 seconds total. It checks screen changes,
   not keystrokes. TTT uses bracketed paste where the application supports it. A paste clears the target
   input line (`C-u`) first, so it can erase typing in progress.
-- **GUI seats.** If a GUI app does not read its pane console, run `ttt read --gui` from that pane to
-  stamp it `@ttt_gui`. The stamp suppresses pane pastes for normal and urgent mail, including between
+- **GUI seats.** If a GUI app does not read its pane console, run `ttt tmux quiet` from that pane to
+  stamp it `@ttt_gui` (`ttt tmux quiet --off` clears it). The stamp suppresses pane pastes for normal and urgent mail, including between
   waits. A background `ttt read --wait` in the pane can collect mail. The stamp does not disable a
   wake route for a joined chat.
 - **Threads.** A plain `ttt send` reuses your newest open unnamed thread with exactly the same participants.
@@ -709,15 +708,28 @@ access for that home. Restart the daemon to apply changes.
 
 ### Events and library use
 
-The daemon publishes JSON event envelopes (`type`, `timestamp`, `source`, `payload`) such as `daemon.mail.sent`,
-`daemon.mail.read` and `daemon.delivery.completed` to `subscribe` clients over either transport, optionally filtered
-by type. The package exports three subpaths for other Node programs:
+The daemon publishes 15 domain-pure JSON event envelopes (`type`, `timestamp`, `source`, `payload`) to
+`subscribe` clients over either transport, optionally filtered by type (no secrets, routes, or pane details):
+
+- Lifecycle: `daemon.started`, `daemon.stopping`
+- Mail: `daemon.mail.sent`, `daemon.mail.read`, `daemon.mail.acked`, `daemon.mail.cancelled`
+- Threads: `daemon.thread.updated`
+- Sessions: `daemon.session.created`, `daemon.session.renamed`
+- Teammates: `daemon.teammate.joined`, `daemon.teammate.renamed`, `daemon.teammate.left`
+- Bindings: `daemon.binding.released`
+- Delivery: `daemon.delivery.attempted`, `daemon.delivery.completed`
+
+Module config sections (`tmux`, `harnesses`) are parsed by static `configParsers` registered at the
+composition roots so `config show` and `config validate` always validate them with strictly JSON-serializable
+output, even when the optional tmux module is disabled.
+
+The package exports three subpaths for other Node programs:
 
 | Import | Holds |
 |---|---|
-| `@tasarren/ttt/client` | `connectDaemon` (Unix socket or WebSocket), `execute`, `query`, `records`, `subscribe` |
+| `@tasarren/ttt/client` | `connectDaemon` (Unix socket or WebSocket), `execute`, `query`, `records`, `subscribe` (0 `commander`, 0 `zod`) |
 | `@tasarren/ttt/events` | `EventBus` and the envelope types |
-| `@tasarren/ttt/core` | shared request/result types, event maps, errors and module contracts |
+| `@tasarren/ttt/core` | shared request/result types, event maps, errors and module contracts (0 `commander`, 0 `zod` in root barrel) |
 
 ```ts
 import { connectDaemon } from "@tasarren/ttt/client"
@@ -728,19 +740,23 @@ await client.subscribe({ types: ["daemon.mail.sent"] }, (event) => { console.log
 
 ## Sessions
 
+`ttt session` manages board sessions only; tmux session creation and binding live under `ttt tmux create-session`
+and `ttt tmux restore`.
+
 | Command | What it does |
 |---|---|
 | `ttt session create [--name NAME]` | Create board session `NAME` (default: the project session, see [Join a chat](#join-a-chat)). Prints `created session NAME`, or `session NAME exists`. No teammate is created. |
-| `ttt session create [--name NAME] --tmux [--layout L] [--profile P] [--cwd DIR]` | Also create the tmux session like `ttt tmux restore` (profile, normalize hook, layout, session record), then bind it to the board session, which may already exist without tmux. Prints the restore lines, then `session NAME bound to tmux session NAME`. An existing tmux session `NAME` is refused (exit 1). If the board step fails, the new tmux session is killed; a board session is never deleted. |
-| `ttt session rename [OLD] NEW` | Rename the board session (default: your session), its session record and the layouts saved from it, then its bound tmux session. Refuses first when a tmux session `NEW` exists (exit 1). Prints `renamed session OLD to NEW`. Mail, teammates and IDs stay. |
+| `ttt session rename [OLD] NEW` | Rename the board session (default: your session), its session record and the layouts saved from it. Emits `cli.session.renamed` so `@ttt/tmux` renames its bound tmux session when enabled. Prints `renamed session OLD to NEW`. Mail, teammates and IDs stay. |
 | `ttt session list` | `NAME  TEAMMATES  TMUX`: each board session, its teammate count, and `yes` when a tmux session of that name is live, else `-`. |
 
 ## Tmux setup
 
-`ttt tmux restore LAYOUT` creates a ready-to-work tmux session from a saved layout: named windows,
-pinned tmux options, and unread badges, so agents and humans share one normalized environment.
-Requires tmux 3.2 or newer. Restore creates the session or errors; it never reworks a session that
-already exists.
+`ttt tmux create-session NAME [--layout L] [--profile P] [--cwd DIR]` and `ttt tmux restore LAYOUT` create a
+ready-to-work tmux session with named windows, pinned tmux options, and unread badges, so agents and humans
+share one normalized environment. Requires tmux 3.2 or newer. They create the session or error; they never
+rework a session that already exists.
+
+`ttt tmux quiet [--off]` marks `@ttt_gui` on the active pane to suppress paste notifications (`--off` clears it).
 
 `ttt tmux` verbs have their own composition root: no board, no sender identity. They pick the session
 like `ttt join`; `--session NAME` after the verb overrides it (`ttt tmux tree --session S`).
@@ -809,9 +825,9 @@ Worth knowing:
   because tmux's PATH is whatever the server started with. `_normalize-window` is internal, not for
   humans or agents, and silent on success.
 - If the binary moves after setup, new windows silently stay unnormalized; `doctor` reports FAIL,
-  and the fix is a new session via `ttt session create --tmux` or `ttt tmux restore`.
+  and the fix is a new session via `ttt tmux create-session` or `ttt tmux restore`.
 
-`session create --tmux` and `tmux restore` write a session record (`version`, `session`, `profile`,
+`ttt tmux create-session` and `ttt tmux restore` write a session record (`version`, `session`, `profile`,
 `hookBin`, `createdAt`, `layout` when the session was built from one) to the application store and stamp
 `@ttt_setup` on the session. `doctor` reads the record. `ttt tmux record export SESSION PATH [--force]` writes
 the stored JSONC text to a file; `ttt tmux record import PATH [--force]` validates a file and stores it

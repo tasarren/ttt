@@ -2,29 +2,34 @@
 
 ## Layout
 
-Nine workspace packages form an acyclic graph. Arrows are package dependencies; nothing imports upward.
+Ten workspace packages form an acyclic graph. Arrows are package dependencies; nothing imports upward.
 
 ```
 packages/
   events/         @ttt/events          typed in-process EventBus, JSON envelopes; no internal deps
-  core/           @ttt/core            errors, args, constants, paths, DTOs, event maps, module contracts  (events)
-  engine/         @ttt/engine          SQLite/Drizzle store, schema, migrations/, backup/restore, JSON import  (core, events)
-  board/          @ttt/board           mailbox, thread, identity, wait, notice and layout operations  (core, events, engine)
+  core/           @ttt/core            pure errors, constants, vocabularies, DTOs, event maps, contracts (0 commander, 0 zod in root barrel)  (events)
+  cli-kit/        @ttt/cli-kit         Commander helpers and CommandDef/CommandScope/CliModule contracts  (core)
+  engine/         @ttt/engine          SQLite/Drizzle store, schema, migrations/, backup/restore, JSON import  (core, events, cli-kit)
+  board/          @ttt/board           mailbox, thread, identity, wait, notice/delivery and query operations  (core, events, engine)
   daemon-client/  @ttt/daemon-client   framing, Unix socket and WebSocket transports, recovery envelopes  (core, events)
-  daemon/         @ttt/daemon          owner lock, guardian, workers, dispatch, scheduler, sweep, WS listener  (core, events, engine, board)
-  harnesses/      @ttt/harnesses       Claude/Codex/OpenCode/Antigravity wake, routes, titles, presets, setup  (core, events)
-  tmux/           @ttt/tmux            optional tmux module: adapter, verbs, layouts, pane delivery, badges, labels  (core, events)
-  cli/            @ttt/cli             the `ttt` bin: composition root, mail commands, context  (all of the above)
+  daemon/         @ttt/daemon          owner lock, guardian, workers, dispatch, scheduler, sweep, WS listener  (core, events, engine, board, cli-kit)
+  harnesses/      @ttt/harnesses       per-harness folders (claude/codex/opencode/antigravity), wake, routes, titles, presets, setup, hook  (core, events, cli-kit)
+  tmux/           @ttt/tmux            optional tmux module: adapter, verbs (incl. quiet, create-session), layouts, subscribers, binding provider  (core, events, cli-kit)
+  cli/            @ttt/cli             the `ttt` bin: composition root, mail commands, thin cli-context  (all of the above)
 ```
 
 Ownership rules:
 
-- Modules meet only through `@ttt/core` contracts. A `TttModule` exports `commands`, optional capability hooks
-  (`callerResolver`, `deliveryHandlers.pane|wake`, `seatProbe`) and bus subscribers. `ModuleRegistry` holds the
-  loaded modules; the daemon routes delivery and the closed-seat sweep through it. `@ttt/daemon` never imports
-  `@ttt/tmux` or `@ttt/harnesses`; `@ttt/tmux` and `@ttt/harnesses` never import the daemon, board or CLI.
-- Events: the daemon bus emits `daemon.*` envelopes and fans them out to `subscribe` connections; the CLI bus
-  emits `cli.*` events (`cli.command.finished`, `cli.chat.joined`, `cli.seat.claimed`, ...) and is flushed before
+- Modules meet only through `@ttt/core` contracts (`TttModule`, `ModuleRegistry` with `bindingProviders`,
+  `callerResolvers`, and `configParsers`), `@ttt/cli-kit` (`CliModule`, `CommandDef`), and the `EventBus`.
+  `ModuleRegistry` holds the loaded modules; the daemon routes delivery and the closed-seat sweep through ordered
+  `bindingProviders` (native harnesses priority 1, tmux priority 2). Static `configParsers` (`"tmux"`, `"harnesses"`)
+  are registered before checking `tmuxEnabled()` so `DaemonConfig.load()` and `config show|validate` always validate
+  every module section with strictly JSON-serializable output. `@ttt/daemon` never imports `@ttt/tmux` or
+  `@ttt/harnesses`; `@ttt/tmux` and `@ttt/harnesses` never import the daemon, board or CLI.
+- Events: the daemon bus emits 15 domain-pure `daemon.*` envelopes (no secrets, routes, or pane leaks) and fans them
+  out to `subscribe` connections; the CLI bus emits 6 domain-pure `cli.*` events (`cli.chat.joined`, `cli.chat.titled`,
+  `cli.teammate.renamed`, `cli.teammate.left`, `cli.session.renamed`, `cli.command.finished`) and is flushed before
   exit. Payloads stay JSON-serializable. Hooks that need a result or an `AbortSignal` are capabilities, not events.
 - `@ttt/tmux` is optional. `tmux.enabled` is `true`, `false` or `"auto"`; `tmuxEnabled` resolves `"auto"` with
   `findBinary("tmux", PATH)`, no subprocess. A disabled module is never added and `ttt tmux` runs
@@ -52,9 +57,11 @@ Ownership rules:
   - `mailbox/mailbox-operations.ts`: `MailboxOperations`, one method per `RequestOp`; it never opens a transaction.
     `mailbox/request-parser.ts` (`RequestParser`) and `mailbox/result-codec.ts` (`ResultCodec`) are the closed
     request and result decoders.
-  - `repositories/`: transaction-scoped `ThreadRepository`, `WaitRepository`, `NoticeRepository`,
-    `IdentityRepository`, `QueryRepository`, `WarningRepository` and `ViewBuilder`, plus database-scoped
-    `LayoutRepository` (saved layouts and session records).
+  - `repositories/`: transaction-scoped `ThreadRepository`, `WaitRepository`, `NoticeRepository` (`notice-repository.ts`,
+    read-only notices), `DeliveryRepository` (`delivery-repository.ts`, writer claim/recheck/finish/expire),
+    `IdentityRepository`, `QueryRepository` (`query-repository.ts` over `query-codec.ts`, `mailbox-queries.ts`,
+    `directory-queries.ts`), `WarningRepository` and `ViewBuilder`, plus database-scoped `LayoutRepository`
+    (saved layouts and session records).
 - Offline import (`@ttt/engine`): `LegacyImporter(boardsRoot)` scans without changing source files (`scan`, `plan`),
   validates historical facts and `import`s schema, rows, provenance ledger and metadata in one immediate
   transaction (`force: true` refuses a nonzero write counter). `EngineStore.inspect` is read-only and refuses
@@ -107,21 +114,25 @@ Ownership rules:
   `TmuxFailure` vocabulary (`no_server`, `no_session`, `no_target`, `pane_dead`, `bad_option`,
   `no_client`, `timeout`, `unknown`); options are written with explicit targets, never `-g`. It owns
   the `@ttt_*` option names (`UserOption` in `options.ts`); nothing else spells them.
-- Application `process.env` reads live in `packages/daemon/src/settings.ts` (`callerEnv`: `TTT_HOME`, `TMUX_PANE`,
-  `PATH`, chat IDs, `TTT_REMOTE_URL`, `TTT_REMOTE_TOKEN`).
+- Application `process.env` reads live in `packages/daemon/src/config/env.ts` (`callerEnv`: `TTT_HOME`, `TMUX_PANE`,
+  `PATH`, chat IDs, `TTT_REMOTE_URL`, `TTT_REMOTE_TOKEN`). Daemon config loading and codecs live in
+  `packages/daemon/src/config/{env,daemon-config,config-codec}.ts`.
   Application code receives typed options; tests and verification may set isolated child environments.
 - `TttApp` (`packages/cli/src/main.ts`) is the composition root: it builds one `commander` program, mounts the
-  mail commands and each module's `CommandDef` subtree, and runs it. `context.ts` resolves settings, resolves the
-  caller (joined chat, else registered tmux pane), registers module CLI subscribers on the bus, and opens one
-  daemon connection and recovery store per invocation; command builders receive it through `CliScopes`.
-- `@ttt/harnesses`: `HarnessRegistry` routes wakes and chat titles to `ClaudeHarness`, `CodexHarness`,
-  `OpenCodeHarness` and `AntigravityHarness` (each a `HarnessAdapter`); `HarnessSetup` owns `ttt setup`.
+  mail commands and each module's `CommandDef` subtree, and runs it. `cli-context.ts` holds `CliContext`
+  (`bus`, `registry`, `client`, `settings`) with no concrete `Tmux` or harness imports; `request-builder.ts` and
+  `message-formatter.ts` hold request assembly and output formatting.
+- `@ttt/harnesses`: organized into `packages/harnesses/src/{claude,codex,opencode,antigravity}/` (each owning its
+  wake, route discovery, title, `onJoined` cleanup, hook handler, and setup editor), composed by `HarnessRegistry`
+  (`registry.ts`), `presets.ts`, `setup.ts`, and `hook.ts` (`ttt hook`).
 - `packages/tmux/src/commands/tmux-context.ts` builds the `ttt tmux` verb context from the shared
   `CommandContext`: records client, pane registration, no sender identity. `--session NAME` after the verb
-  selects the session, else `pickSession`; running outside tmux is fine.
-- `packages/cli/src/commands/session.ts` (`ttt session`, dispatched from `ttt.ts`) needs no caller identity. Board ops
-  `session-create` (binds a tmux session from a pane claim) and `session-rename` are never retained; tmux runs first on
-  create (`createSession` from `@ttt/tmux`), last on rename.
+  selects the session, else `pickSession`; running outside tmux is fine. `TmuxCliSubscribers`
+  (`packages/tmux/src/subscribers/cli-subscribers.ts`) reads its own `$TMUX_PANE` and handles pane stamps/labels
+  (labeling solely on `cli.chat.titled`).
+- `packages/cli/src/commands/session.ts` (`ttt session`) manages pure board sessions only (`create`, `rename`,
+  `list`); tmux session creation and binding live in `ttt tmux create-session` and `ttt tmux restore`.
+  `ttt session rename` emits `cli.session.renamed` so `@ttt/tmux` renames its bound tmux session when enabled.
 - Session records and layouts live in the application store. `packages/core/src/sessions/session-record.ts` and
   `packages/tmux/src/layout.ts` parse, validate and serialize their JSONC text; runtime never reads old files.
 - Layouts: `packages/tmux/src/layout.ts` holds the schema and parser; `ttt tmux layout import|export` does the
@@ -251,7 +262,7 @@ and worker code bundle Drizzle. Generated Board SQL/snapshot assets ship under t
    committed result instead of sending again.
 3. The daemon scheduler owns notifications: it batches normal mail and pastes one summary line into the
    recipient's exact seat, or skips paste when a wait holds the mailbox. `--urgent` bypasses the quiet
-   gate. `read --gui` marks the pane so notifications are suppressed there.
+   gate. `ttt tmux quiet` marks `@ttt_gui` on the active pane so notifications are suppressed there (`--off` clears it).
 4. After a committed claim the CLI adopts the resolved identity, stamps `@ttt_agent` on its pane, then
    mirrors unread counts into `@ttt_unread` badges for every non-read-only command.
 5. A chat ID from `settings.chats` decides first: a bound chat is its teammate, with no tmux call; an

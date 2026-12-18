@@ -13,17 +13,24 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 - Remote access: an optional `remote` config section starts a WebSocket listener (`host`, `port`, required `token`,
   optional `tls.cert`/`tls.key` for `wss`). Clients connect with `TTT_REMOTE_URL` and `TTT_REMOTE_TOKEN`
   (Bearer auth). Without native TLS, keep it on loopback or behind a TLS proxy such as Traefik or Nginx.
-- The daemon publishes JSON events (`daemon.mail.sent`, `daemon.mail.read`, `daemon.delivery.*`) to `subscribe`
-  clients over either transport, optionally filtered by type.
-- Library subpaths for other Node programs: `@tasarren/ttt/client` (daemon client, transports, `subscribe`),
-  `@tasarren/ttt/events` (`EventBus`, envelope types) and `@tasarren/ttt/core` (shared types and contracts).
+- The daemon publishes 15 domain-pure JSON events (`daemon.started`, `daemon.stopping`, `daemon.mail.{sent,read,acked,cancelled}`,
+  `daemon.thread.updated`, `daemon.session.{created,renamed}`, `daemon.teammate.{joined,renamed,left}`,
+  `daemon.binding.released`, `daemon.delivery.{attempted,completed}`) to `subscribe` clients over either transport,
+  optionally filtered by type, with no secrets, routes, or pane details.
+- `ttt tmux quiet [--off]` marks `@ttt_gui` on the active pane to suppress paste notifications (replaces `ttt read --gui`).
+- `ttt tmux create-session NAME [--layout L] [--profile P] [--cwd DIR]` creates and binds a tmux session (replaces `ttt session create --tmux`).
+- Library subpaths for other Node programs: `@tasarren/ttt/client` (daemon client, transports, `subscribe` — zero `commander` and zero `zod`),
+  `@tasarren/ttt/events` (`EventBus`, envelope types) and `@tasarren/ttt/core` (shared types and contracts; zero `commander` and zero `zod` in root barrel).
 - The `ttt` skill follows the Agent Skills layout: a short `SKILL.md` for daily mail and guardrails, with
   `references/tmux.md` and `references/admin.md` loaded only when needed.
 
 ### Changed
 
 - `tmux.enabled` defaults to `"auto"` instead of `true`.
-- The source is split into nine internal packages; the published package and the `ttt` command are unchanged.
+- Module config sections (`tmux`, `harnesses`) use plugin-style static `configParsers` registered at composition roots, returning strictly JSON-serializable data so `config show` and `config validate` always validate them even when tmux is disabled.
+- `ttt session` now manages board sessions only (`create`, `rename`, `list`); `ttt session create --tmux` is replaced by `ttt tmux create-session`.
+- `ttt read --gui` is replaced by `ttt tmux quiet [--off]`.
+- The source is split into ten internal packages (adding `@ttt/cli-kit`); the published package and the `ttt` command are unchanged.
 - Command-line parsing uses `commander`. Unknown options and missing values exit 2 as before; error wording may differ.
 - `config.schema.json` describes the `remote` section and matches the daemon's checks: `remote.token` is required
   when `remote.enabled` is true, and `remote.tls` needs both `cert` and `key`.

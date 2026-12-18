@@ -23,6 +23,8 @@ ttt tmux press TARGET KEY                       # C-c interrupts
 ttt tmux wait TARGET --for PATTERN [--timeout SECONDS]
 ttt tmux create --window NAME|auto [--shell | --harness [NAME]]
 ttt tmux create --pane [NAME] [--in WINDOW]
+ttt tmux create-session NAME [--layout L] [--profile P] [--cwd DIR]
+ttt tmux quiet [--off]                          # suppress/allow paste notices on this pane
 ttt tmux close NAME | close --pane TARGET       ttt tmux respawn NAME [-- COMMAND]
 ttt tmux save NAME | restore NAME               ttt tmux layout list|import|export
 ttt tmux doctor [--json] [--strict]

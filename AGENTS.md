@@ -5,16 +5,20 @@ before changing a package.
 
 ## Ownership
 
-- Nine packages form an acyclic graph; nothing imports upward. `@ttt/events` has no internal deps;
-  `@ttt/core` (events) holds shared types, errors, args and module contracts; `@ttt/engine` owns the SQLite store,
-  schema, `migrations/`, backup/restore and JSON import; `@ttt/board` owns mailbox operations; `@ttt/daemon-client`
-  owns transports; `@ttt/daemon` is server only; `@ttt/harnesses` and `@ttt/tmux` are modules; `@ttt/cli` is the
-  composition root and the only bin. `docs/development.md` lists each package's dependencies.
-- Modules meet only through `@ttt/core` contracts (`TttModule`, `ModuleRegistry`, `CommandDef`) and the
-  `EventBus`. `@ttt/daemon` never imports `@ttt/tmux` or `@ttt/harnesses`; modules never import the daemon, board or
-  CLI. Hooks that return a result or take an `AbortSignal` are capabilities, not events.
+- Ten packages form an acyclic graph; nothing imports upward. `@ttt/events` has no internal deps;
+  `@ttt/core` holds pure shared types, errors, vocabularies, event maps, and module contracts (zero `commander`
+  and zero `zod` in its root barrel); `@ttt/cli-kit` holds Commander helpers and `CommandDef`/`CommandScope`/`CliModule`;
+  `@ttt/engine` owns the SQLite store, schema, `migrations/`, backup/restore, and JSON import; `@ttt/board` owns
+  mailbox operations; `@ttt/daemon-client` owns transports; `@ttt/daemon` is server only; `@ttt/harnesses` and
+  `@ttt/tmux` are modules; `@ttt/cli` is the composition root and the only bin. `docs/development.md` lists
+  each package's dependencies.
+- Modules meet only through `@ttt/core` contracts (`TttModule`, `ModuleRegistry` with `bindingProviders`,
+  `callerResolvers`, and `configParsers`), `@ttt/cli-kit` (`CliModule`, `CommandDef`), and the `EventBus`.
+  `@ttt/daemon` never imports `@ttt/tmux` or `@ttt/harnesses`; modules never import the daemon, board, or CLI.
+  Hooks that return a result or take an `AbortSignal` are capabilities, not events.
 - `@ttt/tmux` is optional (`tmux.enabled`: `true`, `false`, `"auto"`). Code outside it must work with it absent.
-- Application `process.env` reads live only in `packages/daemon/src/settings.ts`; application code
+  Static `configParsers` are registered at composition roots before checking `tmuxEnabled()`.
+- Application `process.env` reads live only in `packages/daemon/src/config/env.ts`; application code
   receives typed options. Tests and verification scripts may set isolated child-process environments.
 - One operation, one file. Split only on unrelated reasons to change; length is not a reason.
 - No forwarding layers, no `utils`/`helpers` buckets, no interface with a single implementation. The
