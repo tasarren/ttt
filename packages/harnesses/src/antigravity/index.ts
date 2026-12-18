@@ -5,16 +5,35 @@ import { dirname, join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { promisify } from "node:util"
 
-import { NAME_RE, RuntimeBindingKind, wakePath } from "@ttt/core"
-import type { SeatDescriptor, SeatProbe, Settings } from "@ttt/core"
+import { findNodeAtLocation, getNodeValue } from "jsonc-parser"
 
-import { TITLE_TIMEOUT_MS, WakeOutcome, chatTitle, routeField } from "./adapter.ts"
-import type { HarnessAdapter, TitleRequest, WakeRequest } from "./adapter.ts"
+import { NAME_RE, RuntimeBindingKind, wakePath } from "@ttt/core"
+import type { BindingRef, SeatDescriptor, Settings } from "@ttt/core"
+
+import { HOOK_TIMEOUT_SECONDS, TITLE_TIMEOUT_MS, WakeOutcome, chatTitle, routeField } from "../adapter.ts"
+import type {
+  HarnessAdapter,
+  HarnessSetupTarget,
+  SetupFileTarget,
+  TitleRequest,
+  WakeRequest,
+} from "../adapter.ts"
+import {
+  insertProperty,
+  invalidDocument,
+  parseDocument,
+  readDocument,
+  removeProperty,
+  writeDocument,
+} from "../setup-editor.ts"
 
 const execFileAsync = promisify(execFile)
 
 /** Longest agentapi error text copied into a refusal. */
 const ERROR_TEXT_LIMIT = 200
+
+const ANTIGRAVITY_HOOK_COMMAND = { type: "command", command: "ttt hook antigravity", timeout: HOOK_TIMEOUT_SECONDS }
+const ANTIGRAVITY_HOOK = JSON.stringify({ PreInvocation: [ANTIGRAVITY_HOOK_COMMAND], Stop: [ANTIGRAVITY_HOOK_COMMAND] })
 
 /**
  * The Antigravity wake route of this process's agy chat: `{file, agentapi}`, or null without an agy chat.
@@ -56,6 +75,24 @@ async function readServerRoute(file: string): Promise<{ address: string; token: 
   return { address, token }
 }
 
+async function editAntigravity(target: SetupFileTarget, remove: boolean): Promise<boolean> {
+  const text = await readDocument(target.path)
+  const tree = parseDocument(text, target)
+  if (tree.type !== "object") throw invalidDocument(target, "expected a JSON object")
+  const group = findNodeAtLocation(tree, ["ttt"])
+  if (remove) {
+    if (group === undefined) return false
+    await writeDocument(target.path, removeProperty(text, tree, "ttt"))
+    return true
+  }
+  if (group !== undefined && JSON.stringify(getNodeValue(group)) === ANTIGRAVITY_HOOK) return false
+  const next = group === undefined
+    ? insertProperty(text, tree, "ttt", ANTIGRAVITY_HOOK)
+    : text.slice(0, group.offset) + ANTIGRAVITY_HOOK + text.slice(group.offset + group.length)
+  await writeDocument(target.path, next)
+  return true
+}
+
 /**
  * Antigravity (`agy`): `agentapi send-message` against the chat's language server. A normal wake goes only to an
  * idle chat (its Stop hook leaves an `.idle` marker); a busy one is skipped and its Stop hook delivers instead.
@@ -64,6 +101,15 @@ export class AntigravityHarness implements HarnessAdapter {
   readonly kind = RuntimeBindingKind.Antigravity
   readonly carriesBodies = true
   private readonly presenceDir: string
+
+  readonly setupTarget: HarnessSetupTarget = {
+    userFolder: (paths) => join(paths.home, ".gemini"),
+    target: (project, paths) => ({
+      path: project ? join(paths.cwd, ".agents", "hooks.json") : join(paths.home, ".gemini", "config", "hooks.json"),
+      jsonc: false,
+    }),
+    edit: (target, remove) => editAntigravity(target, remove),
+  }
 
   constructor(presenceDir: string) {
     this.presenceDir = presenceDir
@@ -92,10 +138,14 @@ export class AntigravityHarness implements HarnessAdapter {
     return WakeOutcome.Accepted
   }
 
+  async discoverRoute(settings: Settings): Promise<Record<string, string> | null> {
+    return saveAntigravityRoute(settings)
+  }
+
   async title({ settings, chat, teammate, now }: TitleRequest): Promise<string | undefined> {
     const server = settings.antigravityServer
     if (server === null) return undefined
-    const oldTitle = this.storedTitle(settings.routeHomes.antigravityHome, chat)
+    const oldTitle = this.readTitle(settings.routeHomes.antigravityHome, chat)
     const title = chatTitle(teammate, oldTitle, now)
     if (title === undefined) return oldTitle
     const response = await fetch(`http://${server.address}/exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations`, {
@@ -108,11 +158,27 @@ export class AntigravityHarness implements HarnessAdapter {
     return response.ok ? title : oldTitle
   }
 
+  async storedTitle(settings: Settings, chat: string): Promise<string | undefined> {
+    const value = this.readTitle(settings.routeHomes.antigravityHome, chat)
+    return value === "" ? undefined : value
+  }
+
+  async onJoined(settings: Settings): Promise<void> {
+    await saveAntigravityRoute(settings)
+  }
+
+  async onLeft(settings: Settings, binding: BindingRef): Promise<void> {
+    if (binding.kind !== this.kind || !NAME_RE.test(binding.descriptor)) return
+    for (const suffix of ["route", "idle", "last"]) {
+      await rm(wakePath(settings.home, `antigravity-${binding.descriptor}.${suffix}`), { force: true })
+    }
+  }
+
   /**
    * Closed-seat sweep: true when `<presenceDir>/<chat>.lock` exists and `flock -n` takes it, so no agy process
    * still holds the chat. ponytail: Linux `flock`; a missing `flock` binary returns false (never releases).
    */
-  readonly seatProbe: SeatProbe = async(seat: SeatDescriptor): Promise<boolean> => {
+  readonly isGone = async(seat: SeatDescriptor): Promise<boolean> => {
     if (seat.kind !== RuntimeBindingKind.Antigravity) return false
     const lock = join(this.presenceDir, `${seat.descriptor}.lock`)
     if (!existsSync(lock)) return false
@@ -125,7 +191,7 @@ export class AntigravityHarness implements HarnessAdapter {
   }
 
   /** The chat's title from agy's summary database; "" before agy has written one. */
-  private storedTitle(antigravityHome: string, chat: string): string {
+  private readTitle(antigravityHome: string, chat: string): string {
     try {
       const database = new DatabaseSync(join(antigravityHome, "conversation_summaries.db"), { readOnly: true })
       try {
@@ -142,6 +208,6 @@ export class AntigravityHarness implements HarnessAdapter {
 }
 
 /** Kept for callers that only need the probe. */
-export function createAntigravitySeatProbe(presenceDir: string): SeatProbe {
-  return new AntigravityHarness(presenceDir).seatProbe
+export function createAntigravitySeatProbe(presenceDir: string): (seat: SeatDescriptor) => Promise<boolean> {
+  return new AntigravityHarness(presenceDir).isGone
 }

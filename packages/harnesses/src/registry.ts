@@ -1,8 +1,18 @@
 import { homedir } from "node:os"
 import { join } from "node:path"
 
-import { CliEvent, DeliveryMode, MessagePriority, errorMessage } from "@ttt/core"
+import type { CliModule } from "@ttt/cli-kit"
+import {
+  CliEvent,
+  DeliveryMode,
+  MessagePriority,
+  canonicalJson,
+  errorMessage,
+} from "@ttt/core"
 import type {
+  BindingProvider,
+  CallerEnv,
+  CallerResolver,
   ChatKind,
   CliEventMap,
   CommandContext,
@@ -12,20 +22,21 @@ import type {
   DeliveryWake,
   MessageViewV1,
   ModuleHost,
+  ResolvedCaller,
   RecheckedAttempt,
-  SeatProbe,
+  SeatDescriptor,
   Settings,
-  TttModule,
-  WakeDeliveryHandler,
 } from "@ttt/core"
 import type { EventBus } from "@ttt/events"
 
 import { WAKE_TIMEOUT_MS, WakeOutcome } from "./adapter.ts"
 import type { HarnessAdapter } from "./adapter.ts"
-import { AntigravityHarness, saveAntigravityRoute } from "./antigravity.ts"
-import { ClaudeHarness } from "./claude.ts"
-import { CodexHarness } from "./codex.ts"
-import { OpenCodeHarness } from "./opencode.ts"
+import { AntigravityHarness } from "./antigravity/index.ts"
+import { ClaudeHarness } from "./claude/index.ts"
+import { CodexHarness } from "./codex/index.ts"
+import { HookRunner } from "./hook.ts"
+import { OpenCodeHarness } from "./opencode/index.ts"
+import { parseHarnessesJson } from "./presets.ts"
 import { HarnessSetup } from "./setup.ts"
 import type { SetupPathResolver } from "./setup.ts"
 
@@ -38,7 +49,9 @@ const DEFAULT_PRESENCE_DIR = join(homedir(), ".gemini", "antigravity-cli", "pres
 
 /** A one-line notice when the recheck returned no message bodies. */
 function wakeNotice(recipient: string, rechecked: RecheckedAttempt): string {
-  const senders = rechecked.senders.map((sender) => (sender.count > 1 ? `${sender.name} (${sender.count})` : sender.name)).join(", ")
+  const senders = rechecked.senders
+    .map((sender) => (sender.count > 1 ? `${sender.name} (${sender.count})` : sender.name))
+    .join(", ")
   const urgentTag = rechecked.urgent ? " [URGENT]" : ""
   return `ttt${urgentTag}: ${rechecked.unreadTotal} unread for ${recipient} from ${senders}. Run: ttt read`
 }
@@ -62,20 +75,39 @@ function wakeMessages(messages: MessageViewV1[], unreadTotal: number): string {
   return remaining > 0 ? `${blocks}\n(${remaining} more unread; run ttt read)` : blocks
 }
 
+function parseRoute(route: string | null): Record<string, string> | null {
+  if (route === null) return null
+  try {
+    return JSON.parse(route) as Record<string, string>
+  } catch {
+    return null
+  }
+}
+
 /**
- * Root of the harness side: holds one adapter per native chat kind and dispatches wakes, join titles and the
- * closed-seat probe to them. One instance per daemon (wake failures are remembered per binding) or per CLI run.
+ * Root of the harness side: holds one adapter per native chat kind and dispatches wakes, route discovery,
+ * join/rename titles, cleanup, closed-seat probing, and CLI events to them.
  */
 export class HarnessRegistry {
   private readonly adapters: ReadonlyMap<ChatKind, HarnessAdapter>
-  private readonly antigravity: AntigravityHarness
+  readonly claude: ClaudeHarness
+  readonly codex: CodexHarness
+  readonly opencode: OpenCodeHarness
+  readonly antigravity: AntigravityHarness
   /** Last wake refusal per chat binding: REQ-38 logs a repeated failure once until a wake accepts again. */
   private readonly lastRefusal = new Map<string, string>()
 
   constructor(presenceDir = DEFAULT_PRESENCE_DIR) {
+    this.claude = new ClaudeHarness()
+    this.codex = new CodexHarness()
+    this.opencode = new OpenCodeHarness()
     this.antigravity = new AntigravityHarness(presenceDir)
-    const adapters: HarnessAdapter[] = [new ClaudeHarness(), new CodexHarness(), new OpenCodeHarness(), this.antigravity]
-    this.adapters = new Map(adapters.map((adapter) => [adapter.kind, adapter]))
+    const allAdapters: HarnessAdapter[] = [this.claude, this.codex, this.opencode, this.antigravity]
+    this.adapters = new Map(allAdapters.map((adapter) => [adapter.kind, adapter]))
+  }
+
+  allAdapters(): readonly HarnessAdapter[] {
+    return [...this.adapters.values()]
   }
 
   adapter(kind: string): HarnessAdapter | undefined {
@@ -83,8 +115,8 @@ export class HarnessRegistry {
   }
 
   /**
-   * Asks the chat's route to start or steer a turn with `text` (REQ-34, REQ-35). Resolves when the route
-   * accepted or busy-skipped; throws a message without password, token or body when it refused or was unavailable.
+   * Asks the chat's route to start or steer a turn with `text` (REQ-34, REQ-35).
+   * Resolves when accepted or busy-skipped; throws without secret/body when refused or unavailable.
    */
   async wake(wake: DeliveryWake, text: string, urgent: boolean, token: string, signal: AbortSignal): Promise<WakeOutcome> {
     const adapter = this.adapter(wake.kind)
@@ -92,7 +124,14 @@ export class HarnessRegistry {
     return adapter.wake({ wake, text, urgent, token, signal })
   }
 
-  /** Names the joined chat after its teammate and returns the chat's title (best effort, silent). */
+  /** Discovers a harness chat's non-secret wake route metadata, or null if unsupported/unavailable. */
+  async discoverRoute(harness: string, settings: Settings, chat: string): Promise<Record<string, string> | null> {
+    const adapter = this.adapter(harness)
+    if (adapter === undefined) return null
+    return adapter.discoverRoute(settings, chat)
+  }
+
+  /** Names the joined/renamed chat after its teammate and returns the chat's title (best effort, silent). */
   async title(
     settings: Settings,
     harness: string,
@@ -111,14 +150,87 @@ export class HarnessRegistry {
     }
   }
 
-  get seatProbe(): SeatProbe {
-    return this.antigravity.seatProbe
+  /** Antigravity closed-seat presence probe. */
+  readonly isGone = async(seat: SeatDescriptor): Promise<boolean> => {
+    return this.antigravity.isGone(seat)
   }
 
-  /** The daemon's wake capability: recheck the claim, wake the chat, then finish the attempt. */
-  readonly wakeDeliveryHandler: WakeDeliveryHandler = async(attempt, ctx) => {
+  /** Unified `BindingProvider` list (priority 1) for native harnesses. */
+  bindingProviders(): readonly BindingProvider[] {
+    return this.allAdapters().map((adapter): BindingProvider => ({
+      kind: adapter.kind,
+      priority: 1,
+      deliver: (attempt, ctx) => this.handleDelivery(attempt, ctx),
+      ...(adapter.kind === this.antigravity.kind ? { isGone: this.isGone } : {}),
+      discoverRoute: async(settings, chat) => {
+        const route = await adapter.discoverRoute(settings, chat)
+        return route === null ? null : canonicalJson(route)
+      },
+    }))
+  }
+
+  /**
+   * Resolves native chat identity from `CallerEnv.chats`.
+   * Returns a lightweight chat descriptor when a chat env var is present; never touches tmux.
+   */
+  readonly callerResolver: CallerResolver = async(env: CallerEnv, ctx: CommandContext): Promise<ResolvedCaller | null> => {
+    if (env.chats.length === 0) return null
+    const picked = env.chats[0]
+    if (picked === undefined) return null
+    return {
+      session: ctx.session,
+      senderName: ctx.senderName,
+      via: picked.harness,
+      claim: null,
+      actor: ctx.actor,
+    }
+  }
+
+  /**
+   * CLI subscribers:
+   * - `cli.chat.joined`: runs adapter `onJoined` cleanup/route persistence, titles the chat, and ALWAYS emits `cli.chat.titled`
+   *   (`title: string | undefined`) so `@ttt/tmux` applies pane labels in one deterministic place.
+   * - `cli.teammate.renamed`: updates the chat title for matching chat env vars and emits `cli.chat.titled`.
+   * - `cli.teammate.left`: cleans up native wake/title/route files for released bindings.
+   */
+  registerCliSubscribers(bus: EventBus<CliEventMap>, ctx: CommandContext): void {
+    bus.on(CliEvent.ChatJoined, async({ payload }) => {
+      const adapter = this.adapter(payload.kind)
+      await adapter?.onJoined?.(ctx.settings, payload.chat, payload.replacedBindings, payload.changed)
+      const route = parseRoute(payload.route)
+      const title = await this.title(ctx.settings, payload.kind, payload.chat, route, payload.actor.teammate)
+      bus.emit(CliEvent.ChatTitled, {
+        kind: payload.kind,
+        teammate: payload.actor.teammate,
+        title,
+      })
+    })
+
+    bus.on(CliEvent.TeammateRenamed, async({ payload }) => {
+      const activeChat = ctx.settings.chats[0]
+      if (activeChat === undefined) return
+      const route = await this.discoverRoute(activeChat.harness, ctx.settings, activeChat.chat)
+      const title = await this.title(ctx.settings, activeChat.harness, activeChat.chat, route, payload.actor.teammate)
+      bus.emit(CliEvent.ChatTitled, {
+        kind: activeChat.harness,
+        teammate: payload.actor.teammate,
+        title,
+      })
+    })
+
+    bus.on(CliEvent.TeammateLeft, async({ payload }) => {
+      for (const binding of payload.releasedBindings) {
+        const adapter = this.adapter(binding.kind)
+        await adapter?.onLeft?.(ctx.settings, binding)
+      }
+    })
+  }
+
+  private async handleDelivery(attempt: DeliveryAttempt, ctx: DeliveryHandlerContext): Promise<DeliveryResult> {
     const rechecked = await ctx.recheck()
-    if (rechecked === null || rechecked.wake === null || rechecked.refs.length === 0) return { op: "recheck", attempt: null }
+    if (rechecked === null || rechecked.wake === null || rechecked.refs.length === 0) {
+      return { op: "recheck", attempt: null }
+    }
     const wake = rechecked.wake
     const adapter = this.adapter(wake.kind)
     const text = rechecked.messages.length > 0
@@ -153,39 +265,32 @@ export class HarnessRegistry {
     if (attempt.descriptor !== null) return { op: "finish", completed: 0, retried: 0, dropped: 0 }
     return ctx.finish({ accepted: [], rest: DeliveryMode.Drop })
   }
-
-  /** CLI subscribers: after `ttt join`, save the agy route and title the chat. */
-  registerCliSubscribers(bus: EventBus<CliEventMap>, ctx: CommandContext): void {
-    bus.on(CliEvent.ChatJoined, async({ payload }) => {
-      const route = parseRoute(payload.route)
-      if (payload.harness === this.antigravity.kind) await saveAntigravityRoute(ctx.settings)
-      await this.title(ctx.settings, payload.harness, payload.chat, route, payload.actor.teammate)
-    })
-  }
 }
 
-function parseRoute(route: string | null): Record<string, string> | null {
-  if (route === null) return null
-  try {
-    return JSON.parse(route) as Record<string, string>
-  } catch {
-    return null
-  }
-}
-
-/** Creates the `@ttt/harnesses` `TttModule`: setup command, wake delivery, Antigravity seat probe, CLI subscribers. */
-export function createHarnessesModule(options: HarnessesModuleOptions = {}): TttModule {
+/**
+ * Creates the `@ttt/harnesses` `CliModule`:
+ * `setup` + `hook` commands, unified `bindingProviders` (priority 1), `callerResolver`,
+ * `configParsers["harnesses"]` (strict JSON `{ source, flags }` output), and CLI subscribers.
+ */
+export function createHarnessesModule(options: HarnessesModuleOptions = {}): CliModule {
   const registry = new HarnessRegistry(options.antigravityPresenceDir)
-  const setupCommand = new HarnessSetup(options.resolveSetupPaths).command
+  const setup = new HarnessSetup(options.resolveSetupPaths, registry.allAdapters())
+  const hookRunner = new HookRunner(registry, registry.claude)
+  const providers = registry.bindingProviders()
+  const configParsers = { harnesses: parseHarnessesJson }
+
   return {
     name: "harnesses",
-    commands: [setupCommand],
-    deliveryHandlers: { wake: registry.wakeDeliveryHandler },
-    seatProbe: registry.seatProbe,
+    commands: [setup.command, hookRunner.command],
+    bindingProviders: providers,
+    callerResolver: registry.callerResolver,
+    configParsers,
     register(host: ModuleHost): void {
-      host.registerCommand(setupCommand)
-      host.registerWakeDelivery(registry.wakeDeliveryHandler)
-      host.registerSeatProbe(registry.seatProbe)
+      for (const provider of providers) {
+        host.registerBindingProvider(provider)
+      }
+      host.registerCallerResolver(registry.callerResolver)
+      host.registerConfigParser("harnesses", parseHarnessesJson)
     },
     registerCliSubscribers(bus: EventBus<CliEventMap>, ctx: CommandContext): void {
       registry.registerCliSubscribers(bus, ctx)
@@ -193,5 +298,4 @@ export function createHarnessesModule(options: HarnessesModuleOptions = {}): Ttt
   }
 }
 
-export const harnessesModule: TttModule = createHarnessesModule()
-
+export const harnessesModule: CliModule = createHarnessesModule()
