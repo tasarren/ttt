@@ -3,15 +3,15 @@
 // notice the model sees came through its hook, plugin or native wake. Nothing is typed into a TUI except
 // the case prompts; idle wake types nothing at all.
 import { execFileSync } from "node:child_process"
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { route } from "./auth.ts"
 import { CASES, UNSUPPORTED } from "./cases.ts"
 import type { Case } from "./cases.ts"
-import { configure } from "./configs.ts"
-import { STOP } from "./harness.ts"
-import type { Harness } from "./harness.ts"
+import { configure, tttConfig } from "./configs.ts"
+import { HARNESS_OF, HARNESSES, PANE_NAME, STOP, setupTarget } from "./harness.ts"
+import type { Target } from "./harness.ts"
 import { append, line, progress } from "./log.ts"
 import { Failure, Pane, run } from "./pane.ts"
 import { DIR, HOOK_LOG, LOGS, SENDER, SESSION, WORK } from "./settings.ts"
@@ -21,8 +21,8 @@ const BOOT_LOG = join(LOGS, "lab.log")
 const SHIM_DIR = join(DIR.lab, "bin")
 const RESULT = { pass: "PASS", na: "n/a", fail: "FAIL" } as const
 
-function summary(harness: Harness, label: string, result: string): void {
-  append(SUMMARY, `${harness.padEnd(12)} ${label.padEnd(15)} ${result}\n`)
+function summary(target: Target, label: string, result: string): void {
+  append(SUMMARY, `${target.padEnd(20)} ${label.padEnd(15)} ${result}\n`)
 }
 
 /** A `ttt` first on PATH that logs each hook call with its output to HOOK_LOG, then behaves as the real one. */
@@ -61,10 +61,10 @@ async function boot(): Promise<NodeJS.ProcessEnv> {
 }
 
 async function runCase(pane: Pane, name: Case): Promise<boolean> {
-  pane.log = join(LOGS, pane.harness, `${name}.log`)
-  pane.scope = `${pane.harness} ${name}`
+  pane.log = join(LOGS, pane.target, `${name}.log`)
+  pane.scope = `${pane.target} ${name}`
   let result: string = RESULT.pass
-  if (UNSUPPORTED[pane.harness]?.includes(name)) result = RESULT.na
+  if (UNSUPPORTED[pane.target]?.includes(name)) result = RESULT.na
   else {
     const start = Date.now()
     pane.say("start")
@@ -79,28 +79,32 @@ async function runCase(pane: Pane, name: Case): Promise<boolean> {
     }
     pane.say(`${result.split(" ")[0]!} in ${Math.round((Date.now() - start) / 1_000)}s`)
   }
-  summary(pane.harness, name, result)
+  summary(pane.target, name, result)
   return !result.startsWith(RESULT.fail)
 }
 
 /** Ends the harness's pane, its shared background process and native wake, so the next harness starts clean. */
 async function cleanup(pane: Pane): Promise<void> {
-  pane.scope = pane.harness
+  pane.scope = pane.target
   pane.say("cleanup")
-  append(join(LOGS, pane.harness, "screen.txt"), await pane.capture(pane.id, "-1000"))
+  append(join(LOGS, pane.target, "screen.txt"), await pane.capture(pane.id, "-1000"))
   await pane.tmux("kill-pane", "-t", pane.id)
-  const stop = STOP[pane.harness]
+  const stop = STOP[pane.target]
   if (stop) await pane.run(stop[0]!, stop.slice(1))
   await pane.wake(false)
 }
 
-async function harnessRun(harness: Harness, sender: NodeJS.ProcessEnv): Promise<number> {
-  const using = route(harness)
-  progress(harness, `route ${using}`)
-  summary(harness, "route", using)
-  const name = harness.slice(0, 2).toUpperCase()
+async function targetRun(target: Target, sender: NodeJS.ProcessEnv): Promise<number> {
+  const using = route(HARNESS_OF[target])
+  progress(target, `route ${using}`)
+  summary(target, "route", using)
+  // Reset the global harness configs and project setup files a previous target's setup_remove case kept.
+  configure(WORK)
+  for (const harness of HARNESSES) rmSync(setupTarget(harness, WORK).path, { force: true })
+  tttConfig(false, target)
+  const name = PANE_NAME[target]
   const id = (await run(BOOT_LOG, "tmux", ["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", SESSION, "-n", name, "-c", WORK])).stdout.trim()
-  const pane = new Pane(harness, name, id, sender, BOOT_LOG)
+  const pane = new Pane(target, name, id, sender, BOOT_LOG)
   let failed = 0
   for (const name of Object.keys(CASES) as Case[]) {
     if (!await runCase(pane, name)) failed += 1
@@ -109,8 +113,8 @@ async function harnessRun(harness: Harness, sender: NodeJS.ProcessEnv): Promise<
   return failed
 }
 
-/** Runs every case for each harness; returns the failed count. */
-export async function lab(harnesses: readonly Harness[]): Promise<number> {
+/** Runs every case for each target; returns the failed count. */
+export async function lab(targets: readonly Target[]): Promise<number> {
   configure(WORK)
   const path = process.env["PATH"]
   shim()
@@ -118,7 +122,7 @@ export async function lab(harnesses: readonly Harness[]): Promise<number> {
   appendFileSync(SUMMARY, "")
   const sender = await boot()
   let failed = 0
-  for (const harness of harnesses) failed += await harnessRun(harness, sender)
+  for (const target of targets) failed += await targetRun(target, sender)
   // verify's uninstall check must not see the shim.
   process.env["PATH"] = path
   return failed

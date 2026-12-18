@@ -59,6 +59,8 @@ export type MessageViewV1 = {
   recipients: IdentityViewV1[]; timestamp: string; kind: MessageKind; priority: MessagePriority
   replyExpected: boolean; inReplyTo: string | null; subject: string | null; replaceKey: string | null
   expiresAt: string | null; body: BodyV1
+  /** v0.2.4 short IDs (`T20261217-4.3`, `T20261217-4`) and the thread name; absent in results retained before. */
+  ref?: string | null; threadRef?: string | null; threadName?: string | null
 }
 export type MessageHeaderV1 = Omit<MessageViewV1, "body"> & { preview: string; previewTruncated: boolean }
 export type ReceiptViewV1 = {
@@ -79,10 +81,16 @@ type MessageOptions = {
   actor: ActorRef; targets: ActorRef[]; body: string; priority: MessagePriority; replyExpected: boolean
   replaceKey: string | null; ttlSeconds: number | null; audit: AuditV1; wait?: SendWaitV1
 }
+/**
+ * Where a send/broadcast goes. Absent (every request before v0.2.4): a new thread. `reuse`: the newest open
+ * unnamed thread whose participants are exactly the actor and the targets, else a new one. A thread ID: that thread.
+ */
+type ThreadChoice = { thread?: string }
 type RequestInput =
-  | { op: "send"; input: MessageOptions & { subject: string | null } }
-  | { op: "broadcast"; input: MessageOptions & { subject: string | null; audience: "explicit" } }
-  | { op: "reply"; input: MessageOptions & { inReplyTo: string; audience: "sender" | "receiver" | "both" | "thread"; reopen?: boolean } }
+  | { op: "send"; input: MessageOptions & ThreadChoice & { subject: string | null } }
+  | { op: "broadcast"; input: MessageOptions & ThreadChoice & { subject: string | null; audience: "explicit" } }
+  /** `explicit`: targets the caller chose among the thread's participants. */
+  | { op: "reply"; input: MessageOptions & { inReplyTo: string; audience: "sender" | "receiver" | "both" | "thread" | "explicit"; reopen?: boolean } }
   | { op: "read"; input: { actor: ActorRef; max: number; latest: boolean; only: string[] | null; audit: AuditV1; waitId?: string } }
   | { op: "wait"; input: { actor: ActorRef; waitId: string; timeoutSeconds: number | null; policy: WaitPolicyV1 } }
   | { op: "wait-claim"; input: { actor: ActorRef; waitId: string } }
@@ -107,7 +115,7 @@ export type RequestV1 = RequestInput & {
 }
 export type BulkCursorV1<A = number | { storeSeq: number; position: number }> = { rootRequestId: string; upper: number; after: A }
 export type ThreadSummaryV1 = {
-  threadId: string; creatorSessionId: string | null; subject: string | null; state: "open" | "closed"
+  threadId: string; ref: string | null; creatorSessionId: string | null; subject: string | null; state: "open" | "closed"
   closedAt: string | null; closedBy: IdentityViewV1 | null; rootSender: IdentityViewV1 | null
 }
 type ResultData =
@@ -175,6 +183,13 @@ export function messageId(value: unknown): string {
   const result = text(value)
   if (!/^ttt-\d{8}-\d{6}-[0-9a-f]{8}$/.test(result)) fail(OperationCode.InvalidRequest, "invalid message ID")
   return result
+}
+/** A short thread (`T20261217-4`) or message (`T20261217-4.3`) ID. */
+export const SHORT_ID_RE = /^T\d{8}-\d+(?:\.\d+)?$/
+/** A message or thread ID a caller typed: the stored `ttt-...` form or the short form. */
+export function anyId(value: unknown): string {
+  const result = text(value)
+  return SHORT_ID_RE.test(result) ? result : messageId(result)
 }
 export function stamp(value: unknown): string {
   const result = text(value)
@@ -279,7 +294,8 @@ export function parseRequest(value: unknown): RequestV1 {
   switch (op) {
     case "send": case "reply": case "broadcast": {
       const fields = ["actor", "targets", "body", "priority", "replyExpected", "replaceKey", "ttlSeconds", "audit", ...optional(o["input"], "wait")]
-      const i = parseObject(o["input"], [...fields, ...(op === "reply" ? ["inReplyTo", "audience", ...optional(o["input"], "reopen")] : op === "broadcast" ? ["subject", "audience"] : ["subject"])])
+      const root = ["subject", ...optional(o["input"], "thread")]
+      const i = parseObject(o["input"], [...fields, ...(op === "reply" ? ["inReplyTo", "audience", ...optional(o["input"], "reopen")] : op === "broadcast" ? [...root, "audience"] : root)])
       const options: MessageOptions = {
         actor: actorRef(i["actor"]), targets: unique(array(i["targets"], actorRef), (target) => target.teammateId),
         body: normalized(i["body"], "body"), priority: choice(i["priority"], Object.values(MessagePriority)), replyExpected: boolean(i["replyExpected"]),
@@ -291,11 +307,13 @@ export function parseRequest(value: unknown): RequestV1 {
       }
       if (options.targets.length === 0 || options.targets.some((target) => target.teammateId === options.actor.teammateId)) fail(OperationCode.InvalidRequest, "empty or self audience")
       if (op === "reply") request = { ...common, op, input: { ...options, inReplyTo: messageId(i["inReplyTo"]),
-        audience: choice(i["audience"], ["sender", "receiver", "both", "thread"]), ...(Object.hasOwn(i, "reopen") ? { reopen: boolean(i["reopen"]) } : {}) } }
+        audience: choice(i["audience"], ["sender", "receiver", "both", "thread", "explicit"]), ...(Object.hasOwn(i, "reopen") ? { reopen: boolean(i["reopen"]) } : {}) } }
       else {
         const subject = nullable(i["subject"], (item) => normalized(item, "trim"))
-        if (op === "broadcast") request = { ...common, op, input: { ...options, subject, audience: choice(i["audience"], ["explicit"]) } }
-        else request = { ...common, op, input: { ...options, subject } }
+        const thread = Object.hasOwn(i, "thread") ? { thread: i["thread"] === "reuse" ? "reuse" : messageId(i["thread"]) } : {}
+        if (Object.hasOwn(i, "thread") && subject !== null) fail(OperationCode.InvalidRequest, "only a new thread takes a subject")
+        if (op === "broadcast") request = { ...common, op, input: { ...options, ...thread, subject, audience: choice(i["audience"], ["explicit"]) } }
+        else request = { ...common, op, input: { ...options, ...thread, subject } }
       }
       break
     }
@@ -367,7 +385,7 @@ export function parseRequest(value: unknown): RequestV1 {
       const action = choice((raw as Record<string, unknown>)["action"], ["title", "close", "reopen"])
       const i = parseObject(raw, ["actor", "threadId", "action", "title"])
       if (action !== "title" && i["title"] !== null) fail(OperationCode.InvalidRequest, "only a title update names a title")
-      request = { ...common, op, input: { actor: actorRef(i["actor"]), threadId: messageId(i["threadId"]), action,
+      request = { ...common, op, input: { actor: actorRef(i["actor"]), threadId: anyId(i["threadId"]), action,
         title: action === "title" ? normalized(i["title"], "trim") : null } }
       break
     }
@@ -389,7 +407,7 @@ export function parseRequest(value: unknown): RequestV1 {
       const selection = raw as Record<string, unknown>
       const kind = choice(selection["kind"], ["ids", "replace"])
       parseObject(selection, ["kind", kind === "ids" ? "messageIds" : "replaceKey"])
-      const selected = kind === "ids" ? { kind, messageIds: unique(array(selection["messageIds"], messageId), (id) => id) } : { kind, replaceKey: normalized(selection["replaceKey"], "key") }
+      const selected = kind === "ids" ? { kind, messageIds: unique(array(selection["messageIds"], anyId), (id) => id) } : { kind, replaceKey: normalized(selection["replaceKey"], "key") }
       if (selected.kind === "ids" && selected.messageIds.length === 0) fail(OperationCode.InvalidRequest)
       request = { ...common, op, input: { actor: actorRef(i["actor"]), selection: selected, audit: audit(i["audit"]), previousRequestId: nullable(i["previousRequestId"], uuid) } }
       break

@@ -78,11 +78,14 @@ test("ACC-49/50 ttt hook prints one bounded notice for the resolved caller only,
     }
     const quiet = await opencode([{ role: "user", content: [{ text: "hi" }] }])
     assert.deepEqual([quiet.system, quiet.messages], [[{ type: "text", text: "ttt: joined as Demo:O" }], [{ role: "user", content: [{ text: "hi" }] }]])
+    // Mid-turn, normal mail waits for the turn-end wake; only urgent mail adds a line.
     assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "b" }, "send", "Demo:O", "--", "to-o")).code, 0)
+    assert.deepEqual((await opencode([{ role: "user", content: [{ text: "hi" }] }])).messages, [{ role: "user", content: [{ text: "hi" }] }])
+    assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "b" }, "send", "Demo:O", "--urgent", "--", "now")).code, 0)
     const user = await opencode([{ role: "user", content: [{ text: "hi" }] }])
     const tool = await opencode([{ role: "assistant", content: [{ text: "calling" }] }])
     assert.deepEqual([user.system, tool.system], [quiet.system, quiet.system], "the system prompt stays byte-identical")
-    assert.match(user.messages[0]?.content[1]?.text ?? "", /^ttt: 1 unread for Demo:O\. Run: ttt read\n- thread /)
+    assert.match(user.messages[0]?.content[1]?.text ?? "", /^ttt: 2 unread for Demo:O\. Run: ttt read\n- thread /)
     assert.deepEqual(tool.messages.map((message) => [message.role, message.content.length]), [["assistant", 1], ["user", 1]], "never added to an assistant turn")
     const sent = await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "b" }, "send", "A:A", "--", "to-a")
     assert.equal(sent.code, 0, sent.stderr)
@@ -114,16 +117,19 @@ test("ACC-49/50 ttt hook prints one bounded notice for the resolved caller only,
     assert.ok(existsSync(idle))
     assert.deepEqual(await agy("PreInvocation"), {})
     assert.ok(!existsSync(idle))
-    // A new notice is injected once at any model call; injected steps stay in the chat, so no repeat.
-    assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "b" }, "send", "Demo:G", "--", "to-g")).code, 0)
-    assert.match(JSON.stringify(await agy("PreInvocation")), /^\{"injectSteps":\[\{"systemMessage":\{"systemMessage":"ttt: 1 unread for Demo:G\. Run: ttt read\\n- thread /)
-    assert.deepEqual(await agy("PreInvocation"), {})
-    assert.deepEqual(await agy("Stop"), {})
-    // Stop continues the turn once with a notice the chat has not seen.
-    assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "b" }, "send", "Demo:G", "--subject", "two", "--", "to-g")).code, 0)
-    const afterG = receipts()
+    // FYI mail never injects or continues; normal reply-needed mail stays out of the turn and Stop continues once.
+    const toG = async(...args: string[]) => { assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "b" }, "send", "Demo:G", ...args)).code, 0) }
+    await toG("--no-reply", "--", "fyi-g")
+    assert.deepEqual([await agy("PreInvocation"), await agy("Stop")], [{}, {}], "FYI alone stays silent")
+    await toG("--", "to-g")
+    assert.deepEqual(await agy("PreInvocation"), {}, "normal mail never mid-turn")
     assert.match(JSON.stringify(await agy("Stop")), /^\{"decision":"continue","reason":"ttt: 2 unread for Demo:G\./)
     assert.deepEqual(await agy("Stop"), {})
+    // Urgent mail is injected once at any model call; injected steps stay in the chat, so no repeat.
+    await toG("--urgent", "--", "now-g")
+    const afterG = receipts()
+    assert.match(JSON.stringify(await agy("PreInvocation")), /^\{"injectSteps":\[\{"systemMessage":\{"systemMessage":"ttt: 3 unread for Demo:G\. Run: ttt read\\n- thread /)
+    assert.deepEqual(await agy("PreInvocation"), {})
     assert.deepEqual(receipts(), afterG, "receipt-neutral")
     // An unjoined chat and a subagent (empty lastUserInput) get nothing.
     assert.deepEqual(await agy("PreInvocation", "sub", ""), {})
@@ -133,7 +139,7 @@ test("ACC-49/50 ttt hook prints one bounded notice for the resolved caller only,
     for (const input of ["{not json", ""]) assert.deepEqual(await hook(home, outside, "codex", input).then((r) => [r.code, r.stdout]), [0, ""])
     // ACC-50: Codex chat X, 300 unread threads, daemon stopped first.
     for (let n = 0; n < 300; n += 20) {
-      const runs = await Promise.all(Array.from({ length: 20 }, (_, i) => tttEnv(home, inPane, "send", "Demo:X", "--subject", `t${n + i}`, "--", "m")))
+      const runs = await Promise.all(Array.from({ length: 20 }, (_, i) => tttEnv(home, inPane, "thread", "new", `t${n + i}`, "--with", "Demo:X", "--", "m")))
       for (const run of runs) assert.equal(run.code, 0, run.stderr)
     }
     assert.equal((await ttt(home, "daemon", "stop")).code, 0)
@@ -160,9 +166,9 @@ test("ACC-49/50 ttt hook prints one bounded notice for the resolved caller only,
   }
 }, 180_000)
 
-test("ACC-64/70 Claude wake: the daemon writes the trigger, only the own hook's .fired accepts, replace and remove clean up", async() => {
+test("ACC-64/70 Claude wake: the daemon writes the trigger, only the own hook's .fired accepts and it reads the mail, replace and remove clean up", async() => {
   const home = await tempHome()
-  await writeFile(join(home, "config.json"), JSON.stringify({ notifySeconds: 1, tmux: { inputSettleMs: 0, postPasteMs: 10, enterPresses: 1, postSendMs: 10 } }))
+  await writeFile(join(home, "config.json"), JSON.stringify({ tmux: { inputSettleMs: 0, postPasteMs: 10, enterPresses: 1, postSendMs: 10 } }))
   const { pane, inPane } = await shellPane("K")
   const wake = join(home, "wake")
   const trigger = join(wake, "k1")
@@ -179,16 +185,15 @@ test("ACC-64/70 Claude wake: the daemon writes the trigger, only the own hook's 
     // A stale .fired from an earlier wake never counts: the daemon deletes it before it writes the trigger.
     await mkdir(wake, { recursive: true })
     await writeFile(`${trigger}.fired`, "stale\n")
-    assert.equal((await tttAs(home, "K:S", "send", "K:K", "--no-reply", "--", "m")).code, 0)
+    assert.equal((await tttAs(home, "K:S", "send", "K:K", "--", "wake-body")).code, 0)
     for (const deadline = Date.now() + 10_000; !existsSync(trigger) && Date.now() < deadline;) await sleep(50)
     assert.deepEqual([existsSync(trigger), existsSync(`${trigger}.fired`), receipt()], [true, false, "unread 0"])
     assert.deepEqual(await fire("k2", join(wake, "k2")), [0, "", ""], "another chat's trigger")
     assert.deepEqual(await fire("k2", trigger), [0, "", ""], "another chat seeing this trigger")
     const [code, stdout, stderr] = await fire("k1", trigger)
     assert.deepEqual([code, stdout, existsSync(`${trigger}.fired`)], [2, "", true])
-    assert.match(String(stderr), /^ttt: 1 unread for K:K\. Run: ttt read\n/)
-    for (const deadline = Date.now() + 10_000; receipt() !== "unread 1" && Date.now() < deadline;) await sleep(100)
-    assert.equal(receipt(), "unread 1", "accepted on .fired, never read")
+    assert.match(String(stderr), /wake-body/, "the mail in full, in the transcript")
+    assert.equal(receipt(), "read 0", "the wake hook read it")
     assert.doesNotMatch((await exec("tmux", ["-L", SOCKET, "capture-pane", "-p", "-t", pane])).stdout, /ttt:/, "no paste")
 
     assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "k2" }, "join", "K", "--name", "K", "--replace")).code, 0)
@@ -267,14 +272,14 @@ test("ACC-65 the sender's next prompt notice and inbox say once that no wake rea
     for (const [env, name] of [[s, "S"], [t, "T"], [{ ...outside, CODEX_THREAD_ID: "a1", CODEX_HOME: join(home, "none") }, "A"], [{ ...outside, CLAUDE_CODE_SESSION_ID: "k1" }, "K"]] as const) {
       assert.equal((await tttEnv(home, env, "join", "W", "--name", name)).code, 0)
     }
-    const m1 = (await tttEnv(home, s, "send", "A", "K", "--no-reply", "--", "m1")).stdout.match(/ttt-\S+/)?.[0]
-    const m2 = (await tttEnv(home, t, "send", "A", "--no-reply", "--", "m2")).stdout.match(/ttt-\S+/)?.[0]
+    const m1 = (await tttEnv(home, s, "send", "A", "K", "--", "m1")).stdout.match(/ttt-\S+|T\d{8}-[\d.]+/)?.[0]
+    const m2 = (await tttEnv(home, t, "send", "A", "--", "m2")).stdout.match(/ttt-\S+|T\d{8}-[\d.]+/)?.[0]
     // A valid 8,000-character name: its notice header shortens the label, and mail plus warnings stay in budget.
     const l = { ...outside, CODEX_THREAD_ID: "l1", CODEX_HOME: join(home, "none") }
     const long = "L".repeat(8000)
     assert.equal((await tttEnv(home, l, "join", "W", "--name", long)).code, 0)
-    assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "k1" }, "send", long, "--no-reply", "--", "to-l")).code, 0)
-    assert.equal((await tttEnv(home, l, "send", "A", "--no-reply", "--", "from-l")).code, 0)
+    assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "k1" }, "send", long, "--", "to-l")).code, 0)
+    assert.equal((await tttEnv(home, l, "send", "A", "--", "from-l")).code, 0)
     await sleep(11_000)
     const messages = sql(home, "select count(*) from messages")
     const prompt = async(): Promise<string> => (await hook(home, outside, "codex", JSON.stringify({ session_id: "s1" }))).stdout
@@ -303,8 +308,9 @@ test("ACC-72: Antigravity hook clears dedup when mail is wait-covered or read an
   try {
     assert.equal((await tttEnv(home, { ...outside, CODEX_THREAD_ID: "s1" }, "join", "G", "--name", "S")).code, 0)
     assert.equal((await tttEnv(home, agy, "join", "G", "--name", "G")).code, 0)
-    const m1 = (await tttEnv(home, { ...outside, CODEX_THREAD_ID: "s1" }, "send", "G", "--no-reply", "--", "hello")).stdout.match(/ttt-\S+/)?.[0] ?? ""
-    assert.ok(m1 !== "")
+    assert.equal((await tttEnv(home, { ...outside, CODEX_THREAD_ID: "s1" }, "send", "G", "--urgent", "--", "hello")).code, 0)
+    const m1 = sql(home, "select id from messages order by store_seq desc limit 1")[0] ?? ""
+    assert.ok(m1.startsWith("ttt-"))
     assert.ok("injectSteps" in await agyHook("PreInvocation"), "first hook injects unread notice")
     assert.deepEqual(await agyHook("PreInvocation"), {}, "repeat hook dedups unchanged notice")
     // Live thread wait hides m1 without reading it and clears .last so ending the wait exposes m1 again.

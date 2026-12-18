@@ -1,4 +1,5 @@
 import { eq, sql } from "drizzle-orm"
+import type { SQL } from "drizzle-orm"
 
 import type { BoardTransaction } from "../database.ts"
 import { ThreadState, threads } from "../schema.ts"
@@ -23,6 +24,7 @@ export type ThreadListInput = {
 
 export type ThreadListItemV1 = {
   threadId: string
+  ref: string | null
   creatorSessionId: string | null
   subject: string | null
   state: "open" | "closed"
@@ -48,7 +50,7 @@ const PARTICIPANT_LIMIT = 100
 type ThreadRow = {
   id: string; creator_session_id: string | null; subject: string | null; state: string
   closed_at: string | null; closed_by: string | null; root_sender_id: string | null
-  created_at: string; last_activity_at: string; message_count: number
+  created_at: string; last_activity_at: string; message_count: number; ref: string | null
 }
 
 function identityById(tx: BoardTransaction, id: string): IdentityViewV1 {
@@ -64,6 +66,7 @@ export function readThread(tx: BoardTransaction, id: string): ThreadSummaryV1 {
   if (row === undefined) fail(OperationCode.UnknownMessage)
   return {
     threadId: row.id,
+    ref: row.ref,
     creatorSessionId: row.creatorSessionId,
     subject: row.subject,
     state: choice(row.state, Object.values(ThreadState)),
@@ -74,7 +77,7 @@ export function readThread(tx: BoardTransaction, id: string): ThreadSummaryV1 {
 }
 
 /** Participation is derived: a sender or recipient of any committed message in the thread. */
-function isParticipant(tx: BoardTransaction, threadId: string, teammateId: string): boolean {
+export function isParticipant(tx: BoardTransaction, threadId: string, teammateId: string): boolean {
   return tx.get(sql`select 1 from messages m where m.thread_id = ${threadId}
     and (m.sender_id = ${teammateId} or exists (select 1 from message_recipients a where a.message_id = m.id and a.teammate_id = ${teammateId}))
     limit 1`) !== undefined
@@ -99,31 +102,34 @@ export function reopenForReply(tx: BoardTransaction, threadId: string, teammateI
 /** Idempotent title/close/reopen by any participant; the single writer orders it against replies. */
 export function updateThread(tx: BoardTransaction, input: { actor: ActorRef; threadId: string; action: "title" | "close" | "reopen"; title: string | null }, now: string): { thread: ThreadSummaryV1; changed: boolean } {
   const actor = identity(tx, input.actor)
-  const found = readThread(tx, input.threadId)
-  if (!isParticipant(tx, input.threadId, actor.teammateId)) fail(OperationCode.NotParticipant)
+  // A message ID names its thread.
+  const stored = storedId(tx, input.threadId) ?? fail(OperationCode.UnknownMessage)
+  const threadId = tx.get<{ id: string }>(sql`select thread_id as id from messages where id = ${stored}`)?.id ?? stored
+  const found = readThread(tx, threadId)
+  if (!isParticipant(tx, threadId, actor.teammateId)) fail(OperationCode.NotParticipant)
   let changed = false
   switch (input.action) {
     case "title":
       if (input.title === null) fail(OperationCode.InvalidRequest, "title is required")
       if (found.subject !== input.title) {
-        tx.update(threads).set({ subject: input.title }).where(eq(threads.id, input.threadId)).run()
+        tx.update(threads).set({ subject: input.title }).where(eq(threads.id, threadId)).run()
         changed = true
       }
       break
     case "close":
       if (found.state !== ThreadState.Closed) {
-        tx.update(threads).set({ state: ThreadState.Closed, closedAt: stamp(now), closedBy: actor.teammateId }).where(eq(threads.id, input.threadId)).run()
+        tx.update(threads).set({ state: ThreadState.Closed, closedAt: stamp(now), closedBy: actor.teammateId }).where(eq(threads.id, threadId)).run()
         changed = true
       }
       break
     case "reopen":
       if (found.state !== ThreadState.Open) {
-        tx.update(threads).set({ state: ThreadState.Open, closedAt: null, closedBy: null }).where(eq(threads.id, input.threadId)).run()
+        tx.update(threads).set({ state: ThreadState.Open, closedAt: null, closedBy: null }).where(eq(threads.id, threadId)).run()
         changed = true
       }
       break
   }
-  return { thread: readThread(tx, input.threadId), changed }
+  return { thread: readThread(tx, threadId), changed }
 }
 
 function teammateIdByName(tx: BoardTransaction, sessionId: string, name: string): string {
@@ -132,13 +138,68 @@ function teammateIdByName(tx: BoardTransaction, sessionId: string, name: string)
   return row.id
 }
 
-function participantsOf(tx: BoardTransaction, threadId: string): { participants: IdentityViewV1[]; truncated: boolean } {
-  const rows = tx.all<{ id: string }>(sql`select id from (select id, seq, pos, row_number() over (partition by id order by seq, pos) as occurrence from (
+/** Participant IDs in order of first appearance, without `except`, at most `limit`. */
+export function participantIds(tx: BoardTransaction, threadId: string, except: string | null, limit: number): string[] {
+  return tx.all<{ id: string }>(sql`select id from (select id, seq, pos, row_number() over (partition by id order by seq, pos) as occurrence from (
       select m.sender_id as id, m.store_seq as seq, -1 as pos from messages m where m.thread_id = ${threadId}
       union all select a.teammate_id as id, m.store_seq as seq, a.position as pos from messages m
       join message_recipients a on a.message_id = m.id where m.thread_id = ${threadId}))
-    where occurrence = 1 order by seq, pos limit ${PARTICIPANT_LIMIT + 1}`)
-  return { participants: rows.slice(0, PARTICIPANT_LIMIT).map((row) => identityById(tx, row.id)), truncated: rows.length > PARTICIPANT_LIMIT }
+    where occurrence = 1 and id is not ${except} order by seq, pos limit ${limit}`).map((row) => row.id)
+}
+
+function participantsOf(tx: BoardTransaction, threadId: string): { participants: IdentityViewV1[]; truncated: boolean } {
+  const rows = participantIds(tx, threadId, null, PARTICIPANT_LIMIT + 1)
+  return { participants: rows.slice(0, PARTICIPANT_LIMIT).map((id) => identityById(tx, id)), truncated: rows.length > PARTICIPANT_LIMIT }
+}
+
+/**
+ * The stored ID behind a typed one: `T20261217-4.3` (message), `T20261217-4` (thread) or a stored `ttt-...` ID,
+ * which is returned as is. Null when a short ID names nothing.
+ */
+export function storedId(tx: BoardTransaction, id: string): string | null {
+  const short = /^(T\d{8}-\d+)(?:\.(\d+))?$/.exec(id)
+  if (short === null) return id
+  const [, ref, seq] = short
+  const row = seq === undefined
+    ? tx.get<{ id: string }>(sql`select id from threads where ref = ${ref}`)
+    : tx.get<{ id: string }>(sql`select m.id from messages m join threads t on t.id = m.thread_id where t.ref = ${ref} and m.thread_seq = ${Number(seq)}`)
+  return row?.id ?? null
+}
+
+/** A reply is owed in the thread: a reply-expected message a recipient has not followed with any message there. */
+const OWED = (thread: SQL): SQL => sql`exists (select 1 from messages q join message_recipients a on a.message_id = q.id
+  where q.thread_id = ${thread} and q.reply_expected = 1
+  and not exists (select 1 from messages x where x.thread_id = q.thread_id and x.sender_id = a.teammate_id and x.store_seq > q.store_seq))`
+
+/**
+ * Threads close by themselves: open, no message for 24 h, no owed reply. Closed by the root sender; a thread
+ * without one stays open. Runs inside writer operations (send, reply, read).
+ * ponytail: up to 100 per call and a scan of open threads; add an activity column if open threads stay in thousands.
+ */
+export function closeIdleThreads(tx: BoardTransaction, now: string): void {
+  const cutoff = new Date(Date.parse(now) - 86_400_000).toISOString()
+  tx.run(sql`update threads set state = 'closed', closed_at = ${now}, closed_by = root_sender_id where id in (
+    select t.id from threads t where t.state = 'open' and t.root_sender_id is not null and t.created_at < ${cutoff}
+      and not exists (select 1 from messages m where m.thread_id = t.id and m.created_at >= ${cutoff})
+      and not ${OWED(sql`t.id`)} limit 100)`)
+}
+
+/**
+ * `ttt send` without a thread: the newest open unnamed thread whose participants are exactly the actor and
+ * `targets`. Null: open a new one.
+ */
+export function reusableThread(tx: BoardTransaction, actorId: string, targets: string[]): string | null {
+  const wanted = [...new Set([actorId, ...targets])]
+  const row = tx.get<{ id: string }>(sql`with mine as (
+      select thread_id as id from messages where sender_id = ${actorId}
+      union select m.thread_id from receipts r join messages m on m.id = r.message_id where r.recipient_id = ${actorId}),
+    candidates as (select t.id from threads t join mine on mine.id = t.id where t.state = 'open' and t.subject is null),
+    people as (select m.thread_id as thread, m.sender_id as id from messages m join candidates c on c.id = m.thread_id
+      union select m.thread_id, a.teammate_id from messages m join candidates c on c.id = m.thread_id join message_recipients a on a.message_id = m.id)
+    select p.thread as id from people p group by p.thread
+    having count(*) = ${wanted.length} and sum(p.id in (select value from json_each(${JSON.stringify(wanted)}))) = ${wanted.length}
+    order by (select max(store_seq) from messages where thread_id = p.thread) desc limit 1`)
+  return row?.id ?? null
 }
 
 function fallbackOf(tx: BoardTransaction, threadId: string): { text: string | null; truncated: boolean } {
@@ -167,14 +228,15 @@ export function listThreads(tx: BoardTransaction, input: ThreadListInput, now: s
   if (participantId !== null) filters.push(sql`exists (select 1 from messages pm where pm.thread_id = t.id
     and (pm.sender_id = ${participantId} or exists (select 1 from message_recipients pa where pa.message_id = pm.id and pa.teammate_id = ${participantId})))`)
   if (posterId !== null) filters.push(sql`t.root_sender_id = ${posterId}`)
-  const base = sql`select t.id, t.creator_session_id, t.subject, t.state, t.closed_at, t.closed_by, t.root_sender_id, t.created_at,
-    coalesce(max(m.created_at), t.created_at) as last_activity_at, count(m.id) as message_count
+  const base = sql`select t.id, t.ref, t.creator_session_id, t.subject, t.state, t.closed_at, t.closed_by, t.root_sender_id, t.created_at,
+    coalesce(max(m.created_at), t.created_at) as last_activity_at, count(m.id) as message_count, coalesce(max(m.reply_expected), 0) as asks
     from threads t left join messages m on m.thread_id = t.id
     where ${sql.join(filters, sql` and `)}
     group by t.id`
   const cutoff = new Date(Date.parse(now) - input.staleMinutes * 60_000).toISOString()
   const stateFilter = input.state === null ? sql`1`
-    : input.state === ThreadFilterState.Open ? sql`x.state = 'open'`
+    // A thread holding one no-reply message is not open work.
+    : input.state === ThreadFilterState.Open ? sql`x.state = 'open' and not (x.message_count = 1 and x.asks = 0)`
       : input.state === ThreadFilterState.Closed ? sql`x.state = 'closed'`
         : input.staleMinutes === 0 ? sql`0` : sql`x.state = 'open' and x.last_activity_at < ${cutoff}`
   const total = sequence(tx.get<{ total: number }>(sql`select count(*) as total from (${base}) x where ${stateFilter}`)?.total ?? 0)
@@ -185,6 +247,7 @@ export function listThreads(tx: BoardTransaction, input: ThreadListInput, now: s
     const fallback = row.subject === null ? fallbackOf(tx, row.id) : { text: null, truncated: false }
     items.push({
       threadId: row.id,
+      ref: row.ref,
       creatorSessionId: row.creator_session_id,
       subject: row.subject,
       state: choice(row.state, Object.values(ThreadState)),
@@ -211,10 +274,10 @@ export function listThreads(tx: BoardTransaction, input: ThreadListInput, now: s
 export function decodeThreadsData(value: unknown): ThreadsDataV1 {
   const d = parseObject(value, ["session", "threads", "remaining", "total"])
   const threads = unique(array(d["threads"], (item) => {
-    const o = parseObject(item, ["threadId", "creatorSessionId", "subject", "state", "closedAt", "closedBy", "rootSender",
+    const o = parseObject(item, ["threadId", "ref", "creatorSessionId", "subject", "state", "closedAt", "closedBy", "rootSender",
       "participants", "participantsTruncated", "lastActivityAt", "messages", "unread", "stale", "fallback", "fallbackTruncated"])
     return {
-      threadId: messageId(o["threadId"]), creatorSessionId: nullable(o["creatorSessionId"], uuid), subject: nullable(o["subject"], text),
+      threadId: messageId(o["threadId"]), ref: nullable(o["ref"], text), creatorSessionId: nullable(o["creatorSessionId"], uuid), subject: nullable(o["subject"], text),
       state: choice(o["state"], Object.values(ThreadState)), closedAt: nullable(o["closedAt"], stamp),
       closedBy: nullable(o["closedBy"], identityView), rootSender: nullable(o["rootSender"], identityView),
       participants: unique(array(o["participants"], identityView), (participant) => participant.teammateId),

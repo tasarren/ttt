@@ -7,13 +7,35 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 
 ### Changed
 
-- The OpenCode plugin keeps the system prompt stable: it holds one `ttt: joined as SESSION:NAME` line (or the join
-  reminder), and unread notices go at the end of the messages. Changing mail no longer invalidates the provider's
+- Short IDs: thread `T20261217-4` (UTC day, counter across the home), message `T20261217-4.3`. All output shows
+  them; every command also takes the old `ttt-...` IDs. Existing threads and messages get theirs on upgrade.
+- `ttt read`, wait results and `ttt thread` print one header per message,
+  `T20261217-4 cache work · Senior T20261217-4.3 · 23:37 (47s ago) · reply needed`, then the body, with `---`
+  between messages. Gone: the count line, `[1/2]`, the per-message reply command and `0 unread messages remain`.
+  The `open:` line shows thread names and is printed only when it changed since your last read.
+- `ttt thread` gains verbs: `thread new NAME --with A,B [--to A] -- MSG`, `thread T.M reply [--all | --to A,B]`,
+  `thread T send [--to A,B]`, `thread T add NAME`; `--name` is an alias of `--title`.
+- A plain `ttt send` posts to your newest open unnamed thread with exactly the same participants instead of
+  opening a new thread each time.
+- Threads close by themselves after 24 hours with no message and no owed reply. A thread holding one no-reply
+  message is not listed as open.
+
+- A chat wake (OpenCode, Codex, Antigravity, and the Claude `--wake` hook) carries a batch of due unread mail, formatted like `ttt read`, and marks it read. Large bodies may appear as
+  pointers to the thread. Pane pastes stay one line.
+- Normal FYI (`--no-reply`) mail does not wake or paste by itself; it can ride along with another wake.
+  `--urgent` can still wake the chat. FYI mail raises no sender warning.
+- Reply-needed mail wakes after a fixed quiet window (10 s after the newest message, at most 60 s after the first);
+  urgent mail still wakes at once. `notifySeconds`, `notifyOverrides`, `notifyCooldownSeconds` and
+  `notifyCooldownOverrides` are ignored; `ttt config validate` names them.
+- The OpenCode per-request notice and the Antigravity `PreInvocation` notice show mail only while urgent mail is
+  unread; agy's `Stop` hook continues a turn only for urgent or reply-needed mail.
+- Queued OpenCode wakes are no longer withdrawn.
+- `config.schema.json` ships with the package. Copy it beside `config.jsonc` and add
+  `"$schema": "./config.schema.json"` for offline editor hints and validation.
+- The OpenCode plugin keeps the system prompt stable: it holds one `ttt: joined as SESSION:NAME` line, and unread notices go at the end of the messages. Changing mail no longer invalidates the provider's
   prompt cache. Rerun `ttt setup opencode` to refresh the installed plugin copy.
 - `ttt thread ID` shows earlier messages as one header line each and only the newest message in full;
   `--full` shows the old complete output.
-- A repeated `ttt ack ID` prints `already acked ID` and changes nothing.
-- The open-thread hint after `ttt send` is shorter.
 - The `ttt` skill tells agents what a context compression summary must keep and how to recover.
 - The `ttt` skill tells agents to finish the current step before one batched `ttt read`, and to batch sends.
 - Inside tmux, pane borders read `15 | opencode | Senior @ chat title` for the chat shown in the pane and `15 | -`
@@ -31,8 +53,6 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 - Prompt hooks say nothing to a chat that has not joined: the per-prompt `ttt: this <harness> chat has not joined a
   teammate` reminder is gone. Agents join when their instructions or the owner ask them to.
 
-- `ttt read` ends with one `open:` line listing your five newest open threads in the session, so recovery after
-  a context compression needs no extra `ttt threads` call.
 - The README leads with cross-harness orchestration, adds a quick start without tmux, and restores
   the Ko-fi badge.
 - The `ttt` skill separates harness chats from tmux operations, documents pane input and explicit
@@ -66,6 +86,12 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
   the sender already has unread, unexpired mail to an overlapping recipient in an open thread (never emitted
   for `reply`, `--urgent`, `--replace`, unregistered callers, or replays; stdout and retained results stay
   unchanged). Prepared prerelease candidate `0.2.4-rc.1`.
+
+### Removed
+
+- `ttt ack` and `ttt ack --all`: no-reply mail is settled once read.
+- Top-level `ttt reply` (prints a usage error naming `ttt thread ID.M reply`), `send --replace KEY`,
+  `cancel --replace KEY`, `send --subject` (use `thread new`) and the open-thread hint after `ttt send`.
 
 ### Fixed
 

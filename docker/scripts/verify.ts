@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process"
 import { appendFileSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
-import { COMMAND, HARNESSES } from "./harness.ts"
+import { COMMAND, TARGETS } from "./harness.ts"
 import { lab, SUMMARY } from "./lab.ts"
 import { line, progress, redact } from "./log.ts"
 import { DIR, wanted } from "./settings.ts"
@@ -12,7 +12,7 @@ const PACKAGE = "@tasarren/ttt"
 const TARBALL_PREFIX = "tasarren-ttt-"
 const TOOLS: readonly (readonly [string, string])[] = [
   ["node", "--version"], ["pnpm", "--version"], ["tmux", "-V"],
-  ...HARNESSES.map((harness) => [COMMAND[harness][0]!, "--version"] as const),
+  ...[...new Set(TARGETS.map((target) => COMMAND[target][0]!))].map((bin) => [bin, "--version"] as const),
 ]
 
 function sh(command: string, ...args: string[]): string {

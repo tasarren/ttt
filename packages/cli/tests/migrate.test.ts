@@ -70,9 +70,8 @@ test("ACC-28/29/30 through ttt migrate: dry run, import, refusals, interruption,
     assert.equal(sent.code, 0, sent.stderr)
     const read = await tttAs(home, "Work:B", "read")
     assert.match(read.stdout, /still unread[\s\S]*after import/)
-    const [latest] = rows(home, "select id from messages where body = 'after import'") as { id: string }[]
-    assert.equal((await tttAs(home, "Work:B", "ack", latest?.id ?? "")).code, 0)
-    assert.deepEqual(rows(home, "select r.state from receipts r join messages m on m.id = r.message_id where m.body = 'after import'"), [{ state: "acked" }])
+    assert.deepEqual(rows(home, "select r.state from receipts r join messages m on m.id = r.message_id where m.body = 'after import'"), [{ state: "read" }])
+    assert.deepEqual(rows(home, "select count(*) as n from threads where ref is null"), [{ n: 0 }], "imported threads get short IDs")
 
     // A newer daemon write blocks force; a running daemon blocks migrate entirely.
     assert.match((await ttt(home, "migrate", "--force")).stderr, /stop the daemon before migrating/)

@@ -37,7 +37,8 @@ async function run(argv: string[], binPath: string): Promise<void> {
     const [home, mode] = args
     if (args.length !== 2 || !home?.startsWith("/") || mode !== "show" && mode !== "validate") throw new CliError("invalid internal config arguments", 2)
     const loaded = await loadDaemonConfig(home)
-    process.stdout.write(mode === "validate" ? "Configuration valid.\n"
+    const deprecated = loaded.deprecated.length === 0 ? "" : `ttt: ignored retired settings ${loaded.deprecated.join(", ")}: normal mail now wakes at turn end; remove them\n`
+    process.stdout.write(mode === "validate" ? `Configuration valid.\n${deprecated}`
       : `${JSON.stringify({ source: "disk", home: loaded.home, file: loaded.file, configRevision: loaded.configRevision, ...loaded.serialized }, null, 2)}\n`)
     return
   }

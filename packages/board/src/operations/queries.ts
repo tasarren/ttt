@@ -3,20 +3,20 @@ import type { SQL } from "drizzle-orm"
 import type { BoardTransaction } from "../database.ts"
 import { ReceiptState } from "../model.ts"
 import {
-  OperationCode, REQUEST_LIMIT, RESULT_LIMIT, actorRef, array, boolean, canonicalJson, choice, fail,
+  OperationCode, REQUEST_LIMIT, RESULT_LIMIT, actorRef, anyId, array, boolean, canonicalJson, choice, fail,
   messageId, nameText, nullable, parseJson, parseObject, sequence, stamp, text, unique, uuid,
 } from "./boundary.ts"
 import type { ActorRef, IdentityViewV1, MessageHeaderV1, MessageViewV1, PageKeyV1, ReceiptViewV1 } from "./boundary.ts"
 import { before, chronological, decodeThreadSummary, identityView, key, message, messageHeader, receipt as receiptView } from "./results.ts"
 import { decodeNotices, eligibleReceipt, notices, parseNotices } from "./notices.ts"
 import type { NoticesData, NoticesInput } from "./notices.ts"
-import { decodeThreadsData, listThreads, readThread, ThreadFilterState } from "./threads.ts"
+import { decodeThreadsData, listThreads, readThread, storedId, ThreadFilterState } from "./threads.ts"
 import type { ThreadsDataV1 } from "./threads.ts"
 import { required } from "./waits.ts"
 import type { WaitContext } from "./waits.ts"
 import { bodyReferences, fitResult, fitsResult, identity, messageView, receiptView as storedReceipt } from "./views.ts"
 
-const QueryName = { Peek: "peek", Inbox: "inbox", Status: "status", Thread: "thread", Threads: "threads", Notices: "notices", Directory: "directory", AckCheck: "ack-check", Overlap: "overlap", LastChat: "last-chat" } as const
+const QueryName = { Peek: "peek", Inbox: "inbox", Status: "status", Thread: "thread", Threads: "threads", Notices: "notices", Directory: "directory", LastChat: "last-chat" } as const
 type QueryName = (typeof QueryName)[keyof typeof QueryName]
 /** Receipt-neutral identity directory: names and IDs only, never a body or a receipt transition. */
 type DirectorySessionV1 = { id: string; name: string; key: string }
@@ -31,13 +31,12 @@ export type DirectoryDataV1 = {
 type QueryInput =
   | { op: "peek"; input: { actor: ActorRef; max: number; latest: boolean; only: string[] | null; from: ActorRef | null; headersOnly: boolean; after: PageKeyV1 | null } }
   | { op: "inbox"; input: { actor: ActorRef } }
+  /** `messageId` and the thread query's ID take the stored `ttt-...` form or the short form (`T20261217-4.3`). */
   | { op: "status"; input: { messageId: string; max: number; afterPosition: number | null } }
   | { op: "thread"; input: { messageId: string; max: number; headersOnly: boolean; after: PageKeyV1 | null } }
   | { op: "threads"; input: { actor: ActorRef; session: string; state: ThreadFilterState | null; participant: string | null; poster: string | null; max: number; staleMinutes: number } }
   | { op: "notices"; input: NoticesInput }
   | { op: "directory"; input: { session: string | null } }
-  | { op: "ack-check"; input: { actor: ActorRef; messageId: string } }
-  | { op: "overlap"; input: { actor: ActorRef; targets: ActorRef[] } }
   | { op: "last-chat"; input: { kind: string; descriptor: string } }
 export type QueryV1 = QueryInput & { v: 1; queryVersion: 1; callId: string; incarnation: string }
 type PeekItem = { message: MessageViewV1 | MessageHeaderV1; receipt: ReceiptViewV1 }
@@ -46,14 +45,10 @@ type ObservedData =
   | { op: "peek"; data: { actor: IdentityViewV1; items: PeekItem[]; unread: number; matching: number; remaining: number; cancelled: number; next: PageKeyV1 | null } }
   | { op: "inbox"; data: { actor: IdentityViewV1; counts: Record<ReceiptState, number>; eligibleUnread: number } }
   | { op: "status"; data: { message: MessageHeaderV1; receipts: StatusItem[]; remaining: number; nextPosition: number | null } }
-  | { op: "thread"; data: { threadId: string; creatorSessionId: string | null; subject: string | null; state: "open" | "closed"; closedAt: string | null; closedBy: IdentityViewV1 | null; rootSender: IdentityViewV1 | null; messages: (MessageViewV1 | MessageHeaderV1)[]; remaining: number; next: PageKeyV1 | null } }
+  | { op: "thread"; data: { threadId: string; ref: string | null; creatorSessionId: string | null; subject: string | null; state: "open" | "closed"; closedAt: string | null; closedBy: IdentityViewV1 | null; rootSender: IdentityViewV1 | null; messages: (MessageViewV1 | MessageHeaderV1)[]; remaining: number; next: PageKeyV1 | null } }
   | { op: "threads"; data: ThreadsDataV1 }
   | { op: "notices"; data: NoticesData }
   | { op: "directory"; data: DirectoryDataV1 }
-  /** `owed`: the actor holds an ackable receipt for a reply-expected message it has not answered. */
-  | { op: "ack-check"; data: { actor: IdentityViewV1; messageId: string; sender: IdentityViewV1; owed: boolean } }
-  /** Newest open thread where `actor` still has an unread, unexpired receipt to any of `targets`. */
-  | { op: "overlap"; data: { threadId: string | null } }
   /**
    * The chat's teammate: its active one (`active`), else the one it had while that teammate is `offline` (not
    * `left`) and this chat is still its newest chat binding. Null: the chat is outside ttt (never joined, the
@@ -90,14 +85,14 @@ export function parseQuery(value: unknown): QueryV1 {
     }
     case QueryName.Status: {
       const i = parseObject(o["input"], ["messageId", "max", "afterPosition"])
-      query = { ...common, op, input: { messageId: messageId(i["messageId"]), max: sequence(i["max"], 1, 1000), afterPosition: nullable(i["afterPosition"], sequence) } }
+      query = { ...common, op, input: { messageId: anyId(i["messageId"]), max: sequence(i["max"], 1, 1000), afterPosition: nullable(i["afterPosition"], sequence) } }
       break
     }
     case QueryName.Thread: {
       const i = parseObject(o["input"], ["messageId", "max", "headersOnly", "after"])
       const after = nullable(i["after"], pageKey)
       if (after !== null && after.seq !== 0) fail(OperationCode.InvalidRequest, "thread cursor sequence must be zero")
-      query = { ...common, op, input: { messageId: messageId(i["messageId"]), max: sequence(i["max"], 1, 1000), headersOnly: boolean(i["headersOnly"]), after } }
+      query = { ...common, op, input: { messageId: anyId(i["messageId"]), max: sequence(i["max"], 1, 1000), headersOnly: boolean(i["headersOnly"]), after } }
       break
     }
     case QueryName.Threads: {
@@ -116,18 +111,6 @@ export function parseQuery(value: unknown): QueryV1 {
     case QueryName.Directory: {
       const i = parseObject(o["input"], ["session"])
       query = { ...common, op, input: { session: nullable(i["session"], nameText) } }
-      break
-    }
-    case QueryName.AckCheck: {
-      const i = parseObject(o["input"], ["actor", "messageId"])
-      query = { ...common, op, input: { actor: actorRef(i["actor"]), messageId: messageId(i["messageId"]) } }
-      break
-    }
-    case QueryName.Overlap: {
-      const i = parseObject(o["input"], ["actor", "targets"])
-      const targets = unique(array(i["targets"], actorRef), (ref) => ref.teammateId)
-      if (targets.length === 0) fail(OperationCode.InvalidRequest, "overlap requires at least one target")
-      query = { ...common, op, input: { actor: actorRef(i["actor"]), targets } }
       break
     }
     case QueryName.LastChat: {
@@ -205,7 +188,7 @@ export function decodeObserved(value: unknown, query: QueryV1): ObservedResultV1
     case QueryName.Status: {
       const d = parseObject(o["data"], ["message", "receipts", "remaining", "nextPosition"])
       const header = messageHeader(d["message"])
-      if (header.messageId !== query.input.messageId) fail(OperationCode.InvalidRequest, "result message differs from query")
+      if (header.messageId !== query.input.messageId && header.ref !== query.input.messageId) fail(OperationCode.InvalidRequest, "result message differs from query")
       const receipts = unique(array(d["receipts"], (v) => {
         const item = parseObject(v, ["position", "recipient", "receipt"])
         const recipient = identityView(item["recipient"])
@@ -230,10 +213,10 @@ export function decodeObserved(value: unknown, query: QueryV1): ObservedResultV1
       break
     }
     case QueryName.Thread: {
-      const d = parseObject(o["data"], ["threadId", "creatorSessionId", "subject", "state", "closedAt", "closedBy", "rootSender", "messages", "remaining", "next"])
+      const d = parseObject(o["data"], ["threadId", "ref", "creatorSessionId", "subject", "state", "closedAt", "closedBy", "rootSender", "messages", "remaining", "next"])
       const messages = unique(array(d["messages"], view(query.input.headersOnly)), (item) => item.messageId)
       if (messages.length > query.input.max) fail(OperationCode.InvalidRequest, "too many messages")
-      const summary = decodeThreadSummary({ threadId: d["threadId"], creatorSessionId: d["creatorSessionId"], subject: d["subject"],
+      const summary = decodeThreadSummary({ threadId: d["threadId"], ref: d["ref"], creatorSessionId: d["creatorSessionId"], subject: d["subject"],
         state: d["state"], closedAt: d["closedAt"], closedBy: d["closedBy"], rootSender: d["rootSender"] })
       const data = { ...summary, messages, remaining: sequence(d["remaining"]), next: nullable(d["next"], pageKey) }
       if (messages.some((item) => item.threadId !== data.threadId || item.creatorSessionId !== data.creatorSessionId)) fail(OperationCode.InvalidRequest, "message outside the thread")
@@ -282,18 +265,6 @@ export function decodeObserved(value: unknown, query: QueryV1): ObservedResultV1
       result = { queryVersion: 1, op: query.op, kind, data: { sessions, teammates, bindings, unread } }
       break
     }
-    case QueryName.AckCheck: {
-      const d = parseObject(o["data"], ["actor", "messageId", "sender", "owed"])
-      if (messageId(d["messageId"]) !== query.input.messageId) fail(OperationCode.InvalidRequest, "result message differs from query")
-      result = { queryVersion: 1, op: query.op, kind, data: { actor: actorOf(d["actor"], query.input.actor), messageId: query.input.messageId,
-        sender: identityView(d["sender"]), owed: boolean(d["owed"]) } }
-      break
-    }
-    case QueryName.Overlap: {
-      const d = parseObject(o["data"], ["threadId"])
-      result = { queryVersion: 1, op: query.op, kind, data: { threadId: nullable(d["threadId"], messageId) } }
-      break
-    }
     case QueryName.LastChat: {
       const d = parseObject(o["data"], ["teammate", "active"])
       result = { queryVersion: 1, op: query.op, kind, data: { teammate: nullable(d["teammate"], identityView), active: boolean(d["active"]) } }
@@ -329,8 +300,6 @@ export function querySnapshot(tx: BoardTransaction, query: QueryV1, now: string,
       return output
     }
     case QueryName.Directory: return directory(tx, query, now)
-    case QueryName.AckCheck: return ackCheck(tx, query, now)
-    case QueryName.Overlap: return overlap(tx, query, now)
     case QueryName.LastChat: return lastChat(tx, query)
   }
 }
@@ -345,45 +314,6 @@ function lastChat(tx: BoardTransaction, query: Extract<QueryV1, { op: "last-chat
       and not exists (select 1 from runtime_bindings n where n.teammate_id = b.teammate_id and n.kind <> 'tmux' and n.created_at > b.created_at))`)
   const output: ObservedResultV1 = { queryVersion: 1, op: QueryName.LastChat, kind: "snapshot", data: {
     teammate: row === undefined ? null : identity(tx, { sessionId: row.session_id, teammateId: row.teammate_id }), active: row?.active === 1 } }
-  fitResult(output, query.incarnation, null)
-  return output
-}
-
-/** Receipts that `ack` and `ack --all` may still change: read, or unread and not expired. */
-export function ackable(now: string): SQL {
-  return sql`(r.state='read' or (r.state='unread' and (m.expires_at is null or m.expires_at>${now})))`
-}
-
-/** A reply-expected message that `actorId` has not answered; an ack never answers it. */
-export function owesReply(actorId: string): SQL {
-  return sql`(m.reply_expected=1 and not exists(select 1 from messages x where x.in_reply_to=m.id and x.sender_id=${actorId}))`
-}
-
-function ackCheck(tx: BoardTransaction, query: Extract<QueryV1, { op: "ack-check" }>, now: string): ObservedResultV1 {
-  const input = query.input
-  const actor = identity(tx, input.actor)
-  const sender = tx.get<{ teammate_id: string; session_id: string }>(sql`select t.id as teammate_id, t.session_id from messages m
-    join teammates t on t.id = m.sender_id where m.id = ${input.messageId}`)
-  if (sender === undefined) fail(OperationCode.UnknownMessage)
-  const owed = tx.get(sql`select 1 from receipts r join messages m on m.id = r.message_id
-    where m.id = ${input.messageId} and r.recipient_id = ${actor.teammateId} and ${ackable(now)} and ${owesReply(actor.teammateId)}`) !== undefined
-  const output: ObservedResultV1 = { queryVersion: 1, op: QueryName.AckCheck, kind: "snapshot", data: {
-    actor, messageId: input.messageId, sender: identity(tx, { sessionId: sender.session_id, teammateId: sender.teammate_id }), owed } }
-  fitResult(output, query.incarnation, null)
-  return output
-}
-
-/** Receipt-neutral lookup of the sender's newest open thread with unread, unexpired mail to any resolved target (REQ-46). */
-function overlap(tx: BoardTransaction, query: Extract<QueryV1, { op: "overlap" }>, now: string): ObservedResultV1 {
-  const actor = identity(tx, query.input.actor)
-  const targetIds = query.input.targets.map((target) => identity(tx, target).teammateId)
-  const found = tx.get<{ thread_id: string }>(sql`select m.thread_id from receipts r
-    join messages m on m.id = r.message_id join threads t on t.id = m.thread_id
-    where t.state = 'open' and m.sender_id = ${actor.teammateId}
-      and r.recipient_id in (select value from json_each(${JSON.stringify(targetIds)}))
-      and r.state = 'unread' and (m.expires_at is null or m.expires_at > ${now})
-    order by m.created_at desc, m.store_seq desc, m.id desc limit 1`)
-  const output: ObservedResultV1 = { queryVersion: 1, op: QueryName.Overlap, kind: "snapshot", data: { threadId: found?.thread_id ?? null } }
   fitResult(output, query.incarnation, null)
   return output
 }
@@ -511,7 +441,7 @@ function inbox(tx: BoardTransaction, query: Extract<QueryV1, { op: "inbox" }>, n
 }
 
 function status(tx: BoardTransaction, query: Extract<QueryV1, { op: "status" }>): ObservedResultV1 {
-  const input = query.input
+  const input = { ...query.input, messageId: storedId(tx, query.input.messageId) ?? fail(OperationCode.UnknownMessage) }
   const message = messageView(tx, input.messageId, { header: true })
   if (input.afterPosition !== null && tx.get(sql`select position from message_recipients
     where message_id = ${input.messageId} and position = ${input.afterPosition}`) === undefined) {
@@ -541,8 +471,9 @@ function status(tx: BoardTransaction, query: Extract<QueryV1, { op: "status" }>)
 
 function thread(tx: BoardTransaction, query: Extract<QueryV1, { op: "thread" }>): ObservedResultV1 {
   const input = query.input
+  const id = storedId(tx, input.messageId)
   const root = tx.get<{ id: string }>(sql`select id from threads
-    where id = coalesce((select thread_id from messages where id = ${input.messageId}), ${input.messageId})`)
+    where id = coalesce((select thread_id from messages where id = ${id}), ${id})`)
   if (root === undefined) fail(OperationCode.UnknownMessage)
   const summary = readThread(tx, root.id)
   if (input.after !== null && tx.get(sql`select id from messages where id = ${input.after.messageId}

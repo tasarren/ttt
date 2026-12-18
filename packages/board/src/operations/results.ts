@@ -1,6 +1,6 @@
 import { MessageKind, MessagePriority, ReceiptState } from "../model.ts"
 import {
-  BULK_LIMIT, OperationCode, OperationError, actorRef, array, audit, boolean, canonicalJson, choice, digest, fail,
+  BULK_LIMIT, OperationCode, OperationError, actorRef, anyId, array, audit, boolean, canonicalJson, choice, digest, fail,
   messageId, nullable, optional, parseJson, parseObject, sequence, stamp, text, unique, uuid,
 } from "./boundary.ts"
 import type { BodyV1, BulkCursorV1, IdentityViewV1, MessageHeaderV1, MessageViewV1, PageKeyV1, ReceiptViewV1, RequestV1, RetainedResultV1, SessionViewV1, ThreadSummaryV1, WaitDeadlineV1 } from "./boundary.ts"
@@ -31,8 +31,15 @@ function bodyView(value: unknown): BodyV1 {
 
 const MESSAGE_FIELDS = ["messageId", "threadId", "creatorSessionId", "sender", "recipients", "timestamp", "kind", "priority", "replyExpected", "inReplyTo", "subject", "replaceKey", "expiresAt"] as const
 
+/** The v0.2.4 short-ID fields: all three or none (results retained before). */
+function shortFields(value: unknown): string[] {
+  return optional(value, "ref").length === 0 ? [] : ["ref", "threadRef", "threadName"]
+}
+
 function messageFields(o: Record<string, unknown>): Omit<MessageViewV1, "body"> {
+  const short = Object.hasOwn(o, "ref") ? { ref: nullable(o["ref"], text), threadRef: nullable(o["threadRef"], text), threadName: nullable(o["threadName"], text) } : {}
   return {
+    ...short,
     messageId: messageId(o["messageId"]), threadId: messageId(o["threadId"]), creatorSessionId: nullable(o["creatorSessionId"], uuid),
     sender: identityView(o["sender"]), recipients: unique(array(o["recipients"], identityView), (i) => i.teammateId), timestamp: stamp(o["timestamp"]),
     kind: choice(o["kind"], Object.values(MessageKind)), priority: choice(o["priority"], Object.values(MessagePriority)), replyExpected: boolean(o["replyExpected"]),
@@ -42,21 +49,21 @@ function messageFields(o: Record<string, unknown>): Omit<MessageViewV1, "body"> 
 }
 
 export function message(value: unknown): MessageViewV1 {
-  const o = parseObject(value, [...MESSAGE_FIELDS, "body"])
+  const o = parseObject(value, [...MESSAGE_FIELDS, ...shortFields(value), "body"])
   const result: MessageViewV1 = { ...messageFields(o), body: bodyView(o["body"]) }
   if (result.body.kind === "reference" && result.body.messageId !== result.messageId) fail(OperationCode.InvalidRequest)
   return result
 }
 
 export function messageHeader(value: unknown): MessageHeaderV1 {
-  const o = parseObject(value, [...MESSAGE_FIELDS, "preview", "previewTruncated"])
+  const o = parseObject(value, [...MESSAGE_FIELDS, ...shortFields(value), "preview", "previewTruncated"])
   return { ...messageFields(o), preview: text(o["preview"]), previewTruncated: boolean(o["previewTruncated"]) }
 }
 
 export function decodeThreadSummary(value: unknown): ThreadSummaryV1 {
-  const o = parseObject(value, ["threadId", "creatorSessionId", "subject", "state", "closedAt", "closedBy", "rootSender"])
+  const o = parseObject(value, ["threadId", "ref", "creatorSessionId", "subject", "state", "closedAt", "closedBy", "rootSender"])
   return {
-    threadId: messageId(o["threadId"]), creatorSessionId: nullable(o["creatorSessionId"], uuid), subject: nullable(o["subject"], text),
+    threadId: messageId(o["threadId"]), ref: nullable(o["ref"], text), creatorSessionId: nullable(o["creatorSessionId"], uuid), subject: nullable(o["subject"], text),
     state: choice(o["state"], ["open", "closed"]), closedAt: nullable(o["closedAt"], stamp),
     closedBy: nullable(o["closedBy"], identityView), rootSender: nullable(o["rootSender"], identityView),
   }
@@ -132,7 +139,7 @@ function decode(value: unknown): RetainedResultV1 {
       const d = parseObject(o["data"], ["actor", "warnings"])
       return { resultVersion: 1, op, kind, data: { actor: identityView(d["actor"]), warnings: array(d["warnings"], (item) => {
         const w = parseObject(item, ["messageId", "recipient"])
-        return { messageId: messageId(w["messageId"]), recipient: identityView(w["recipient"]) }
+        return { messageId: anyId(w["messageId"]), recipient: identityView(w["recipient"]) }
       }) } }
     }
     case "wait": {
@@ -259,7 +266,9 @@ export function decodeResult(value: unknown, request: RequestV1, committedAt: st
         const wait = result.data.wait
         if (request.input.wait === undefined ? wait !== undefined : wait?.waitId !== request.input.wait.waitId || wait.durationMs !== request.input.wait.seconds * 1000) fail(OperationCode.InvalidRequest)
         if (request.op === "reply") { if (msg.inReplyTo !== request.input.inReplyTo) fail(OperationCode.InvalidRequest) }
-        else if (msg.threadId !== msg.messageId || msg.subject !== request.input.subject || msg.creatorSessionId !== actor.sessionId || msg.inReplyTo !== null) fail(OperationCode.InvalidRequest)
+        else if (msg.subject !== request.input.subject || msg.inReplyTo !== null
+          || request.input.thread === undefined && (msg.threadId !== msg.messageId || msg.creatorSessionId !== actor.sessionId)
+          || request.input.thread !== undefined && request.input.thread !== "reuse" && msg.threadId !== request.input.thread) fail(OperationCode.InvalidRequest)
         break
       }
       case "read": {
@@ -291,7 +300,7 @@ export function decodeResult(value: unknown, request: RequestV1, committedAt: st
         if (request.op !== "leave" || !sameActor(result.data.actor)) fail(OperationCode.InvalidRequest)
         break
       case "thread-update":
-        if (request.op !== "thread-update" || result.data.thread.threadId !== request.input.threadId
+        if (request.op !== "thread-update"
           || request.input.action === "title" && result.data.thread.subject !== request.input.title
           || request.input.action === "close" && result.data.thread.state !== "closed"
           || request.input.action === "reopen" && result.data.thread.state !== "open") fail(OperationCode.InvalidRequest)

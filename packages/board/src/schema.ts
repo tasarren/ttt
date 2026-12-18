@@ -167,7 +167,10 @@ export const threads = sqliteTable("threads", {
   closedBy: text("closed_by").references(() => teammates.id),
   /** Original poster; null when no root sender is known (a pruned root without a readable actor). */
   rootSenderId: text("root_sender_id").references(() => teammates.id),
+  /** v0.2.4: short ID `T<YYYYMMDD>-<N>` (UTC creation day, N counts threads per day across the home). */
+  ref: text("ref"),
 }, (t) => [
+  uniqueIndex("threads_ref").on(t.ref),
   check("threads_key", present(t.id)),
   check("threads_created_at", stamp(t.createdAt)),
   check("threads_state", oneOf(t.state, ThreadState)),
@@ -193,7 +196,12 @@ export const messages = sqliteTable("messages", {
   bodyBytes: integer("body_bytes").notNull(),
   bodySha256: text("body_sha256").notNull(),
   sourceMeta: text("source_meta"),
+  /** v0.2.4: M of the short message ID `<thread ref>.<M>`; counts messages per thread from 1. */
+  threadSeq: integer("thread_seq"),
 }, (t) => [
+  uniqueIndex("messages_thread_seq").on(t.threadId, t.threadSeq),
+  index("messages_sender").on(t.senderId, t.threadId),
+  index("messages_in_reply_to").on(t.inReplyTo).where(sql`${t.inReplyTo} is not null`),
   check("messages_kind", oneOf(t.kind, MessageKind)),
   check("messages_priority", oneOf(t.priority, MessagePriority)),
   check("messages_reply_expected", sql`${t.replyExpected} in (0, 1)`),

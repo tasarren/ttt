@@ -35,6 +35,7 @@ export function messageView(tx: BoardTransaction, id: string, options: { header?
     sender: identity(tx, { sessionId: sender.sessionId, teammateId: sender.id }), recipients: audience,
     timestamp: row.createdAt, kind: row.kind as MessageViewV1["kind"], priority: row.priority as MessageViewV1["priority"],
     replyExpected: row.replyExpected, inReplyTo: row.inReplyTo, subject: row.subject, replaceKey: row.replaceKey, expiresAt: row.expiresAt,
+    ref: owner.ref === null || row.threadSeq === null ? null : `${owner.ref}.${String(row.threadSeq)}`, threadRef: owner.ref, threadName: owner.subject,
   }
   if (options.header) {
     const prefix = tx.get<{ bytes: Uint8Array }>(sql`select substr(cast(body as blob), 1, 4096) as bytes from messages where id = ${id}`)

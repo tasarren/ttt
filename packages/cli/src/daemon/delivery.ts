@@ -1,9 +1,11 @@
 import { DELIVERY_RECIPIENT_LIMIT, canonicalJson } from "@ttt/board"
-import type { DeliveryAttempt, DeliveryJob, DeliveryResult, DeliveryWindows } from "@ttt/board"
+import type { DeliveryAttempt, DeliveryJob, DeliveryResult, MessageViewV1, QuietWindow } from "@ttt/board"
 import { OptionScope, Tmux, UserOption, createRunner } from "@ttt/tmux"
 import type { IdentitySnapshot, TmuxBindingEvidence, TmuxOptions } from "@ttt/tmux"
-import { WAKE_TIMEOUT_MS, cancelWake, wakeChat } from "./wake.ts"
+import { WAKE_TIMEOUT_MS, wakeChat } from "./wake.ts"
 import { errorMessage } from "../cli-error.ts"
+import { formatBatch } from "../commands/inbox.ts"
+import { shown } from "../commands/messages.ts"
 
 /** One daemon log line on stderr, prefixed `ttt: `. */
 export function warn(text: string): void {
@@ -103,9 +105,8 @@ export type Descriptor = { server: { socketPath: string; bootId: string; pid: nu
 type SchedulerOptions = {
   /** Runs one delivery job on the writer with daemon-stamped live sockets and clock. */
   post: (job: DeliveryJob) => Promise<DeliveryResult>
-  windows: DeliveryWindows
-  /** Per-recipient-ID cooldown after an accepted normal notice (DEC-172); cleared on daemon restart. */
-  cooldown: DeliveryWindows
+  /** Quiet window for normal reply-needed mail (`quietWindow` in settings.ts). */
+  window: QuietWindow
   /** `tmux.enabled`: paste into pane seats. */
   panes: boolean
   /** `wake.enabled`: wake routed chats first (REQ-34, REQ-40). */
@@ -114,12 +115,24 @@ type SchedulerOptions = {
   timing?: { sampleMs?: number; samples?: number; capMs?: number }
 }
 
-/** One short line: the recipient spends tokens on the batch, not on the interruption. */
+/** One short line for a pane paste (typed input, no bodies). */
 function noticeText(attempt: DeliveryAttempt): string {
   const senders = attempt.senders.map(({ name, count }) => `${name}(${count})`).join(", ")
   // A queued notice can arrive after the mail was read, so normal notices say an empty read is fine.
   return attempt.urgent ? `ttt: URGENT from ${senders} [${attempt.refs[0]}]. Run: ttt read`
     : `ttt: ${attempt.refs.length} new from ${senders}; ${attempt.unreadTotal} unread. Run: ttt read (none left means already read)`
+}
+
+/**
+ * A chat wake is a stored turn, so it carries the claimed mail in full, formatted like `ttt read`, and the mail
+ * counts as read once the route accepts: the recipient needs no `ttt read` request. Names are labelled for the
+ * recipient's session. `bodies` holds streamed bodies; a body over the frame limit without one points at `ttt thread`.
+ * The Claude wake hook formats its own read through this too, so the message format has one caller here.
+ */
+export function wakeText(messages: MessageViewV1[], remaining: number, session: string, bodies = new Map<string, string>()): string {
+  const text = new Map(messages.map((m) => [m.messageId, bodies.get(m.messageId)
+    ?? (m.body.kind === "reference" ? `(body of ${m.body.bytes} bytes; run: ttt thread ${m.messageId} --full)` : "")]))
+  return formatBatch(messages.map((m) => shown(m, text, session)), remaining, false)
 }
 
 /**
@@ -130,15 +143,11 @@ export class DeliveryScheduler {
   private readonly options: SchedulerOptions
   private readonly stopping = new AbortController()
   private readonly attempts = new Set<Promise<void>>()
-  private readonly withdrawing = new Set<string>()
-  private readonly withdrawals = new Set<Promise<void>>()
   private timer: NodeJS.Timeout | undefined
   private claiming: Promise<void> | null = null
   private again = false
   /** Last wake failure per chat binding: REQ-38 logs a repeated failure once until a wake accepts again. */
   private readonly failing = new Map<string, string>()
-  /** In-memory cooldown end epoch ms per recipient ID (DEC-172); cleared only on daemon restart. */
-  private readonly cooldownUntil = new Map<string, number>()
 
   constructor(options: SchedulerOptions) {
     this.options = options
@@ -162,31 +171,20 @@ export class DeliveryScheduler {
     })
   }
 
-  /** Stops claiming and aborts attempts and in-flight withdrawals; each aborted attempt still records its retry before this resolves. */
+  /** Stops claiming and aborts attempts; each aborted attempt still records its retry before this resolves. */
   async stop(): Promise<void> {
     this.stopping.abort()
     clearTimeout(this.timer)
     await this.claiming
-    await Promise.all([...this.attempts, ...this.withdrawals])
+    await Promise.all(this.attempts)
   }
 
   private async claim(): Promise<void> {
-    // Query stale wakes on the writer and dispatch DELETEs off the claim path so slow HTTP never stalls urgent/normal claims.
-    const staleNext = await this.scheduleWithdrawals().catch((error: unknown) => {
-      warn(`withdrawing read wakes failed: ${errorMessage(error)}`)
-      return null
-    })
-    const nowMs = Date.now()
-    const cooldowns = Object.create(null) as Record<string, number>
-    for (const [id, until] of this.cooldownUntil) {
-      if (until <= nowMs) this.cooldownUntil.delete(id)
-      else cooldowns[id] = until
-    }
-    const result = await this.options.post({ op: "claim", windows: this.options.windows, cooldowns, recipients: DELIVERY_RECIPIENT_LIMIT - this.attempts.size,
+    const result = await this.options.post({ op: "claim", window: this.options.window, recipients: DELIVERY_RECIPIENT_LIMIT - this.attempts.size,
       panes: this.options.panes, wake: this.options.wake })
     if (result.op !== "claim" || this.stopping.signal.aborted) return
     clearTimeout(this.timer)
-    const nextMs = result.nextMs === null ? staleNext : staleNext === null ? result.nextMs : Math.min(result.nextMs, staleNext)
+    const { nextMs } = result
     if (nextMs !== null) this.timer = setTimeout(() => { this.kick() }, Math.max(0, nextMs - Date.now()))
     for (const attempt of result.attempts) {
       const running: Promise<void> = this.attempt(attempt).catch((error: unknown) => {
@@ -197,69 +195,34 @@ export class DeliveryScheduler {
     }
   }
 
-  /**
-   * Dispatch bounded background withdrawals for persisted queued wakes whose referenced mail all left unread or
-   * expired, including after daemon restart. Returns the next TTL/retry deadline without awaiting HTTP I/O.
-   */
-  private async scheduleWithdrawals(): Promise<number | null> {
-    const result = await this.options.post({ op: "staleWakes" })
-    if (result.op !== "staleWakes" || this.stopping.signal.aborted) return null
-    for (const item of result.wakes) {
-      if (this.withdrawing.has(item.token) || this.withdrawing.size >= DELIVERY_RECIPIENT_LIMIT) continue
-      this.withdrawing.add(item.token)
-      const running: Promise<void> = (async() => {
-        try {
-          const outcome = await cancelWake(item.kind, item.chat, item.registration, item.externalId, AbortSignal.any([this.stopping.signal, AbortSignal.timeout(WAKE_TIMEOUT_MS)]))
-          await this.options.post({ op: "wakeWithdrawn", token: item.token, outcome })
-        } catch(error) {
-          if (this.stopping.signal.aborted) return
-          warn(`withdrawing a read wake failed: ${errorMessage(error)}`)
-          await this.options.post({ op: "wakeWithdrawn", token: item.token, outcome: "retry" }).catch(() => {})
-        }
-      })().finally(() => {
-        this.withdrawing.delete(item.token)
-        this.withdrawals.delete(running)
-        this.kick()
-      })
-      this.withdrawals.add(running)
-    }
-    return result.nextMs
-  }
-
   /** Recheck the exact claim against `targetBindingId` on the writer and return the rebuilt eligible attempt (with fresh route), or null. */
-  private async recheck(attempt: DeliveryAttempt, targetBindingId: string): Promise<DeliveryAttempt | null> {
+  private async recheck(attempt: DeliveryAttempt, targetBindingId: string): Promise<(DeliveryAttempt & { messages: MessageViewV1[] }) | null> {
     const checked = await this.options.post({ op: "recheck", token: attempt.token, bindingId: attempt.bindingId, targetBindingId })
     if (checked.op !== "recheck" || checked.attempt === null) return null
     return { ...attempt, ...checked.attempt }
   }
 
-  /** Record an accepted normal notice's cooldown clock by recipient ID synchronously before finish; urgent never sets or resets it. */
-  private recordNormalCooldown(attempt: DeliveryAttempt): void {
-    if (attempt.urgent) return
-    const seconds = Object.hasOwn(this.options.cooldown.overrides, attempt.recipient)
-      ? this.options.cooldown.overrides[attempt.recipient]!
-      : this.options.cooldown.seconds
-    if (seconds > 0) this.cooldownUntil.set(attempt.recipientId, Date.now() + seconds * 1000)
-  }
-
   private async attempt(initial: DeliveryAttempt): Promise<void> {
     let current = initial
-    const finish = async(accepted: string[], rest: "retry" | "drop", queued?: { externalId: string; registration: string }, targetBindingId?: string): Promise<void> => {
+    const finish = async(accepted: string[], rest: "retry" | "drop", read = false, targetBindingId?: string): Promise<void> => {
       await this.options.post({ op: "finish", token: current.token, bindingId: current.bindingId,
-        ...(targetBindingId === undefined ? {} : { targetBindingId }), accepted, rest, ...(queued === undefined ? {} : { queued }) })
+        ...(targetBindingId === undefined ? {} : { targetBindingId }), accepted, rest, ...(read ? { read } : {}) })
     }
     if (current.wake !== null) {
       const fresh = await this.recheck(current, current.bindingId)
       if (fresh === null || fresh.wake === null) return
-      const { wake } = fresh
+      const { wake, messages } = fresh
       current = fresh
       try {
-        const outcome = await wakeChat(wake, noticeText(current), current.urgent, current.token, AbortSignal.any([this.stopping.signal, AbortSignal.timeout(WAKE_TIMEOUT_MS)]))
+        const session = messages[0]?.recipients.find((r) => r.teammateId === current.recipientId)?.session ?? ""
+        // A Claude wake hook reads the mail itself (`ttt hook claude --wake`), so it is accepted as notified only.
+        const bodies = wake.kind !== "claude"
+        const text = bodies ? wakeText(messages, Math.max(0, current.unreadTotal - messages.length), session) : noticeText(current)
+        const outcome = await wakeChat(wake, text, current.urgent, current.token, AbortSignal.any([this.stopping.signal, AbortSignal.timeout(WAKE_TIMEOUT_MS)]))
         this.failing.delete(current.bindingId)
-        // Antigravity busy skip is not acceptance: drop pending work without marking notified_at or starting cooldown.
-        if (outcome.kind === "skipped") { await finish([], "drop"); return }
-        this.recordNormalCooldown(current)
-        await finish(current.refs, "drop", outcome.queued)
+        // Antigravity busy skip is not acceptance: drop pending work without marking notified_at; its Stop hook delivers.
+        if (outcome === "skipped") { await finish([], "drop"); return }
+        await finish(current.refs, "drop", bodies)
         return
       } catch(error) {
         if (this.stopping.signal.aborted) { await finish([], "retry"); return }
@@ -280,7 +243,7 @@ export class DeliveryScheduler {
       // The stored binding names one server generation and session object; a reused pane ID elsewhere refuses.
       if (!sameSeat(prepared.evidence, { ...seat, session: { ...seat.session, name: prepared.evidence.session.name } })) throw new DeliveryStaleError(seat.pane.id)
       // A GUI seat has no reader on its tty: drop the work without notified_at; the mail stays unread.
-      if (prepared.kind === DeliveryKind.Gui) { await finish([], "drop", undefined, paneBindingId); return }
+      if (prepared.kind === DeliveryKind.Gui) { await finish([], "drop", false, paneBindingId); return }
       const { inputSettleMs, postPasteMs, enterPresses, postSendMs } = this.options.tmux
       const pacing = inputSettleMs + postPasteMs * Math.max(1, enterPresses) + postSendMs
       const deliverSignal = AbortSignal.any([this.stopping.signal, AbortSignal.timeout(Math.max(DELIVER_FLOOR_MS, pacing + 2000))])
@@ -290,8 +253,7 @@ export class DeliveryScheduler {
       if (fresh === null) return
       current = fresh
       await delivery.paste(prepared.evidence.pane.id, noticeText(current), deliverSignal)
-      this.recordNormalCooldown(current)
-      await finish(current.refs, "drop", undefined, paneBindingId)
+      await finish(current.refs, "drop", false, paneBindingId)
     } catch(error) {
       // An aborted or failed paste may still have landed: retry keeps the original batch time.
       if (this.stopping.signal.aborted) { await finish([], "retry"); return }

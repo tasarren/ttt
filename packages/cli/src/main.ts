@@ -2,11 +2,12 @@ import { saveAntigravityRoute } from "./antigravity-route.ts"
 import { syncBadges } from "./badges.ts"
 import { usageError } from "./cli-error.ts"
 import { cancel } from "./commands/cancel.ts"
-import { ack, read, thread } from "./commands/inbox.ts"
+import { read } from "./commands/inbox.ts"
 import { leave } from "./commands/leave.ts"
 import { migrate } from "./commands/migrate.ts"
 import { reply, send } from "./commands/send.ts"
 import { listTeammates, teammate } from "./commands/teammate.ts"
+import { thread } from "./commands/thread.ts"
 import { threads } from "./commands/threads.ts"
 import { TMUX_USAGE, runTmuxVerb } from "./commands/tmux/index.ts"
 import { whoami } from "./commands/whoami.ts"
@@ -16,9 +17,9 @@ import { COMMAND_USAGE, verbUsage } from "./commands/usage.ts"
 import { TTT_VERSION } from "./version.ts"
 
 /** Commands that only read: no receipt changes, so no badge to refresh. */
-const READ_ONLY = new Set(["thread", "threads", "whoami"])
+const READ_ONLY = new Set(["threads", "whoami"])
 
-const COMMANDS: Record<string, Handler> = { send, reply, ack, cancel, read, thread, threads, whoami, teammate, leave }
+const COMMANDS: Record<string, Handler> = { send, reply, cancel, read, thread, threads, whoami, teammate, leave }
 
 const USAGE = `ttt — durable, batched messaging between teammates of one session
 
@@ -28,18 +29,21 @@ agents:
   ttt whoami                                    your session, name, window and pane
   ttt teammate rename NEWNAME                   rename yourself; ID and mail stay
   ttt teammate list [--session S | --all] [--offline] [--json]   seated teammates (--offline: all names)
-  ttt send TARGET... [options] -- 'MESSAGE'     ttt send --all [options] -- 'MESSAGE'
+  ttt send TARGET... [options] -- 'MESSAGE'     your open unnamed thread with exactly them, else a new one
+  ttt send --all [options] -- 'MESSAGE'         every seated teammate of your session
   ttt send TARGET [options] --file PATH         (or pipe the body on stdin)
   ttt send owner [--subject S] [--level INFO|WARN|URGENT] [--file PATH] [-- TEXT]   desktop notice for the owner
-  ttt reply MESSAGE_ID [--to sender|receiver|both|thread] [--reopen] [options] -- 'MESSAGE'
+  ttt thread new NAME --with A,B [--to A] [options] -- 'MESSAGE'   a new named thread
+  ttt thread T.M reply [--all | --to A,B] [--reopen] [options] -- 'MESSAGE'   to that message's sender (--all: thread)
+  ttt thread T send [--to A,B] [options] -- 'MESSAGE'   a new point to the thread's participants
+  ttt thread T add NAME...                      a newcomer joins (one no-reply note to them)
+  ttt thread T [--headers-only|--full]          newest message with receipts (--full: all)
+  ttt thread T --name TEXT | --close | --reopen
   ttt read [--max COUNT] [--peek] [--latest] [--headers-only]
   ttt read --count                              unread count, plus sender warnings
   ttt read --wait [--timeout SECONDS]           block until mail arrives, then print it
   ttt read --gui                                stamp this pane as a GUI seat; no pastes land here
-  ttt ack MESSAGE_ID ['NOTE']                   ttt ack --all [-- 'NOTE']
-  ttt cancel MESSAGE_ID... | ttt cancel --replace KEY
-  ttt thread MESSAGE_ID [--headers-only|--full] newest message with receipts (--full: all)
-  ttt thread MESSAGE_ID --title TEXT | --close | --reopen
+  ttt cancel MESSAGE_ID...                      retract your unread messages
   ttt threads [--session S] [--state open|closed|stale] [--with NAME] [--op NAME] [--max N] [--json]
 
 sessions:
@@ -50,18 +54,17 @@ tmux:
 ${TMUX_USAGE}
 
 message options:
-  --no-reply      the recipient does not need to reply
+  --no-reply      the recipient does not need to reply; it is settled once read
   --urgent        notify the target now; read the full message with ttt read
-  --replace KEY   supersede your older unread messages that carry the same KEY
-  --subject TEXT  thread subject, set once on the root message (not on replies)
   --ttl SECONDS   unread receipts lapse to superseded after SECONDS (1..2592000)
   --file PATH     read the message body from PATH
-  --wait          block until the recipient replies (or acks) in this thread, then print the reply
+  --wait          block until the recipient replies in this thread, then print the reply
   --timeout SEC   how long --wait blocks (default settings.wait.seconds, max settings.wait.maxSeconds)
 
-Shell-quote bodies, ACK notes, and subjects. -- ends options, not shell parsing.
-Normal messages are queued; a target gets one notification per burst and reads the batch with "ttt read".
-ACK is for messages that need no reply. Cancel retracts your message from recipients who had not read it.
+Shell-quote bodies and names. -- ends options, not shell parsing.
+IDs: T20261217-4 is a thread, T20261217-4.3 its third message; old ttt-... IDs still work.
+Reply only to mail marked "reply needed"; never reply just to close a thread (idle threads close by themselves).
+Cancel retracts your message from recipients who had not read it.
 Identity comes from "ttt join" (chat ID) or the registered tmux pane. Targets are NAME, or SESSION:NAME
 in another session. send --all reaches every seated teammate of your session except you and W-N names.
 Admin commands: ttt help admin. Settings: ~/.ttt/config.jsonc`

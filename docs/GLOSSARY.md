@@ -99,12 +99,13 @@ A delayed wake is not evidence of unread mail. A notice already accepted or stor
 
 Main files: `packages/board/src/operations/notices.ts`, `packages/cli/src/commands/hook.ts`, `packages/cli/src/daemon/delivery.ts`.
 
-### DEC-172 — Configure batch delay and cooldown separately
+### DEC-172 — Configure batch delay and cooldown separately (superseded)
 
-`notifySeconds` and `notifyCooldownSeconds` each default to 20 seconds and have independent per-name overrides. A zero cooldown disables only the gap. A cooldown follows the recipient ID after an accepted normal notice and clears on restart. Urgent notices bypass it and leave it unchanged.
-Batching and pacing serve different purposes. Neither delays access to committed mail.
+Superseded by turn-end delivery: reply-needed mail wakes 10 s after the recipient's newest pending message, at most 60 s
+after the first; urgent mail wakes at once; FYI mail never wakes by itself. The four `notify*` keys are accepted and ignored.
+A chat wake carries the mail in full and marks it read.
 
-Main files: `packages/cli/src/settings.ts`, `packages/cli/src/daemon/delivery.ts`.
+Main files: `packages/board/src/operations/notices.ts`, `packages/cli/src/settings.ts`, `packages/cli/src/daemon/delivery.ts`.
 
 ## Requirements (REQ)
 
@@ -296,11 +297,11 @@ Check that disk edits leave active settings unchanged, invalid restart preserves
 
 ### ACC-72 — Recheck delivery against current mail
 
-Check that reads, cancellations, expiry, and wait cover affect notices correctly, including after a tmux quiet wait. Check OpenCode withdrawal for the original binding across restart. Tests: `packages/cli/tests/delivery.test.ts`, `packages/cli/tests/hook.test.ts`.
+Check that reads, cancellations, expiry, and wait cover affect notices correctly, including after a tmux quiet wait. Tests: `packages/cli/tests/delivery.test.ts`, `packages/cli/tests/hook.test.ts`.
 
-### ACC-73 — Pace normal notices per recipient ID
+### ACC-73 — Pace normal notices per recipient ID (superseded)
 
-Check independent delay and cooldown overrides, zero cooldown, rebind, restart, and same-named recipients in different sessions. Urgent notices bypass the clock and do not reset it. Test: `packages/cli/tests/delivery.test.ts`.
+Superseded with DEC-172: check that FYI mail alone never wakes, rides along with a reply-needed wake, a burst wakes once after the quiet window, urgent wakes at once, and old keys still start. Test: `packages/cli/tests/delivery.test.ts`.
 
 ### ACC-74 — Hint only after an eligible fresh send
 

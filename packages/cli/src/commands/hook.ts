@@ -1,5 +1,5 @@
 import { CHAT_KINDS, NAME_RE, NATIVE_HARNESSES } from "@ttt/board"
-import type { ChatKind, NoticesData } from "@ttt/board"
+import type { ChatKind, MessageViewV1, NoticesData } from "@ttt/board"
 import { Tmux } from "@ttt/tmux"
 import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
@@ -9,10 +9,13 @@ import { text } from "node:stream/consumers"
 
 import { chatTitle, claudeTitleMarker } from "../chat-title.ts"
 import { boundTeammate, chatSeat, directoryOf, query, seatContext, withBase } from "../context.ts"
+import type { Context } from "../context.ts"
+import { wakeText } from "../daemon/delivery.ts"
 import { loadClientSettings } from "../daemon/start.ts"
 import { callerEnv, daemonHome, outsideMarker, wakePath } from "../settings.ts"
 import { ChatEvent, chatSession, resumeChat } from "./chat-session.ts"
 import { wakeWarnings } from "./inbox.ts"
+import { dispatch } from "./messages.ts"
 import { errorMessage } from "../cli-error.ts"
 
 /** Whole-run budget including autostart (FND-127); the installed hook timeout is 20 s. */
@@ -31,9 +34,11 @@ const LABEL_CHARS = 200
  * Without a chat ID the registered pane decides. The prompt notice also shows the caller's wake warnings (REQ-39)
  * and marks them shown. Never registers, never changes receipt states, and always exits 0: a failure is one stderr
  * line, so the prompt always continues.
- * Claude wake hooks (REQ-41): `claude --watch` (SessionStart) names the chat's trigger in `watchPaths`;
- * `claude --wake` (FileChanged, asyncRewake) for its own trigger with mail writes `<trigger>.fired`, prints the
- * notice to stderr and exits 2, which wakes the idle chat. Anything else exits 0 with no output.
+ * Mid-turn hooks (the OpenCode context hook, Antigravity PreInvocation) show mail only while urgent mail is unread;
+ * normal mail waits for the turn-end wake. Claude wake hooks (REQ-41): `claude --watch` (SessionStart) names the
+ * chat's trigger in `watchPaths`; `claude --wake` (FileChanged, asyncRewake) for its own trigger reads the chat's
+ * unread mail (receipts become read), writes `<trigger>.fired`, prints the mail to stderr and exits 2, which wakes
+ * the idle chat with the mail in its transcript. Anything else exits 0 with no output.
  */
 export async function hook(argv: string[], binPath: string): Promise<void> {
   // ponytail: a hung daemon call is cut by exiting; an in-flight query has no effect on the store.
@@ -68,7 +73,7 @@ export async function hook(argv: string[], binPath: string): Promise<void> {
     if (mode === "--wake") {
       // The trigger's removal (a replaced join) also changes the file; only a write wakes.
       if (trigger === "" || input.file !== trigger || input.event === "unlink") return
-      const found = await notice(String(harness), chat, binPath, false, false)
+      const found = await wakeRead(chat, binPath)
       if (found === "") return
       await writeFile(`${trigger}.fired`, `${new Date().toISOString()}\n`)
       process.stderr.write(found)
@@ -80,7 +85,7 @@ export async function hook(argv: string[], binPath: string): Promise<void> {
       process.stdout.write(`${JSON.stringify(NAME_RE.test(chat) ? await antigravity(input, chat, binPath) : {})}\n`)
       return
     }
-    const found = await notice(String(harness), chat, binPath, true, true)
+    const found = await notice(String(harness), chat, binPath, true, true, harness === "opencode" ? Show.Urgent : Show.All)
     const title = harness === "claude" && NAME_RE.test(chat) ? await claudeTitle(chat, input.sessionTitle) : undefined
     // A title needs hook JSON; the notice then rides along as `additionalContext`, the same text plain stdout adds.
     if (title !== undefined) process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", sessionTitle: title, ...found === "" ? {} : { additionalContext: found } } })}\n`)
@@ -90,13 +95,17 @@ export async function hook(argv: string[], binPath: string): Promise<void> {
   }
 }
 
+/** Which unread mail makes a notice: any, only urgent (mid-turn), or urgent/reply-needed (turn end; never FYI alone). */
+const Show = { All: "all", Urgent: "urgent", Waking: "waking" } as const
+type Show = (typeof Show)[keyof typeof Show]
+
 /**
  * The caller's notice; "" when there is nothing to say, including for a chat or pane outside ttt. With `prompt`, the
  * notice also carries the caller's sender warnings. With `rejoin`, an unbound chat gets one `last-chat` lookup: an
  * `offline` teammate rejoins silently (no tmux call), anything else leaves the outside marker, so every later hook
  * of that chat returns at the `existsSync` check with no daemon call. `ttt join` and a chat start remove the marker.
  */
-async function notice(harness: string, chat: string, binPath: string, prompt: boolean, rejoin: boolean): Promise<string> {
+async function notice(harness: string, chat: string, binPath: string, prompt: boolean, rejoin: boolean, show: Show): Promise<string> {
   const env = callerEnv()
   // A home without a store holds no caller; never start the daemon just to learn that.
   if (!existsSync(join(env.home, "ttt.sqlite"))) return ""
@@ -130,7 +139,8 @@ async function notice(harness: string, chat: string, binPath: string, prompt: bo
     // OpenCode's plugin keeps the first line in the system prompt on every request: it must never change while
     // joined, so it names the teammate and no counts. It also survives a context compression.
     const joined = harness === "opencode" && active !== undefined ? `ttt: joined as ${noticeLabel(active.actor)}\n` : ""
-    const mail = joined + (active !== undefined && active.eligible > 0 ? render(active) : "")
+    const due = active === undefined ? 0 : show === Show.Urgent ? active.urgent : show === Show.Waking ? active.waking : active.eligible
+    const mail = joined + (active !== undefined && due > 0 ? render(active) : "")
     // Only the prompt notice shows the sender's warnings; a Claude wake fires for mail, not for them.
     const sessionId = found.teammates.find((item) => item.id === binding.teammateId)?.sessionId
     // The board checks the binding is still active and marks only the lines that fit beside the mail.
@@ -141,10 +151,35 @@ async function notice(harness: string, chat: string, binPath: string, prompt: bo
 }
 
 /**
+ * Claude `--wake`: consumes the chat's unread mail through the normal `read` operation and returns it formatted like
+ * the daemon's chat wakes (asyncRewake stores stderr in the transcript, so the agent needs no `ttt read`). "" when
+ * the chat is outside ttt or nothing is unread. ponytail: one read of at most 1,000 messages or the result frame;
+ * the rest stays unread and the footer says so.
+ */
+async function wakeRead(chat: string, binPath: string): Promise<string> {
+  const env = callerEnv()
+  if (!existsSync(join(env.home, "ttt.sqlite")) || existsSync(outsideMarker(env.home, "claude", chat))) return ""
+  const client = await loadClientSettings(env, binPath)
+  return withBase(client, new Tmux(client.settings.tmux), binPath, async(base) => {
+    const found = await directoryOf(base, null)
+    const binding = chatSeat(found, "claude", chat)
+    const teammate = found.teammates.find((item) => item.id === binding?.teammateId)
+    const session = found.sessions.find((item) => item.id === teammate?.sessionId)
+    if (teammate === undefined || session === undefined) return ""
+    const ctx: Context = { ...base, session: session.name, senderName: teammate.name, windowName: teammate.name, senderPane: "", via: "native",
+      actor: { sessionId: session.id, teammateId: teammate.id } }
+    const executed = await dispatch(ctx, "read", { actor: ctx.actor, max: 1000, latest: false, only: null, audit: null })
+    const data = (executed.outcome.result as { data: { items: { message: MessageViewV1 }[]; remaining: number } }).data
+    await executed.complete()
+    return data.items.length === 0 ? "" : `${wakeText(data.items.map((item) => item.message), data.remaining, session.name, executed.bodies)}\n`
+  })
+}
+
+/**
  * Antigravity PreInvocation (before every model call) and Stop (turn end). Injected steps stay in the chat, so a
  * notice goes out only when its text differs from the last one sent to this chat (`antigravity-CHAT.last`, a
- * hash). PreInvocation injects a system message and clears the idle marker; Stop continues the turn once with the
- * notice, else marks the chat idle (`antigravity-CHAT.idle`) for the daemon's wake. A subagent call (empty
+ * hash). PreInvocation injects a system message only for urgent mail and clears the idle marker; Stop continues the
+ * turn once with the notice for urgent or reply-needed mail (FYI mail alone never continues a turn), else marks the chat idle (`antigravity-CHAT.idle`) for the daemon's wake. A subagent call (empty
  * `lastUserInput`) never rejoins and shows no sender warnings.
  * ponytail: the text names counts and first IDs per thread, not every unread ID, so a read and an arrival in
  * one thread that keep both can stay silent until the next change.
@@ -156,7 +191,7 @@ async function antigravity(input: ReturnType<typeof hookInput>, chat: string, bi
   if (!stop) await rm(idle, { force: true })
   // agy fires no SessionStart on resume: a main-chat model call rejoins an offline teammate (subagent calls never do).
   const main = !stop && input.lastUserInput !== ""
-  const found = await notice("antigravity", chat, binPath, main, main)
+  const found = await notice("antigravity", chat, binPath, main, main, stop ? Show.Waking : Show.Urgent)
   const last = join(folder, `antigravity-${chat}.last`)
   if (found === "") await rm(last, { force: true })
   const hash = createHash("sha256").update(found).digest("hex")

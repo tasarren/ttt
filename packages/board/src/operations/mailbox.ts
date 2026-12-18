@@ -5,9 +5,9 @@ import type { BoardDatabase, BoardTransaction } from "../database.ts"
 import { makeMessageId } from "../model.ts"
 import { deliveries, mailboxSequences, messageRecipients, messages, operationResultBodies, operationResults, receipts, storeMeta, threads } from "../schema.ts"
 import {
-  BULK_LIMIT, CHUNK_LIMIT, FRAME_UUID, RESULT_LIMIT, OperationCode, OperationError, canonicalJson, digest, fail, isBulk, messageId, parseClaimedRequest, parseRequest, sequence, stamp, uuid,
+  BULK_LIMIT, CHUNK_LIMIT, OperationCode, OperationError, canonicalJson, digest, fail, isBulk, messageId, parseClaimedRequest, parseRequest, sequence, stamp, uuid,
 } from "./boundary.ts"
-import type { AuditV1, BodyReferenceV1, BulkCursorV1, OperationReply, ReceiptViewV1, RegistrationV1, RequestV1, ResolvedRefsV1, ResultLookup, RetainedResultV1 } from "./boundary.ts"
+import type { BodyReferenceV1, BulkCursorV1, OperationReply, ReceiptViewV1, RegistrationV1, RequestV1, ResolvedRefsV1, ResultLookup, RetainedResultV1 } from "./boundary.ts"
 import { applyRegistration, bindJoinedSession, createSession, joinNative, joinPane, leaveTeammate, refsOf, renameBoardSession, renameTeammate, takeHandoff } from "./identities.ts"
 import { decodeResult } from "./results.ts"
 import { admitRead, admitSendWait, arrived, claimWait, finishWait, openWait, required, sendWait } from "./waits.ts"
@@ -16,17 +16,15 @@ import { bodyReferences, bodySlice, fitResult, fitsResult, identity, messageView
 import { delivery, deliveryBatch, eligibleReceipt, settleExpired } from "./notices.ts"
 import { wakeWarnings } from "./warnings.ts"
 import type { DeliveryJob, DeliveryResult } from "./notices.ts"
-import { ackable, owesReply, parseQuery, querySnapshot } from "./queries.ts"
+import { parseQuery, querySnapshot } from "./queries.ts"
 import type { ObservedResultV1 } from "./queries.ts"
-import { assertReplyThreadOpen, reopenForReply, updateThread } from "./threads.ts"
+import { assertReplyThreadOpen, closeIdleThreads, isParticipant, storedId, participantIds, readThread, reopenForReply, reusableThread, updateThread } from "./threads.ts"
 
 type SendRequest = Extract<RequestV1, { op: "send" | "reply" | "broadcast" }>
 type ReadRequest = Extract<RequestV1, { op: "read" }>
-type AckRequest = Extract<RequestV1, { op: "ack" }>
-type BulkRequest = Extract<RequestV1, { op: "ack-all" | "cancel" }>
+type BulkRequest = Extract<RequestV1, { op: "cancel" }>
 type SendResult = Extract<RetainedResultV1, { op: "send" | "reply" | "broadcast" }>
 type ReadResult = Extract<RetainedResultV1, { op: "read" }>
-type AckAllResult = Extract<RetainedResultV1, { op: "ack-all" }>
 type CancelResult = Extract<RetainedResultV1, { op: "cancel" }>
 
 /** A never-retained snapshot reply and whether the transaction changed anything. */
@@ -46,17 +44,6 @@ function requiredReceipt(tx: BoardTransaction, id: string, recipient: string): R
   const found = receiptView(tx, id, recipient)
   if (found === null) fail(OperationCode.NotRecipient)
   return found
-}
-
-function acknowledge(receipt: ReceiptViewV1, now: string, note: string | null, audit: AuditV1): ReceiptViewV1 {
-  if (receipt.state === "acked") return receipt
-  return { ...receipt, state: "acked", readAt: receipt.readAt ?? now, ackedAt: now, ackedBy: audit, ackNote: note }
-}
-
-function saveAck(tx: BoardTransaction, receipt: ReceiptViewV1): void {
-  tx.update(receipts).set({ state: receipt.state, readAt: receipt.readAt, ackedAt: receipt.ackedAt,
-    ackNote: receipt.ackNote, ackedBySession: receipt.ackedBy?.session ?? null, ackedByWindow: receipt.ackedBy?.window ?? null })
-    .where(and(eq(receipts.messageId, receipt.messageId), eq(receipts.recipientId, receipt.recipientId))).run()
 }
 
 /** One operation owner holds its database/config; all effects and original results share its transaction. */
@@ -166,6 +153,8 @@ export class MailboxOperations {
       let result: RetainedResultV1
       // Wait rows reference this operation's retained result, so they are written after it.
       let after: (() => void) | null = null
+      if ((effective.op === "send" || effective.op === "broadcast" || effective.op === "reply") && effective.input.replaceKey !== null
+        || effective.op === "cancel" && effective.input.selection.kind === "replace") fail(OperationCode.InvalidRequest, "replace keys are retired")
       switch (effective.op) {
         case "send": case "reply": case "broadcast": ({ result, after } = this.send(tx, effective, time, context)); break
         case "read": {
@@ -175,12 +164,16 @@ export class MailboxOperations {
           if (waitId !== undefined && !result.data.empty) after = () => { arrived(tx, waitId, effective.requestId) }
           break
         }
-        case "ack": result = this.ack(tx, effective, time); break
-        case "ack-all": case "cancel": result = this.bulk(tx, effective, time); break
+        case "cancel": result = this.bulk(tx, effective, time); break
         case "wait": ({ result, after } = openWait(tx, effective, time, required(context))); break
         case "wait-finish": result = { resultVersion: 1, op: "wait-finish", kind: "snapshot", data: finishWait(tx, effective, required(context)) }; break
         case "wait-claim": case "register": case "join": case "leave": case "rename": case "session-create": case "session-rename": case "warnings": case "thread-update": fail(OperationCode.InvalidRequest, "operation is never retained")
+        // v0.2.4 retired ack: old retained ack results still replay above; a new one is refused.
+        // eslint-disable-next-line no-fallthrough -- fail never returns
+        case "ack": case "ack-all": fail(OperationCode.InvalidRequest, "ack is retired; mail is settled once read")
       }
+      // After the message: a thread this operation just wrote to is active, so it never closes here.
+      if (effective.op === "send" || effective.op === "broadcast" || effective.op === "reply" || effective.op === "read") closeIdleThreads(tx, time)
       fitResult(result, effective.incarnation, effective.requestId, isBulk(effective))
       // Decode our own output too: no invalid result may become a durable replay obligation.
       decodeResult(result, effective, time)
@@ -302,47 +295,44 @@ export class MailboxOperations {
           wanted = request.input.audience === "both" ? [parent.sender, ...recipients] : recipients
           break
         }
-        case "thread": {
-          const participants = tx.all<{ id: string }>(sql`select id from (select id,seq,pos,
-            row_number() over (partition by id order by seq,pos) as occurrence from (
-            select m.sender_id as id,m.store_seq as seq,-1 as pos from messages m where m.thread_id=${threadId}
-            union all select a.teammate_id as id,m.store_seq as seq,a.position as pos from messages m
-            join message_recipients a on a.message_id=m.id where m.thread_id=${threadId}))
-            where occurrence=1 and id<>${input.actor.teammateId} order by seq,pos limit ${input.targets.length + 1}`)
-          wanted = participants.map((p) => p.id)
+        case "thread":
+          wanted = participantIds(tx, threadId, input.actor.teammateId, input.targets.length + 1)
+          break
+        case "explicit": {
+          // A chosen subset of the thread's participants, in the caller's order.
+          const members = new Set(participantIds(tx, threadId, input.actor.teammateId, Number.MAX_SAFE_INTEGER))
+          wanted = input.targets.map((target) => target.teammateId)
+          if (wanted.some((target) => !members.has(target))) fail(OperationCode.NotParticipant, "a --to name is not in this thread")
           break
         }
       }
       wanted = [...new Set(wanted)].filter((target) => target !== input.actor.teammateId)
       if (canonicalJson(wanted) !== canonicalJson(input.targets.map((target) => target.teammateId))) fail(OperationCode.StaleTarget)
     } else {
-      threadId = id
-      tx.insert(threads).values({ id, creatorSessionId: input.actor.sessionId, subject: request.input.subject, createdAt: now,
-        rootSenderId: input.actor.teammateId }).run()
+      const chosen = request.input.thread === "reuse" ? reusableThread(tx, input.actor.teammateId, audience) : request.input.thread ?? null
+      if (chosen !== null && request.input.thread !== "reuse") {
+        if (readThread(tx, chosen).state === "closed") fail(OperationCode.ThreadClosed)
+        if (!isParticipant(tx, chosen, input.actor.teammateId)) fail(OperationCode.NotParticipant)
+      }
+      if (chosen === null) {
+        threadId = id
+        const day = now.slice(0, 10).replaceAll("-", "")
+        const last = tx.get<{ n: number }>(sql`select coalesce(max(cast(substr(ref, 11) as integer)), 0) as n from threads where ref glob ${`T${day}-*`}`)?.n ?? 0
+        tx.insert(threads).values({ id, creatorSessionId: input.actor.sessionId, subject: request.input.subject, createdAt: now,
+          rootSenderId: input.actor.teammateId, ref: `T${day}-${String(last + 1)}` }).run()
+      } else threadId = chosen
     }
     const expiresAt = input.ttlSeconds === null ? null : stamp(new Date(new Date(now).getTime() + input.ttlSeconds * 1000).toISOString())
     const upper = tx.get<{ n: number }>(sql`select coalesce(max(store_seq),0) as n from messages`)?.n ?? 0
     sequence(upper, 0, Number.MAX_SAFE_INTEGER - 1)
-    tx.insert(messages).values({ id, threadId, senderId: input.actor.teammateId, createdAt: now,
+    const threadSeq = (tx.get<{ n: number | null }>(sql`select max(thread_seq) as n from messages where thread_id=${threadId}`)?.n ?? 0) + 1
+    tx.insert(messages).values({ id, threadId, threadSeq, senderId: input.actor.teammateId, createdAt: now,
       kind: request.op === "send" ? "message" : request.op, priority: input.priority, replyExpected: input.replyExpected,
       inReplyTo: request.op === "reply" ? request.input.inReplyTo : null,
       subject: request.op === "reply" ? null : request.input.subject, replaceKey: input.replaceKey, expiresAt,
       body: input.body, bodyBytes: Buffer.byteLength(input.body), bodySha256: createHash("sha256").update(input.body).digest("hex") }).run()
-    // Even with no surrounding result metadata, more references than this cannot fit the wire cap.
-    const referenceFloor = Buffer.byteLength(canonicalJson({ messageId: "ttt-00000000-000000-00000000", recipientId: FRAME_UUID }))
-    const replacementLimit = Math.floor(RESULT_LIMIT / referenceFloor)
-    const replaced: SendResult["data"]["replaced"] = input.replaceKey === null ? [] : tx.all<{ messageId: string; recipientId: string }>(sql`
-      select m.id as messageId,r.recipient_id as recipientId from messages m join receipts r on r.message_id=m.id
-      join message_recipients a on a.message_id=m.id and a.teammate_id=r.recipient_id
-      where m.sender_id=${input.actor.teammateId} and m.replace_key=${input.replaceKey} and m.id<>${id}
-      and r.recipient_id in (${idList(input.targets.map((target) => target.teammateId))}) and r.state='unread'
-      and (m.expires_at is null or m.expires_at>${now}) order by m.store_seq,a.position limit ${replacementLimit + 1}`)
-    if (replaced.length > replacementLimit) fail(OperationCode.ResultTooLarge)
-    // Active-delivery batches are captured before replacement supersedes an older pending receipt.
     const nowMs = Date.parse(now)
     const batches = input.targets.map((target) => input.priority === "urgent" ? nowMs : deliveryBatch(tx, target.teammateId, nowMs))
-    for (const old of replaced) tx.update(receipts).set({ state: "superseded", supersededAt: now, supersededBy: id })
-      .where(and(eq(receipts.messageId, old.messageId), eq(receipts.recipientId, old.recipientId))).run()
     for (const [position, target] of input.targets.entries()) {
       const previous = tx.select().from(mailboxSequences).where(eq(mailboxSequences.teammateId, target.teammateId)).get()
       const seq = previous?.nextSeq ?? 1
@@ -353,7 +343,7 @@ export class MailboxOperations {
       tx.insert(receipts).values({ messageId: id, recipientId: target.teammateId, state: "unread", mailboxSeq: seq, enqueuedAt: now }).run()
       tx.insert(deliveries).values({ messageId: id, recipientId: target.teammateId, priority: input.priority, batchMs: batches[position]!, attempts: 0 }).run()
     }
-    const data = { message: messageView(tx, id), receipts: input.targets.map((target) => requiredReceipt(tx, id, target.teammateId)), replaced }
+    const data = { message: messageView(tx, id), receipts: input.targets.map((target) => requiredReceipt(tx, id, target.teammateId)), replaced: [] }
     if (input.wait === undefined) return { result: { resultVersion: 1, op: request.op, kind: "snapshot", data }, after: null }
     const opened = sendWait(tx, { requestId: request.requestId, actor: input.actor.teammateId, audience, threadId, waitId: input.wait.waitId, seconds: input.wait.seconds }, required(context))
     return { result: { resultVersion: 1, op: request.op, kind: "snapshot", data: { ...data, wait: opened.wait } }, after: opened.after }
@@ -396,25 +386,11 @@ export class MailboxOperations {
     return selected
   }
 
-  private ack(tx: BoardTransaction, request: AckRequest, now: string): Extract<RetainedResultV1, { op: "ack" }> {
-    const { input } = request
-    const message = tx.select({ expiresAt: messages.expiresAt }).from(messages).where(eq(messages.id, input.messageId)).get()
-    if (message === undefined) fail(OperationCode.UnknownMessage)
-    const before = requiredReceipt(tx, input.messageId, input.actor.teammateId)
-    if (before.state === "cancelled" || before.state === "superseded") fail(OperationCode.ReceiptTerminal)
-    if (before.state === "unread" && message.expiresAt !== null && message.expiresAt <= now) fail(OperationCode.MessageExpired)
-    const receipt = acknowledge(before, now, input.note, input.audit)
-    const result = { resultVersion: 1, op: "ack", kind: "snapshot", data: { receipt } } as const
-    fitResult(result, request.incarnation, request.requestId)
-    if (before.state !== "acked") saveAck(tx, receipt)
-    return result
-  }
-
-  private bulk(tx: BoardTransaction, request: BulkRequest, now: string): AckAllResult | CancelResult {
+  private bulk(tx: BoardTransaction, request: BulkRequest, now: string): CancelResult {
     const actor = identity(tx, request.input.actor)
     let upper: number
     let root = request.requestId
-    let after: BulkCursorV1["after"] = request.op === "ack-all" ? 0 : { storeSeq: 0, position: 0 }
+    let after: BulkCursorV1["after"] = { storeSeq: 0, position: 0 }
     const previousId = request.input.previousRequestId
     if (previousId === null) upper = sequence(tx.get<{ n: number }>(sql`select coalesce(max(store_seq),0) as n from messages`)?.n ?? 0)
     else {
@@ -427,43 +403,17 @@ export class MailboxOperations {
       after = previous.result.data.cursor.after
       root = previous.result.data.cursor.rootRequestId
     }
-    if (request.op === "ack-all") {
-      if (typeof after !== "number") fail(OperationCode.InvalidContinuation)
-      // A reply-expected message the actor has not answered is skipped, never acked: ack is not an answer.
-      const rows = tx.all<{ id: string; seq: number; owed: number }>(sql`select m.id,m.store_seq as seq, ${owesReply(actor.teammateId)} as owed
-        from receipts r join messages m on m.id=r.message_id
-        where r.recipient_id=${actor.teammateId} and m.store_seq<=${upper} and m.store_seq>${after} and ${ackable(now)}
-        order by m.store_seq limit ${BULK_LIMIT + 1}`)
-      const selected: ReceiptViewV1[] = []
-      const skipped: string[] = []
-      let cursor: BulkCursorV1<number> | null = null
-      for (let i = 0; i < Math.min(rows.length, BULK_LIMIT); i++) {
-        const row = rows[i]!
-        const receipt = row.owed === 1 ? null : acknowledge(requiredReceipt(tx, row.id, actor.teammateId), now, request.input.note, request.input.audit)
-        const next = i + 1 < rows.length ? { rootRequestId: root, upper, after: sequence(row.seq, 1, upper) } : null
-        const candidate: AckAllResult = { resultVersion: 1, op: "ack-all", kind: "snapshot",
-          data: { actor, receipts: receipt === null ? selected : [...selected, receipt], skipped: receipt === null ? [...skipped, row.id] : skipped, cursor: next } }
-        if (!fitsResult(candidate, request.incarnation, request.requestId, true)) {
-          if (selected.length + skipped.length === 0) fail(OperationCode.ResultTooLarge)
-          break
-        }
-        if (receipt === null) skipped.push(row.id)
-        else selected.push(receipt)
-        cursor = next
-      }
-      const result: AckAllResult = { resultVersion: 1, op: "ack-all", kind: "snapshot", data: { actor, receipts: selected, skipped, cursor } }
-      fitResult(result, request.incarnation, request.requestId, true)
-      for (const receipt of selected) saveAck(tx, receipt)
-      return result
-    }
     if (typeof after === "number") fail(OperationCode.InvalidContinuation)
     const selection = request.input.selection
-    if (selection.kind === "ids") for (const id of selection.messageIds) {
+    if (selection.kind !== "ids") fail(OperationCode.InvalidRequest, "replace keys are retired")
+    // Short IDs resolve to stored ones; the result names stored IDs.
+    const ids = selection.messageIds.map((id) => storedId(tx, id) ?? fail(OperationCode.UnknownMessage))
+    for (const id of ids) {
       const message = tx.select({ sender: messages.senderId }).from(messages).where(eq(messages.id, id)).get()
       if (message === undefined) fail(OperationCode.UnknownMessage)
       if (message.sender !== actor.teammateId) fail(OperationCode.NotSender)
     }
-    const filter = selection.kind === "ids" ? sql`m.id in (${idList(selection.messageIds)})` : sql`m.replace_key=${selection.replaceKey}`
+    const filter = sql`m.id in (${idList(ids)})`
     const rows = tx.all<{ id: string; seq: number; position: number; recipient: string }>(sql`
       select m.id,m.store_seq as seq,a.position,a.teammate_id as recipient from messages m join message_recipients a on a.message_id=m.id
       where m.sender_id=${actor.teammateId} and ${filter} and m.store_seq<=${upper}

@@ -9,7 +9,7 @@ import type { Node, ParseError } from "jsonc-parser"
 import { DEFAULT_TMUX_OPTIONS } from "@ttt/tmux"
 import type { TmuxOptions } from "@ttt/tmux"
 import { assertName, canonicalJson, isErrno } from "@ttt/board"
-import type { ChatKind } from "@ttt/board"
+import type { ChatKind, QuietWindow } from "@ttt/board"
 
 import { checkName, CliError, errorMessage } from "./cli-error.ts"
 import { parseHarnesses, shippedHarnesses } from "./harnesses.ts"
@@ -18,13 +18,6 @@ import { CONTROL_LIMIT } from "./protocol.ts"
 
 /** Daemon-owned runtime settings loaded once at startup from `config.jsonc` or `config.json`. */
 export interface RuntimeSettings {
-  notifySeconds: number
-  /** Per-teammate batching windows (exact case-sensitive name); a missing name falls back to `notifySeconds`. */
-  notifyOverrides: Record<string, number>
-  /** Minimum gap in seconds after an accepted normal delivery to a recipient; 0 disables only cooldown. */
-  notifyCooldownSeconds: number
-  /** Per-teammate cooldown gaps (exact case-sensitive name); a missing name falls back to `notifyCooldownSeconds`. */
-  notifyCooldownOverrides: Record<string, number>
   readMax: number
   /** `ttt threads --state stale` threshold in minutes; 0 disables the stale filter and mark. */
   staleMinutes: number
@@ -76,6 +69,21 @@ export interface LoadedDaemonConfig {
   configRevision: string
   settings: RuntimeSettings
   serialized: SerializedRuntimeSettings
+  /** Retired keys present in the file: accepted and ignored; `config validate` names them once. */
+  deprecated: string[]
+}
+
+/** Retired timing keys (turn-end delivery replaced them); old files keep them, so they parse and do nothing. */
+export const DEPRECATED_KEYS = ["notifySeconds", "notifyOverrides", "notifyCooldownSeconds", "notifyCooldownOverrides"] as const
+
+/**
+ * Normal reply-needed mail wakes 10 s after the recipient's newest pending one, at most 60 s after its first.
+ * ponytail: fixed, no setting; add one or a burst rule if measurements show split bursts. `TTT_TEST_QUIET_MS`
+ * (tests only) shortens it to N ms quiet and 6N ms at most.
+ */
+export function quietWindow(env: NodeJS.ProcessEnv = process.env): QuietWindow {
+  const test = Number(env["TTT_TEST_QUIET_MS"])
+  return Number.isSafeInteger(test) && test > 0 ? { quietMs: test, maxMs: 6 * test } : { quietMs: 10_000, maxMs: 60_000 }
 }
 
 /** The tool environment each native harness gives the commands its agent runs. */
@@ -123,16 +131,8 @@ export function daemonHome(env: NodeJS.ProcessEnv = process.env): string {
   return env["TTT_HOME"] ?? join(homedir(), ".ttt")
 }
 
-function copyOverrides(source: Record<string, number>): Record<string, number> {
-  return Object.assign(Object.create(null) as Record<string, number>, source)
-}
-
-function defaultRuntimeSettings(): RuntimeSettings {
+export function defaultRuntimeSettings(): RuntimeSettings {
   return {
-    notifySeconds: 20,
-    notifyOverrides: copyOverrides({}),
-    notifyCooldownSeconds: 20,
-    notifyCooldownOverrides: copyOverrides({}),
     readMax: 10,
     staleMinutes: 15,
     wait: { seconds: 120, maxSeconds: 300, maxIdle: 5 },
@@ -155,10 +155,6 @@ export function serializeRuntimeSettings(settings: RuntimeSettings): SerializedR
     }
   }
   return {
-    notifySeconds: settings.notifySeconds,
-    notifyOverrides: copyOverrides(settings.notifyOverrides),
-    notifyCooldownSeconds: settings.notifyCooldownSeconds,
-    notifyCooldownOverrides: copyOverrides(settings.notifyCooldownOverrides),
     readMax: settings.readMax,
     staleMinutes: settings.staleMinutes,
     wait: { ...settings.wait },
@@ -169,15 +165,21 @@ export function serializeRuntimeSettings(settings: RuntimeSettings): SerializedR
   }
 }
 
+/** Every top-level key the parser accepts; `$schema` lets an editor find config.schema.json. */
+export const ROOT_KEYS = ["$schema", ...DEPRECATED_KEYS, "readMax", "staleMinutes", "wait", "capture", "tmux", "harnesses", "wake"]
+export const SECTION_KEYS = { wait: ["seconds", "maxSeconds", "maxIdle"], capture: ["lines", "maxLines"],
+  tmux: ["enabled", "inputSettleMs", "postPasteMs", "enterPresses", "postSendMs", "badges"], wake: ["enabled", "warnSeconds"] }
+
 function settingsSections(raw: unknown, file: string): {
   root: Record<string, unknown>; wait: Record<string, unknown>; capture: Record<string, unknown>
   tmux: Record<string, unknown>; wake: Record<string, unknown>
 } {
-  const root = section(raw, file, "settings", ["notifySeconds", "notifyOverrides", "notifyCooldownSeconds", "notifyCooldownOverrides", "readMax", "staleMinutes", "wait", "capture", "tmux", "harnesses", "wake"])
-  const wait = section(root["wait"], file, "wait", ["seconds", "maxSeconds", "maxIdle"])
-  const capture = section(root["capture"], file, "capture", ["lines", "maxLines"])
-  const tmux = section(root["tmux"], file, "tmux", ["enabled", "inputSettleMs", "postPasteMs", "enterPresses", "postSendMs", "badges"])
-  const wake = section(root["wake"], file, "wake", ["enabled", "warnSeconds"])
+  const root = section(raw, file, "settings", ROOT_KEYS)
+  if (root["$schema"] !== undefined && typeof root["$schema"] !== "string") throw new CliError(`${file}: $schema must be a string`, 2)
+  const wait = section(root["wait"], file, "wait", SECTION_KEYS.wait)
+  const capture = section(root["capture"], file, "capture", SECTION_KEYS.capture)
+  const tmux = section(root["tmux"], file, "tmux", SECTION_KEYS.tmux)
+  const wake = section(root["wake"], file, "wake", SECTION_KEYS.wake)
   return { root, wait, capture, tmux, wake }
 }
 
@@ -224,10 +226,6 @@ export function parseSerializedRuntimeSettings(raw: unknown): SerializedRuntimeS
   }
   if (typeof harnesses["source"] !== "string") throw new CliError(`${file}: invalid harnesses.source`, 4)
   return {
-    notifySeconds: reqInt(root["notifySeconds"], "notifySeconds", 0, MAX_SECONDS),
-    notifyOverrides: timingOverrides(root["notifyOverrides"], file, "notifyOverrides"),
-    notifyCooldownSeconds: reqInt(root["notifyCooldownSeconds"], "notifyCooldownSeconds", 0, MAX_SECONDS),
-    notifyCooldownOverrides: timingOverrides(root["notifyCooldownOverrides"], file, "notifyCooldownOverrides"),
     readMax: reqInt(root["readMax"], "readMax", 1, 1000),
     staleMinutes: reqInt(root["staleMinutes"], "staleMinutes", 0, MAX_SECONDS),
     wait: {
@@ -264,10 +262,6 @@ export function deserializeRuntimeSettings(raw: SerializedRuntimeSettings): Runt
     }
   }
   return {
-    notifySeconds: raw.notifySeconds,
-    notifyOverrides: copyOverrides(raw.notifyOverrides),
-    notifyCooldownSeconds: raw.notifyCooldownSeconds,
-    notifyCooldownOverrides: copyOverrides(raw.notifyCooldownOverrides),
     readMax: raw.readMax,
     staleMinutes: raw.staleMinutes,
     wait: { ...raw.wait },
@@ -281,9 +275,7 @@ export function deserializeRuntimeSettings(raw: SerializedRuntimeSettings): Runt
 function configRevisionOf(serialized: SerializedRuntimeSettings): string {
   const declared = Object.fromEntries(Object.entries(serialized.harnesses.declared).map(([name, preset]) => [name,
     { bin: preset.bin, ready: preset.ready, limited: preset.limited ?? null }]))
-  const effective = { notifySeconds: serialized.notifySeconds, notifyOverrides: serialized.notifyOverrides,
-    notifyCooldownSeconds: serialized.notifyCooldownSeconds, notifyCooldownOverrides: serialized.notifyCooldownOverrides,
-    readMax: serialized.readMax, staleMinutes: serialized.staleMinutes, wait: serialized.wait, capture: serialized.capture,
+  const effective = { readMax: serialized.readMax, staleMinutes: serialized.staleMinutes, wait: serialized.wait, capture: serialized.capture,
     tmux: serialized.tmux, wake: serialized.wake, harnesses: { declared, defaultName: serialized.harnesses.defaultName } }
   return createHash("sha256").update(canonicalJson(effective)).digest("hex")
 }
@@ -314,6 +306,7 @@ export async function loadDaemonConfig(home: string): Promise<LoadedDaemonConfig
   const defaults = defaultRuntimeSettings()
   const found = await readConfigFile(home)
   const settings = found ? applySettings(defaults, found.file, found.text) : defaults
+  const deprecated = found ? DEPRECATED_KEYS.filter((key) => readPath(jsonc(found.file, found.text), [key]) !== undefined) : []
   const serialized = serializeRuntimeSettings(settings)
   const configRevision = configRevisionOf(serialized)
   const file = found?.file ?? null
@@ -322,7 +315,7 @@ export async function loadDaemonConfig(home: string): Promise<LoadedDaemonConfig
   if (Buffer.byteLength(frame) + 1 > CONTROL_LIMIT) {
     throw new CliError(`${file ?? home}: effective configuration exceeds the ${CONTROL_LIMIT}-byte daemon control limit`, 2)
   }
-  return { home, file, configRevision, settings, serialized }
+  return { home, file, configRevision, settings, serialized, deprecated }
 }
 
 /** The first existing config file; a malformed one fails in `applySettings` rather than falling through. */
@@ -352,13 +345,15 @@ function jsoncValue(node: Node | undefined): unknown {
   return out
 }
 
-function applySettings(defaults: RuntimeSettings, file: string, text: string): RuntimeSettings {
+function jsonc(file: string, text: string): unknown {
   const errors: ParseError[] = []
   const raw: unknown = jsoncValue(parseTree(text, errors, { allowTrailingComma: true }))
-  if (errors[0]) {
-    throw new CliError(`${file}: ${printParseErrorCode(errors[0].error)} at offset ${errors[0].offset}`, 2)
-  }
-  const { root, wait, capture, tmux, wake } = settingsSections(raw, file)
+  if (errors[0]) throw new CliError(`${file}: ${printParseErrorCode(errors[0].error)} at offset ${errors[0].offset}`, 2)
+  return raw
+}
+
+function applySettings(defaults: RuntimeSettings, file: string, text: string): RuntimeSettings {
+  const { root, wait, capture, tmux, wake } = settingsSections(jsonc(file, text), file)
   const int = (value: unknown, path: string, fallback: number, max?: number): number => positiveInt(value, file, path, fallback, max)
   const atLeastOne = (value: unknown, path: string, fallback: number, max?: number): number => {
     const parsed = int(value, path, fallback, max)
@@ -381,10 +376,6 @@ function applySettings(defaults: RuntimeSettings, file: string, text: string): R
   }
 
   return {
-    notifySeconds: int(root["notifySeconds"], "notifySeconds", defaults.notifySeconds, MAX_SECONDS),
-    notifyOverrides: timingOverrides(root["notifyOverrides"], file, "notifyOverrides"),
-    notifyCooldownSeconds: int(root["notifyCooldownSeconds"], "notifyCooldownSeconds", defaults.notifyCooldownSeconds, MAX_SECONDS),
-    notifyCooldownOverrides: timingOverrides(root["notifyCooldownOverrides"], file, "notifyCooldownOverrides"),
     readMax: atLeastOne(root["readMax"], "readMax", defaults.readMax, 1000),
     staleMinutes: positiveInt(root["staleMinutes"], file, "staleMinutes", defaults.staleMinutes, MAX_SECONDS),
     wait: {
@@ -425,20 +416,6 @@ function positiveInt(value: unknown, file: string, path: string, fallback: numbe
   return value
 }
 
-/** Per-teammate timing overrides. Keys are exact case-sensitive teammate names, values are non-negative seconds. */
-function timingOverrides(value: unknown, file: string, path: string): Record<string, number> {
-  if (value === undefined) return copyOverrides({})
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new CliError(`${file}: ${path} must be an object`, 2)
-  }
-  const overrides = Object.create(null) as Record<string, number>
-  for (const [name, seconds] of Object.entries(value)) {
-    checkName(() => { assertName(name, `${path} teammate name`) }, file)
-    overrides[name] = positiveInt(seconds, file, `${path}.${name}`, 0, MAX_SECONDS)
-  }
-  return overrides
-}
-
 function warnSeconds(value: unknown, file: string, fallback: number): number {
   if (value === undefined) return fallback
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 10 || value > 86_400) {
@@ -461,7 +438,7 @@ function bool(value: unknown, file: string, path: string, fallback: boolean): bo
 /** Old settings filenames, highest priority first. Migration input only, never read at runtime. */
 const LEGACY_SETTINGS_FILES = ["settings.jsonc", "settings.json"] as const
 /** Values the new schema still supports, in reporting order. Retired `boardRoot`/lock keys stay out. */
-const LEGACY_KEYS = ["notifySeconds", "notifyOverrides", "readMax", "wait.seconds", "wait.maxSeconds", "wait.maxIdle",
+const LEGACY_KEYS = ["readMax", "wait.seconds", "wait.maxSeconds", "wait.maxIdle",
   "capture.lines", "capture.maxLines", "tmux.inputSettleMs", "tmux.postPasteMs", "tmux.enterPresses",
   "tmux.postSendMs", "tmux.badges", "harnesses"] as const
 
@@ -565,7 +542,7 @@ function nested(keys: string[], value: (key: string) => unknown): Record<string,
   return root
 }
 
-const NESTED_SECTIONS = { wait: ["seconds", "maxSeconds", "maxIdle"], capture: ["lines", "maxLines"],
+const NESTED_SECTIONS = { wait: SECTION_KEYS.wait, capture: SECTION_KEYS.capture,
   tmux: ["inputSettleMs", "postPasteMs", "enterPresses", "postSendMs", "badges"] } as const
 
 function safeValidate(validate: (keys: string[]) => void, keys: string[]): boolean {

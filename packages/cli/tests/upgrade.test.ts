@@ -73,7 +73,8 @@ async function upgradesStore(bin: string, version: number): Promise<void> {
   const tables = ["sessions", "messages", "message_recipients", "receipts", "mailbox_sequences", "runtime_bindings", "deliveries", "operation_results"]
   // Columns a later migration adds; the rest must survive every upgrade byte for byte.
   const columns: Record<string, string> = { runtime_bindings: "id, teammate_id, kind, descriptor, active, created_at",
-    receipts: "message_id, recipient_id, state, mailbox_seq, enqueued_at, notified_at, read_at, acked_at" }
+    receipts: "message_id, recipient_id, state, mailbox_seq, enqueued_at, notified_at, read_at, acked_at",
+    messages: "store_seq, id, thread_id, sender_id, created_at, kind, body" }
   const fingerprint = (db: DatabaseSync): string => createHash("sha256").update(JSON.stringify([...tables.map((table) =>
     db.prepare(`select ${columns[table] ?? "*"} from ${table} order by 1, 2`).all()),
   db.prepare("select id, session_id, name, origin from teammates order by id").all(), db.prepare("select id, creator_session_id, subject, created_at from threads order by id").all()])).digest("hex")
@@ -104,8 +105,11 @@ async function upgradesStore(bin: string, version: number): Promise<void> {
     await start()
     assert.deepEqual(meta(), upgraded)
     assert.equal(read(fingerprint), before, "row counts and message bytes are unchanged")
-    assert.deepEqual(read((db) => db.prepare("select id, state, root_sender_id from threads order by id").all()),
-      [{ id: pruned, state: "open", root_sender_id: null }, { id: root, state: "open", root_sender_id: alice }])
+    // Short IDs are backfilled: threads count per UTC day by creation, messages per thread.
+    assert.deepEqual(read((db) => db.prepare("select id, state, root_sender_id, ref from threads order by id").all()),
+      [{ id: pruned, state: "open", root_sender_id: null, ref: "T20261101-1" }, { id: root, state: "open", root_sender_id: alice, ref: "T20261101-2" }])
+    assert.deepEqual(read((db) => db.prepare("select id, thread_seq from messages order by store_seq").all()),
+      [{ id: root, thread_seq: 1 }, { id: reply, thread_seq: 2 }, { id: orphan, thread_seq: 1 }])
     await start()
     assert.deepEqual([meta(), read(fingerprint)], [upgraded, before], "the migration applies once")
     // An older backup stays restorable and upgrades on the next open.

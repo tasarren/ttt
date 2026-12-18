@@ -2,13 +2,13 @@ import { randomUUID } from "node:crypto"
 import { sql } from "drizzle-orm"
 import type { SQL } from "drizzle-orm"
 import type { BoardTransaction } from "../database.ts"
-import { queuedWakes, waits } from "../schema.ts"
-import { BULK_LIMIT, OperationCode, array, canonicalJson, choice, fail, messageId, parseObject, sequence, unique, uuid } from "./boundary.ts"
-import type { IdentityViewV1 } from "./boundary.ts"
+import { waits } from "../schema.ts"
+import { BULK_LIMIT, OperationCode, array, choice, fail, messageId, parseObject, sequence, unique, uuid } from "./boundary.ts"
+import type { IdentityViewV1, MessageViewV1 } from "./boundary.ts"
 import { identityView } from "./results.ts"
 import { covers } from "./waits.ts"
 import type { WaitContext } from "./waits.ts"
-import { identity } from "./views.ts"
+import { identity, messageView } from "./views.ts"
 
 const NOTICE_BINDING_LIMIT = 16
 const NOTICE_THREAD_LIMIT = 100
@@ -17,7 +17,11 @@ export type NoticesInput = { bindings: string[]; max: number }
 type ThreadNotice = { threadId: string; unread: number; firstMessageId: string }
 export type BindingNotice =
   | { bindingId: string; state: "stale" }
-  | { bindingId: string; state: "active"; actor: IdentityViewV1; eligible: number; suppressed: number; threads: ThreadNotice[]; remainingThreads: number }
+  /**
+   * `urgent`: eligible urgent messages (mid-turn hooks show mail only then); `waking`: eligible urgent or reply-needed
+   * messages (a turn-end hook continues a turn only for them, never for FYI mail alone).
+   */
+  | { bindingId: string; state: "active"; actor: IdentityViewV1; eligible: number; urgent: number; waking: number; suppressed: number; threads: ThreadNotice[]; remainingThreads: number }
 export type NoticesData = { bindings: BindingNotice[] }
 
 /**
@@ -44,16 +48,16 @@ export function decodeNotices(value: unknown, input: NoticesInput): NoticesData 
       const s = parseObject(item, ["bindingId", "state"])
       return { bindingId: uuid(s["bindingId"]), state: "stale" }
     }
-    const a = parseObject(item, ["bindingId", "state", "actor", "eligible", "suppressed", "threads", "remainingThreads"])
+    const a = parseObject(item, ["bindingId", "state", "actor", "eligible", "urgent", "waking", "suppressed", "threads", "remainingThreads"])
     choice(a["state"], ["active"])
     const threads = unique(array(a["threads"], (t) => {
       const v = parseObject(t, ["threadId", "unread", "firstMessageId"])
       return { threadId: messageId(v["threadId"]), unread: sequence(v["unread"], 1), firstMessageId: messageId(v["firstMessageId"]) }
     }), (t) => t.threadId)
     const notice = { bindingId: uuid(a["bindingId"]), state: "active" as const, actor: identityView(a["actor"]), eligible: sequence(a["eligible"]),
-      suppressed: sequence(a["suppressed"]), threads, remainingThreads: sequence(a["remainingThreads"]) }
+      urgent: sequence(a["urgent"]), waking: sequence(a["waking"]), suppressed: sequence(a["suppressed"]), threads, remainingThreads: sequence(a["remainingThreads"]) }
     const shown = threads.reduce((sum, t) => sum + t.unread, 0)
-    if (threads.length > input.max || shown > notice.eligible || (notice.remainingThreads > 0) !== (shown < notice.eligible)
+    if (threads.length > input.max || shown > notice.eligible || notice.urgent > notice.waking || notice.waking > notice.eligible || (notice.remainingThreads > 0) !== (shown < notice.eligible)
       || threads.length === 0 && notice.eligible > 0) fail(OperationCode.InvalidRequest, "inconsistent notice counts")
     return notice
   })
@@ -85,14 +89,16 @@ export function notices(tx: BoardTransaction, input: NoticesInput, now: string, 
     const actor = identity(tx, { sessionId: bound.session_id, teammateId: bound.teammate_id })
     const covered = coverage(tx, actor.teammateId, context)
     const source = sql`from receipts r join messages m on m.id=r.message_id where ${eligibleReceipt(actor.teammateId, now)}`
-    const totals = tx.get<{ all: number; hidden: number | null }>(sql`select count(*) as "all", sum(${covered}) as hidden ${source}`)!
+    const totals = tx.get<{ all: number; hidden: number | null; urgent: number | null; waking: number | null }>(sql`select count(*) as "all",
+      sum(${covered}) as hidden, sum(m.priority='urgent' and not (${covered})) as urgent,
+      sum((m.priority='urgent' or m.reply_expected=1) and not (${covered})) as waking ${source}`)!
     const suppressed = totals.hidden ?? 0
     const groups = tx.all<{ thread_id: string; unread: number; first: string }>(sql`with e as (select m.id, m.thread_id,
         row_number() over (order by m.created_at, coalesce(r.mailbox_seq,0), m.id) as n ${source} and not (${covered}))
       select thread_id, count(*) as unread, (select id from e f where f.thread_id=e.thread_id order by n limit 1) as first
       from e group by thread_id order by min(n)`)
     const threads = groups.slice(0, input.max).map((g) => ({ threadId: g.thread_id, unread: g.unread, firstMessageId: g.first }))
-    return { bindingId, state: "active", actor, eligible: totals.all - suppressed, suppressed, threads, remainingThreads: groups.length - threads.length }
+    return { bindingId, state: "active", actor, eligible: totals.all - suppressed, urgent: totals.urgent ?? 0, waking: totals.waking ?? 0, suppressed, threads, remainingThreads: groups.length - threads.length }
   }) }
 }
 
@@ -100,37 +106,31 @@ export const DELIVERY_RECIPIENT_LIMIT = 4
 const DELIVERY_REF_LIMIT = 100
 const RETRY_BASE_MS = 100
 const RETRY_CAP_MS = 2000
-/** Maximum retention for persisted queued-wake metadata, even if referenced mail stays unread. */
-const QUEUED_WAKE_TTL_MS = 24 * 60 * 60 * 1000
-/** Maximum persisted queued-wake rows; oldest rows are pruned on insert. */
-const QUEUED_WAKE_LIMIT = 128
-/** Maximum failed withdrawal retries before dropping a stale queued-wake record. */
-const QUEUED_WAKE_MAX_ATTEMPTS = 5
 
-/** Batch windows from the daemon's validated settings; a teammate name override wins over the default. */
-export type DeliveryWindows = { seconds: number; overrides: Record<string, number> }
+/**
+ * Quiet window for normal reply-needed mail: due `quietMs` after the recipient's newest pending one, at most `maxMs`
+ * after its first. Urgent mail is due at once; FYI (`--no-reply`) mail is never due by itself and rides along.
+ */
+export type QuietWindow = { quietMs: number; maxMs: number }
 export type DeliveryJob =
-  /** `panes`: tmux delivery is on; `wake`: chats with a stored route are woken (REQ-34, REQ-40). `cooldowns` maps recipientId to normal cooldown end epoch ms. */
-  | { op: "claim"; windows: DeliveryWindows; cooldowns?: Record<string, number>; recipients: number; panes: boolean; wake: boolean }
+  /** `panes`: tmux delivery is on; `wake`: chats with a stored route are woken (REQ-34, REQ-40). */
+  | { op: "claim"; window: QuietWindow; recipients: number; panes: boolean; wake: boolean }
   /** Recheck a claimed attempt against `targetBindingId` before wake or paste: drop terminal rows, release wait-covered rows without retry penalty, rebuild eligible summary and fresh route. */
   | { op: "recheck"; token: string; bindingId: string; targetBindingId?: string }
-  | { op: "finish"; token: string; bindingId: string; targetBindingId?: string; accepted: string[]; rest: "retry" | "drop"; queued?: { externalId: string; registration: string } }
+  /** `read`: the accepted wake carried the bodies, so its receipts become read, not only notified. */
+  | { op: "finish"; token: string; bindingId: string; targetBindingId?: string; accepted: string[]; rest: "retry" | "drop"; read?: boolean }
   /**
    * The daemon verified this seat is gone: a closed pane or ended server (`tmux`), or an agy chat whose process
    * released its presence lock (`antigravity`). Its binding ends, mail stays.
    */
   | { op: "release"; kind: "tmux" | "antigravity"; descriptor: string }
-  /** Persisted queued wakes whose referenced mail all left unread or expired (without waiting for settlement). */
-  | { op: "staleWakes" }
-  /** Record the outcome of withdrawing one persisted queued wake: remove on done/over-cap, else backoff retry. */
-  | { op: "wakeWithdrawn"; token: string; outcome: "done" | "retry" }
   | { op: "reset" }
   /** Active tmux seats and agy chats with their teammate names, for the daemon's closed-seat sweep. */
   | { op: "seats" }
 /** A routed chat binding: its kind, chat ID and stored route address (REQ-37). */
 type DeliveryWake = { kind: string; chat: string; route: string }
-type RecheckedAttempt = { refs: string[]; senders: { name: string; count: number }[]; unreadTotal: number; urgent: boolean; wake: DeliveryWake | null }
-type StaleWake = { token: string; bindingId: string; externalId: string; registration: string; kind: string; chat: string }
+/** `messages`: the claimed mail in full, only for a chat wake (the stored turn carries the bodies). */
+type RecheckedAttempt = { refs: string[]; senders: { name: string; count: number }[]; unreadTotal: number; urgent: boolean; wake: DeliveryWake | null; messages: MessageViewV1[] }
 /**
  * One claimed attempt: the chat to wake and/or the exact pane seat, referenced message IDs and the summary.
  * `bindingId` is the chat binding when `wake` is set, else the pane binding; `paneBindingId` always carries the pane binding when present.
@@ -144,8 +144,6 @@ export type DeliveryResult =
   | { op: "recheck"; attempt: RecheckedAttempt | null }
   | { op: "finish"; completed: number; retried: number; dropped: number }
   | { op: "release"; released: number }
-  | { op: "staleWakes"; wakes: StaleWake[]; nextMs: number | null }
-  | { op: "wakeWithdrawn"; removed: boolean }
   | { op: "reset"; cleared: number }
   | { op: "seats"; seats: { name: string; kind: "tmux" | "antigravity"; descriptor: string }[] }
 
@@ -179,8 +177,6 @@ export function delivery(tx: BoardTransaction, job: DeliveryJob, context: WaitCo
       const released = tx.all(sql`update runtime_bindings set active=0 where active=1 and kind=${job.kind} and descriptor=${job.descriptor} returning 1`).length
       return { result: { op: "release", released }, changed: released > 0 }
     }
-    case "staleWakes": return staleWakes(tx, now, nowMs)
-    case "wakeWithdrawn": return wakeWithdrawn(tx, job, nowMs)
     case "claim": return claim(tx, job, context, now, nowMs)
     case "seats": return { result: { op: "seats", seats: tx.all<{ name: string; kind: "tmux" | "antigravity"; descriptor: string }>(sql`select t.name,
       b.kind, b.descriptor from runtime_bindings b join teammates t on t.id=b.teammate_id where b.active=1 and b.kind in ('tmux','antigravity')`) }, changed: false }
@@ -217,23 +213,24 @@ function claim(tx: BoardTransaction, job: Extract<DeliveryJob, { op: "claim" }>,
   const attempts: DeliveryAttempt[] = []
   let nextMs: number | null = expiry
   for (const c of candidates) {
-    const windowSeconds = Object.hasOwn(job.windows.overrides, c.name) ? job.windows.overrides[c.name]! : job.windows.seconds
-    const windowMs = windowSeconds * 1000
-    const cooldownUntil = job.cooldowns !== undefined && Object.hasOwn(job.cooldowns, c.recipient_id) ? job.cooldowns[c.recipient_id]! : 0
-    // Due = max(original batch + window, retry due, cooldown end) for normal work; urgent bypasses batch and cooldown.
-    const ready = sql`max(d.batch_ms + case d.priority when 'urgent' then 0 else ${windowMs} end, coalesce(d.retry_ms, 0), case d.priority when 'urgent' then 0 else ${cooldownUntil} end)`
-    const rows = tx.all<{ id: string; urgent: number; sender: string; ready: number; covered: number }>(sql`select m.id,
-      d.priority='urgent' as urgent, s.name as sender, ${ready} as ready, ${coverage(tx, c.recipient_id, context)} as covered
+    const rows = tx.all<{ id: string; urgent: number; reply: number; sender: string; enqueued: string; retry: number; covered: number }>(sql`select m.id,
+      d.priority='urgent' as urgent, m.reply_expected as reply, s.name as sender, r.enqueued_at as enqueued, coalesce(d.retry_ms, 0) as retry,
+      ${coverage(tx, c.recipient_id, context)} as covered
       from deliveries d join receipts r on r.message_id=d.message_id and r.recipient_id=d.recipient_id
       join messages m on m.id=d.message_id join teammates s on s.id=m.sender_id
       where d.recipient_id=${c.recipient_id} and ${eligibleReceipt(c.recipient_id, now)}
       order by d.priority='urgent' desc, m.created_at, m.id`)
     // Covered work keeps its times. Wait expiry has no event, so due covered work rechecks each second.
-    const due = rows.filter((row) => row.ready <= nowMs && row.covered === 0).slice(0, DELIVERY_REF_LIMIT)
-    for (const row of rows) {
-      const at = row.ready > nowMs ? row.ready : row.covered === 1 ? nowMs + 1000 : null
-      if (at !== null) nextMs = Math.min(nextMs ?? at, at)
-    }
+    const open = rows.filter((row) => row.covered === 0)
+    const normal = open.filter((row) => row.urgent === 0 && row.reply === 1).map((row) => Date.parse(row.enqueued))
+    const quietAt = normal.length === 0 ? null : Math.min(Math.max(...normal) + job.window.quietMs, Math.min(...normal) + job.window.maxMs)
+    // Only urgent or reply-needed mail wakes; FYI mail rides along with whatever wakes next.
+    const triggers = open.map((row) => row.urgent === 1 ? row.retry : row.reply === 1 ? Math.max(quietAt!, row.retry) : null)
+      .filter((at) => at !== null)
+    const wakes = triggers.some((at) => at <= nowMs)
+    for (const at of [...triggers.filter((at) => at > nowMs), ...open.filter((row) => wakes && row.retry > nowMs).map((row) => row.retry),
+      ...rows.some((row) => row.covered === 1 && (row.urgent === 1 || row.reply === 1)) ? [nowMs + 1000] : []]) nextMs = Math.min(nextMs ?? at, at)
+    const due = wakes ? open.filter((row) => row.retry <= nowMs).slice(0, DELIVERY_REF_LIMIT) : []
     // Full capacity: the next finished attempt claims again.
     if (due.length === 0 || free <= 0) continue
     free--
@@ -247,7 +244,7 @@ function claim(tx: BoardTransaction, job: Extract<DeliveryJob, { op: "claim" }>,
   return { result: { op: "claim", attempts, nextMs }, changed: settled > 0 || removed > 0 || attempts.length > 0 }
 }
 
-function attemptSummary(tx: BoardTransaction, recipientId: string, rows: { id: string; urgent: number; sender: string }[], now: string): Omit<RecheckedAttempt, "wake"> {
+function attemptSummary(tx: BoardTransaction, recipientId: string, rows: { id: string; urgent: number; sender: string }[], now: string): Omit<RecheckedAttempt, "wake" | "messages"> {
   const senders = new Map<string, number>()
   for (const row of rows) senders.set(row.sender, (senders.get(row.sender) ?? 0) + 1)
   const unreadTotal = tx.get<{ n: number }>(sql`select count(*) as n from receipts r join messages m on m.id=r.message_id
@@ -291,74 +288,15 @@ function recheck(tx: BoardTransaction, job: Extract<DeliveryJob, { op: "recheck"
   }
   if (kept.length === 0 || !validTarget) return { result: { op: "recheck", attempt: null }, changed }
   const wake = bound.kind === "tmux" ? null : { kind: bound.kind, chat: bound.descriptor, route: bound.route! }
-  return { result: { op: "recheck", attempt: { ...attemptSummary(tx, bound.teammate_id, kept, now), wake } }, changed }
-}
-
-function staleWakes(tx: BoardTransaction, now: string, nowMs: number): { result: DeliveryResult; changed: boolean } {
-  const cutoff = new Date(nowMs - QUEUED_WAKE_TTL_MS).toISOString()
-  const changed = tx.all(sql`delete from queued_wakes where created_at <= ${cutoff} returning 1`).length > 0
-  const rows = tx.all<{ token: string; binding_id: string; external_id: string; registration: string; refs: string; created_at: string; retry_ms: number | null;
-    teammate_id: string; active: number; kind: string; chat: string }>(sql`select
-    q.token, q.binding_id, q.external_id, q.registration, q.refs, q.created_at, q.retry_ms, b.teammate_id, b.active, b.kind, b.descriptor as chat
-    from queued_wakes q join runtime_bindings b on b.id=q.binding_id order by q.created_at, q.token`)
-  const wakes: StaleWake[] = []
-  let nextMs: number | null = null
-  for (const row of rows) {
-    // Schedule TTL pruning even if mail stays unread and no later mailbox write arrives.
-    const ttlAt = Date.parse(row.created_at) + QUEUED_WAKE_TTL_MS
-    nextMs = Math.min(nextMs ?? ttlAt, ttlAt)
-    // An inactive original binding no longer owns those receipts; withdraw its queued wake even if mail is still unread.
-    if (row.active === 1) {
-      const eligible = tx.get<{ n: number }>(sql`select count(*) as n from receipts r join messages m on m.id=r.message_id
-        where ${eligibleReceipt(row.teammate_id, now)} and r.message_id in (select value from json_each(${row.refs}))`)?.n ?? 0
-      if (eligible > 0) continue
-    }
-    if (row.retry_ms !== null && row.retry_ms > nowMs) {
-      nextMs = Math.min(nextMs, row.retry_ms)
-      continue
-    }
-    wakes.push({ token: row.token, bindingId: row.binding_id, externalId: row.external_id, registration: row.registration, kind: row.kind, chat: row.chat })
-  }
-  return { result: { op: "staleWakes", wakes, nextMs }, changed }
-}
-
-function wakeWithdrawn(tx: BoardTransaction, job: Extract<DeliveryJob, { op: "wakeWithdrawn" }>, nowMs: number): { result: DeliveryResult; changed: boolean } {
-  if (job.outcome === "done") {
-    const removed = tx.all(sql`delete from queued_wakes where token=${job.token} returning 1`).length > 0
-    return { result: { op: "wakeWithdrawn", removed }, changed: removed }
-  }
-  const row = tx.get<{ attempts: number }>(sql`select attempts from queued_wakes where token=${job.token}`)
-  if (row === undefined) return { result: { op: "wakeWithdrawn", removed: false }, changed: false }
-  if (row.attempts + 1 >= QUEUED_WAKE_MAX_ATTEMPTS) {
-    tx.run(sql`delete from queued_wakes where token=${job.token}`)
-    return { result: { op: "wakeWithdrawn", removed: true }, changed: true }
-  }
-  const retry = nowMs + Math.min(RETRY_BASE_MS * 2 ** row.attempts, RETRY_CAP_MS)
-  tx.run(sql`update queued_wakes set attempts=attempts+1, retry_ms=${retry} where token=${job.token}`)
-  return { result: { op: "wakeWithdrawn", removed: false }, changed: true }
-}
-
-function recordQueuedWake(tx: BoardTransaction, job: Extract<DeliveryJob, { op: "finish" }>, now: string): boolean {
-  if (job.queued === undefined || job.accepted.length === 0) return false
-  if (tx.get(sql`select 1 from runtime_bindings where id=${job.bindingId}`) === undefined) return false
-  tx.insert(queuedWakes).values({
-    token: job.token, bindingId: job.bindingId, externalId: job.queued.externalId,
-    registration: job.queued.registration, refs: canonicalJson([...new Set(job.accepted)]),
-    createdAt: now, attempts: 0, retryMs: null,
-  }).onConflictDoNothing().run()
-  tx.run(sql`delete from queued_wakes where token in (
-    select token from queued_wakes order by created_at desc, token desc limit -1 offset ${QUEUED_WAKE_LIMIT})`)
-  return true
+  const messages = wake === null ? [] : kept.map((row) => messageView(tx, row.id))
+  return { result: { op: "recheck", attempt: { ...attemptSummary(tx, bound.teammate_id, kept, now), wake, messages } }, changed }
 }
 
 function finish(tx: BoardTransaction, job: Extract<DeliveryJob, { op: "finish" }>, now: string, nowMs: number): { result: DeliveryResult; changed: boolean } {
   const rows = tx.all<{ message_id: string; recipient_id: string; attempts: number }>(sql`select message_id, recipient_id, attempts
     from deliveries where token=${job.token} and binding_id=${job.bindingId}`)
-  // A token with no rows is a stale attempt: it changes nothing for receipts, but still records an accepted queued wake for withdrawal.
-  if (rows.length === 0) {
-    const tracked = recordQueuedWake(tx, job, now)
-    return { result: { op: "finish", completed: 0, retried: 0, dropped: 0 }, changed: tracked }
-  }
+  // A token with no rows is a stale attempt: it changes nothing.
+  if (rows.length === 0) return { result: { op: "finish", completed: 0, retried: 0, dropped: 0 }, changed: false }
   const claimed = new Set(rows.map((row) => row.message_id))
   if (job.accepted.some((id) => !claimed.has(id))) fail(OperationCode.InvalidRequest, "accepted reference was not claimed by this attempt")
   // A replaced binding cannot complete receipts: its accepted work retries for the current seat.
@@ -372,8 +310,8 @@ function finish(tx: BoardTransaction, job: Extract<DeliveryJob, { op: "finish" }
     const key = sql`message_id=${row.message_id} and recipient_id=${row.recipient_id}`
     if (accepted.has(row.message_id)) {
       completed++
-      tx.run(sql`update receipts set notified_at=${now} where ${key} and state='unread' and exists (select 1 from messages m
-        where m.id=receipts.message_id and (m.expires_at is null or m.expires_at>${now}))`)
+      tx.run(sql`update receipts set notified_at=${now}${job.read === true ? sql`, state='read', read_at=${now}` : sql``} where ${key}
+        and state='unread' and exists (select 1 from messages m where m.id=receipts.message_id and (m.expires_at is null or m.expires_at>${now}))`)
       tx.run(sql`delete from deliveries where ${key}`)
     } else if (job.rest === "drop" && current) {
       dropped++
@@ -384,7 +322,5 @@ function finish(tx: BoardTransaction, job: Extract<DeliveryJob, { op: "finish" }
       tx.run(sql`update deliveries set token=null, binding_id=null, attempts=attempts+1, retry_ms=${retry} where ${key}`)
     }
   }
-  // Track an accepted OpenCode wake even if the chat binding was replaced before finish, so it can still be withdrawn.
-  recordQueuedWake(tx, job, now)
   return { result: { op: "finish", completed, retried, dropped }, changed: true }
 }

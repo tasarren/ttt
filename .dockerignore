@@ -1,6 +1,9 @@
 # Only verification inputs enter the image; host config, Git data and scratch stay outside.
 **
 !README.md
+!config.schema.json
+!docs/
+!docs/limitations.md
 !LICENSE
 !package.json
 !pnpm-lock.yaml

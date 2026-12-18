@@ -13,7 +13,7 @@ import { NAME_RE, UUID_RE } from "./model.ts"
 export const SCHEMA_VERSION = 10
 export const READER_VERSION = 10
 /** SHA-256 of the newest packaged migration.sql. Schema version N has applied migrations 1..N in order. */
-export const SCHEMA_DIGEST = "f6b0a65e1e7dac5634506f26fc6d13a2eae7692efbccf164e039bb0e35844c76"
+export const SCHEMA_DIGEST = "db8ddd21b1731d259712b6b1cc5e0110a6bd34f477fa100d1baddf88e25f91d2"
 /** Per schema version, the SHA-256 of the migration that produced it. Never edit a released migration. */
 const MIGRATION_DIGESTS = [
   "2af4615e859cce8422fcd6bd228543f1f0e670042f500660705c2a7d086683c7",
@@ -404,6 +404,8 @@ function insertSeed(tx: BoardTransaction, seed: ImportSeed): void {
   for (const row of seed.recipients) tx.insert(messageRecipients).values(row).run()
   for (const row of seed.receipts) tx.insert(receipts).values(row).run()
   for (const row of seed.sequences) tx.insert(mailboxSequences).values(row).run()
+  // Short thread/message IDs: the same backfill the v10 migration runs (its UPDATE statements).
+  for (const statement of migrationSteps()[9]!.filter((line) => line.startsWith("UPDATE"))) tx.run(sql.raw(statement))
   tx.insert(importLedger).values({ ...seed.ledger, id: 1 }).run()
   tx.insert(storeMeta).values({ id: 1, schemaVersion: SCHEMA_VERSION, minReaderVersion: READER_VERSION,
     schemaDigest: SCHEMA_DIGEST, incarnation: randomUUID(), createdAt: seed.ledger.importedAt, writeCount: 0 }).run()

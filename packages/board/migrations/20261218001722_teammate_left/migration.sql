@@ -1,1 +1,0 @@
-ALTER TABLE `teammates` ADD `left_at` text;

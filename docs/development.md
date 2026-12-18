@@ -116,9 +116,11 @@ Ownership rules:
   `createSession` in `commands/tmux/setup.ts` is the shared flow; the placeholder window
   `ttt-setup` exists only until the layout's windows are up. Layout parsing is covered by
   `packages/cli/tests/layout.test.ts`.
-- One operation lives in one file. `commands/send.ts` holds `send` (one target, several, or `--all`) and `reply` because they
-  share the same `deliver` flow; `commands/inbox.ts` holds the read side and its formatters;
-  `commands/cancel.ts` owns the sender's retract flow over `board.cancel` and `board.messagesByReplaceKey`.
+- One operation lives in one file. `commands/send.ts` holds `send` (one target, several, or `--all`) and the shared
+  `deliver` flow; `commands/thread.ts` holds the `ttt thread` verbs (new, reply, send, add, view, name/close/reopen);
+  `commands/inbox.ts` holds the read side and its formatters; `commands/cancel.ts` owns the sender's retract flow.
+- Short IDs (schema 10): `threads.ref` (`T<YYYYMMDD>-<N>`) and `messages.thread_seq`; the board's `storedId`
+  resolves a typed short ID to the stored `ttt-...` one, and `messageView` adds `ref`, `threadRef`, `threadName`.
 
 ## Toolchain
 
@@ -173,8 +175,9 @@ docker compose down
 
 The lab starts each TUI without the credentials of the other routes, so a native key never reaches the proxy and a
 selected credential that fails is reported as a failure, never replaced. A harness with no route fails; pick fewer
-with `TTT_LAB_HARNESSES`, which takes any of `claude`, `codex`, `opencode`, `opencode-standalone` and `antigravity`
-(default: all). OpenCode runs every case twice: `opencode` uses the default background service (the shared-service
+with `TTT_LAB_HARNESSES` via `docker compose run --rm -e TTT_LAB_HARNESSES="opencode opencode-standalone" verify`;
+it takes any of `claude`, `codex`, `opencode`, `opencode-standalone` and `antigravity` (default: all).
+OpenCode runs every case twice: `opencode` uses the default background service (the shared-service
 path real users have, with its `service.json` registration), `opencode-standalone` runs `--standalone` (private
 server in the TUI, no registration). Sign-in files reach `verify` only, through an untracked `compose.override.yaml` (Compose
 loads it automatically), and are copied into the container's in-memory home, so token refreshes never touch the
@@ -258,7 +261,7 @@ folder, never `/tmp`, and scratch folders never see this checkout as their git r
 below the 108-byte Unix limit; a deeper checkout path would need a shorter `TMPDIR`.
 Tests that need tmux start a private server socket: `packages/tmux/tests/tmux.test.ts` (the package
 adapter) and `packages/cli/tests/e2e.test.ts` (the real CLI from source with the environment tmux gives
-a process inside a pane (`TMUX`, `TMUX_PANE`, plus a temp `TTT_HOME` with `notifySeconds: 1`), asserting
+a process inside a pane (`TMUX`, `TMUX_PANE`, plus a temp `TTT_HOME`; vitest sets `TTT_TEST_QUIET_MS=1000` for a 1 s quiet window), asserting
 on `capture-pane` output and the SQLite store). Neither touches your own tmux session. The CLI e2e declares
 a `shell` harness in its settings file (`bin sh`, a prompt regex), so its opens never depend on the
 machine's `harnesses` section, and covers the seat model end to end (a second pane becomes WINDOW-N;

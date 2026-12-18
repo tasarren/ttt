@@ -300,10 +300,10 @@ test("ACC-48/51 a chat ID decides the caller; join refuses a held name without -
     const sent = await tttEnv(home, chat("s2"), "send", "A:Cee", "--", "for-s3")
     assert.deepEqual([sent.code, sent.stderr], [0, ""])
     // T8: a sender from another session reads as SESSION:NAME.
-    const forAnn = /\[1\/1\] A:Ay (ttt-\S+) [^]*for-ann/.exec(await run(inPane("s2"), "read"))?.[1] ?? assert.fail("A:Ay label")
-    assert.match(await run(inPane("s2"), "thread", forAnn), /members: A:Ay, Ann[^]*A:Ay -> Ann [^]*\n {2}Ann: read /)
+    const forAnn = /^T\d{8}-\d+ · A:Ay (T\S+) · [^]*for-ann/.exec(await run(inPane("s2"), "read"))?.[1] ?? assert.fail("A:Ay label")
+    assert.match(await run(inPane("s2"), "thread", forAnn), /· A:Ay, Ann · 1 message\n[^]*\n {2}Ann: read /)
     await run(inPane("s2"), "send", "A:Ay", "--no-reply", "--", "back")
-    assert.match(await run(inPane(""), "read"), /\[1\/1\] Demo:Ann ttt-\S+ [^]*back/)
+    assert.match(await run(inPane(""), "read"), /^T\d{8}-\d+ · Demo:Ann T\S+ · [^]*back/)
     const shell = await run({ ...chat(""), TTT_CHAT: "" }, "join", "Demo", "--name", "Sh")
     const id = /^export TTT_CHAT=(\S+)\n# joined as Demo:Sh\n$/.exec(shell)?.[1]
     assert.ok(id !== undefined, shell)
@@ -460,7 +460,7 @@ test("ACC-61/70 join stores each chat's wake route without secrets; --replace de
 
 test("ACC-47 create registers the new pane at once; --standalone creates no teammate", async() => {
   const { home } = await seededHome()
-  await writeFile(join(home, "config.jsonc"), JSON.stringify({ notifySeconds: 1, tmux: { inputSettleMs: 50, postPasteMs: 50, enterPresses: 1, postSendMs: 50 } }))
+  await writeFile(join(home, "config.jsonc"), JSON.stringify({ tmux: { inputSettleMs: 50, postPasteMs: 50, enterPresses: 1, postSendMs: 50 } }))
   const { socket } = await server("acc47")
   const pane = await paneOf(socket, "A:A")
   const tmuxEnv = await tmuxOf(socket)
@@ -471,7 +471,7 @@ test("ACC-47 create registers the new pane at once; --standalone creates no team
     const bar = /created pane (%\d+)/.exec(created)?.[1] ?? assert.fail(created)
     const [row] = rows("select t.id, b.descriptor, b.active from teammates t join runtime_bindings b on b.teammate_id = t.id where t.name = 'BAR'")
     assert.deepEqual([row?.["active"], JSON.parse(String(row?.["descriptor"])).pane.id], [1, bar], "BAR is bound to the new pane, not the caller")
-    await ok(as("send", "BAR", "--no-reply", "--", "hello BAR"))
+    await ok(as("send", "BAR", "--", "hello BAR"))
     assert.deepEqual(rows("select recipient_id from receipts").map((receipt) => receipt["recipient_id"]), [row?.["id"]])
     for (let i = 0; i < 50 && !(await raw(socket, "capture-pane", "-p", "-t", bar)).includes("1 new from A"); i++) await sleep(100)
     assert.match(await raw(socket, "capture-pane", "-p", "-t", bar), /ttt: 1 new from A/)
@@ -497,7 +497,7 @@ test("ACC-45 renames keep mail, threads and replies on the ID and reserve one pr
   const windows = async(): Promise<string> => (await raw(socket, "list-windows", "-t", "A", "-F", "#{window_name}")).trim().replaceAll("\n", ",")
   try {
     await ok(as("mike", "whoami"))
-    await ok(as("ann", "send", "mike", "--subject", "plan", "--", "queued"))
+    await ok(as("ann", "thread", "new", "plan", "--with", "mike", "--", "queued"))
     const [mike] = rows("select id from teammates where name = 'mike'")
     const before = rows("select recipient_id, state from receipts")
     assert.match(await ok(as("mike", "teammate", "rename", "alex")), /^renamed mike to alex; mike stays reserved for you\n/)
@@ -510,7 +510,7 @@ test("ACC-45 renames keep mail, threads and replies on the ID and reserve one pr
     assert.match(refused.stderr, new RegExp(`RENAMED: mike is now alex \\(${String(mike?.["id"])}\\)`))
     assert.match(await ok(as("mike", "read")), /queued/)
     const [root] = rows("select id from messages")
-    await ok(as("mike", "reply", String(root?.["id"]), "--no-reply", "--", "on it"))
+    await ok(as("mike", "thread", String(root?.["id"]), "reply", "--no-reply", "--", "on it"))
     assert.deepEqual(rows("select sender_id, thread_id from messages order by store_seq").map((row) => row["sender_id"] === mike?.["id"] ? "alex" : "ann"), ["ann", "alex"])
 
     const conflict = await as("ann", "teammate", "rename", "mike")

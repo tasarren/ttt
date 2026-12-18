@@ -10,7 +10,7 @@ import {
   TransportCode, UnavailableCode, WorkerRole, parseWorkerMessage,
 } from "../protocol.ts"
 import type { ApplicationState, ControlRequest, ControlResponse, DeliveryCommand, WorkerInput } from "../protocol.ts"
-import { callerEnv } from "../settings.ts"
+import { callerEnv, quietWindow } from "../settings.ts"
 import type { LoadedDaemonConfig, RuntimeSettings } from "../settings.ts"
 import { TTT_VERSION } from "../version.ts"
 import { DeliveryScheduler } from "./delivery.ts"
@@ -27,8 +27,7 @@ type WorkerHandle = { worker: Worker; ready: Promise<ApplicationState>; exit: Pr
 function deliveryScheduler(settings: RuntimeSettings, post: (job: DeliveryJob) => Promise<DeliveryResult>): DeliveryScheduler | null {
   if (!settings.tmux.enabled && !settings.wake.enabled) return null
   return new DeliveryScheduler({ post, tmux: settings.tmux, panes: settings.tmux.enabled, wake: settings.wake.enabled,
-    windows: { seconds: settings.notifySeconds, overrides: settings.notifyOverrides },
-    cooldown: { seconds: settings.notifyCooldownSeconds, overrides: settings.notifyCooldownOverrides } })
+    window: quietWindow() })
 }
 
 /** Owns sockets and worker lifetimes; bootstrap's ownership connection outlives every resource here. */

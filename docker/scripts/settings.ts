@@ -1,7 +1,7 @@
 // Lab settings: the only module that reads the environment, plus the fixed container paths and names.
 import { join } from "node:path"
-import { HARNESSES } from "./harness.ts"
-import type { Harness } from "./harness.ts"
+import { TARGETS } from "./harness.ts"
+import type { Harness, Target } from "./harness.ts"
 
 export const DIR = { out: "/app/out", pack: "/app/pack", lab: "/tmp/lab", secrets: "/run/secrets" } as const
 /** The git project every harness works in; `sub` proves `ttt setup --project` finds its root. */
@@ -32,12 +32,12 @@ export function credentialValues(): string[] {
   return Object.entries(process.env).filter(([name]) => /KEY|TOKEN|SECRET/.test(name)).map(([, value]) => value ?? "")
 }
 
-/** TTT_LAB_HARNESSES (default: all four); an unknown name or an empty list stops the lab before it starts. */
-export function wanted(): Harness[] {
-  const names = (process.env[ENV.harnesses] ?? HARNESSES.join(" ")).split(/\s+/).filter(Boolean)
-  const unknown = names.filter((name) => !(HARNESSES as readonly string[]).includes(name))
+/** TTT_LAB_HARNESSES (default: every target); an unknown name or an empty list stops the lab before it starts. */
+export function wanted(): Target[] {
+  const names = (process.env[ENV.harnesses] ?? TARGETS.join(" ")).split(/\s+/).filter(Boolean)
+  const unknown = names.filter((name) => !(TARGETS as readonly string[]).includes(name))
   if (names.length === 0 || unknown.length > 0) {
-    throw new Error(`${ENV.harnesses} must list one or more of: ${HARNESSES.join(" ")}${unknown.length ? ` (unknown: ${unknown.join(" ")})` : ""}`)
+    throw new Error(`${ENV.harnesses} must list one or more of: ${TARGETS.join(" ")}${unknown.length ? ` (unknown: ${unknown.join(" ")})` : ""}`)
   }
-  return HARNESSES.filter((name) => names.includes(name))
+  return TARGETS.filter((name) => names.includes(name))
 }

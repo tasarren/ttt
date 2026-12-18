@@ -1,6 +1,6 @@
 {
   "name": "@tasarren/ttt",
-  "version": "0.2.4-rc.1",
+  "version": "0.2.4-rc.2",
   "description": "ttt — durable, batched messaging between agents in a tmux session",
   "private": false,
   "type": "module",
@@ -21,6 +21,8 @@
     "migrations",
     "opencode-plugin",
     "skills",
+    "config.schema.json",
+    "docs/limitations.md",
     "README.md",
     "LICENSE"
   ],

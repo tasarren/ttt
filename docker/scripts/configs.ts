@@ -4,8 +4,8 @@ import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { route, ROUTE, signInFile, tui } from "./auth.ts"
 import type { Route } from "./auth.ts"
-import { HARNESS, HARNESSES, OAUTH, READY } from "./harness.ts"
-import type { Harness } from "./harness.ts"
+import { HARNESS, HARNESSES, HARNESS_OF, OAUTH, READY, TARGET_OF } from "./harness.ts"
+import type { Harness, Target } from "./harness.ts"
 import { ENV, model, PROXY_URL, variable } from "./settings.ts"
 
 const HOME = homedir()
@@ -116,17 +116,22 @@ export function configure(chat: string): void {
   tttConfig(false)
 }
 
-/** ttt settings with native wake on or off (the daemon reads them at restart). `ttt tmux create` starts the same TUIs. */
-export function tttConfig(wake: boolean): void {
+/**
+ * ttt settings with native wake on or off (the daemon reads them at restart). `ttt tmux create` starts the
+ * same TUIs; `target` selects the mode when a harness has more than one lab target.
+ */
+export function tttConfig(wake: boolean, target?: Target): void {
   write(".ttt/config.jsonc", json({
-    notifySeconds: 1,
     staleMinutes: 15,
     wake: { enabled: wake },
     tmux: { enabled: true, inputSettleMs: 50, postPasteMs: 50, enterPresses: 1, postSendMs: 50 },
-    harnesses: Object.fromEntries(HARNESSES.map((harness) => [harness, {
-      bin: tui(harness),
-      ready: READY[harness].source,
-      ...(harness === HARNESS.claude ? { default: true } : {}),
-    }])),
+    harnesses: Object.fromEntries(HARNESSES.map((harness) => {
+      const selected = target !== undefined && HARNESS_OF[target] === harness ? target : TARGET_OF[harness]
+      return [harness, {
+        bin: tui(selected),
+        ready: READY[harness].source,
+        ...(harness === HARNESS.claude ? { default: true } : {}),
+      }]
+    })),
   }))
 }

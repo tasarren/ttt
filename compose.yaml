@@ -10,7 +10,13 @@ services:
     env_file: [{ path: docker/secrets/lab.env, required: false }]  # keys stay under the folder dev masks
     # Lab home and scratch live in memory and are gone at exit: copied sign-in files, configs, sockets, chats.
     # exec: OpenCode maps its Bun library from /tmp. Corepack keeps the image's pnpm.
-    environment: { HOME: /home/lab, COREPACK_HOME: /home/node/.cache/node/corepack }
+    environment:
+      - HOME=/home/lab
+      - COREPACK_HOME=/home/node/.cache/node/corepack
+      # Verify wakes reply-needed mail after 1 s quiet (6 s at most), not the 10 s / 60 s default.
+      - TTT_TEST_QUIET_MS=1000
+      # Forward the host selection when set; omitted otherwise so the lab runs every target.
+      - TTT_LAB_HARNESSES
     tmpfs: ["/tmp:exec", "/home/lab:exec,uid=1000,gid=1000,mode=0700"]
     volumes:
       - { type: volume, source: lab-out, target: /app/out }

@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "3da26312-ca61-4996-b588-572bd3989fcf",
+  "id": "c68b109d-e57b-4184-aec1-777b187c2014",
   "prevIds": [
     "c5c66e90-4b1b-40bf-acbc-5762604516f1"
   ],
@@ -556,6 +556,16 @@
       "table": "messages",
       "name": "source_meta",
       "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "messages",
+      "name": "thread_seq",
+      "type": "integer",
       "notNull": false,
       "autoincrement": false,
       "default": null,
@@ -1413,6 +1423,16 @@
       "entityType": "columns"
     },
     {
+      "table": "threads",
+      "name": "ref",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
       "table": "tmux_session_bindings",
       "name": "id",
       "type": "text",
@@ -1672,6 +1692,56 @@
     },
     {
       "table": "messages",
+      "name": "messages_thread_seq",
+      "columns": [
+        {
+          "value": "thread_id",
+          "isExpression": false
+        },
+        {
+          "value": "thread_seq",
+          "isExpression": false
+        }
+      ],
+      "isUnique": true,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "messages",
+      "name": "messages_sender",
+      "columns": [
+        {
+          "value": "sender_id",
+          "isExpression": false
+        },
+        {
+          "value": "thread_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "messages",
+      "name": "messages_in_reply_to",
+      "columns": [
+        {
+          "value": "in_reply_to",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": "\"messages\".\"in_reply_to\" is not null",
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "messages",
       "name": "messages_thread_order",
       "columns": [
         {
@@ -1835,6 +1905,20 @@
       ],
       "isUnique": false,
       "where": "\"teammates\".\"previous_name_key\" is not null",
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "threads",
+      "name": "threads_ref",
+      "columns": [
+        {
+          "value": "ref",
+          "isExpression": false
+        }
+      ],
+      "isUnique": true,
+      "where": null,
       "origin": "manual",
       "entityType": "indexes"
     },

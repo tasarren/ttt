@@ -5,8 +5,8 @@ import { randomBytes } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { tttConfig } from "./configs.ts"
-import { CHAT_VAR, READY } from "./harness.ts"
-import type { Harness } from "./harness.ts"
+import { CHAT_VAR, HARNESS_OF, READY } from "./harness.ts"
+import type { Harness, Target } from "./harness.ts"
 import { append, progress } from "./log.ts"
 import { DIR, SESSION, WORK } from "./settings.ts"
 
@@ -18,7 +18,7 @@ const RESTART_MS = 3_000
 /** Each long wait reports it is still waiting this often. */
 const HEARTBEAT_MS = 30_000
 const SCROLLBACK = "-300"
-const MESSAGE_ID = /ttt-\d+-\d+-[0-9a-f]+/
+const MESSAGE_ID = /T\d{8}-\d+\.\d+/
 
 /** Startup dialogs and the keys that answer them: folder trust Yes; Codex hook review and Claude auto-mode offer, second choice. */
 const DIALOGS: readonly { pattern: RegExp, keys: readonly string[] }[] = [
@@ -60,6 +60,7 @@ export function run(log: string, command: string, args: readonly string[], env: 
 }
 
 export class Pane {
+  readonly target: Target
   readonly harness: Harness
   /** Teammate name and tmux window. */
   readonly name: string
@@ -71,13 +72,14 @@ export class Pane {
   /** Live progress scope: `harness case`. */
   scope: string
 
-  constructor(harness: Harness, name: string, id: string, sender: NodeJS.ProcessEnv, log: string) {
-    this.harness = harness
+  constructor(target: Target, name: string, id: string, sender: NodeJS.ProcessEnv, log: string) {
+    this.target = target
+    this.harness = HARNESS_OF[target]
     this.name = name
     this.id = id
     this.sender = sender
     this.log = log
-    this.scope = harness
+    this.scope = target
   }
 
   run(command: string, args: readonly string[], env: NodeJS.ProcessEnv = {}, cwd = WORK): Promise<Result> {
@@ -177,25 +179,26 @@ export class Pane {
     return answer
   }
 
-  /** Sends `body` from the lab sender to this teammate; returns the message ID. */
-  async send(body: string, urgent = false): Promise<string> {
-    const sent = await this.ttt(["send", this.name, ...(urgent ? ["--urgent"] : []), "--", body])
+  /** Sends `body` from the lab sender to this teammate; returns the short message ID. */
+  async send(body: string, urgent = false, noReply = false): Promise<string> {
+    const sent = await this.ttt(["send", this.name, ...(urgent ? ["--urgent"] : []), ...(noReply ? ["--no-reply"] : []), "--", body])
     const id = MESSAGE_ID.exec(sent.stdout)?.[0]
     expect("send", sent.code === 0 && id !== undefined, sent.stderr)
-    this.say(`sent${urgent ? " urgent" : ""} ${id!}`)
+    this.say(`sent${urgent ? " urgent" : ""}${noReply ? " no-reply" : ""} ${id!}`)
     return id!
   }
 
   /** Sends once the model's shell tool runs `sleep SECONDS`, so the mail arrives mid-turn. */
-  async sendWhileSleeping(seconds: number, body: string, urgent = false): Promise<string> {
+  async sendWhileSleeping(seconds: number, body: string, urgent = false, noReply = false): Promise<string> {
     await this.waitFor(`model runs sleep ${seconds}`, async() => (await this.run("pgrep", ["-fx", `sleep ${seconds}`])).code === 0 || undefined, 120_000)
-    return this.send(body, urgent)
+    return this.send(body, urgent, noReply)
   }
 
-  /** The thread of message `id` holds this teammate's reply to it, carrying `word`. */
+  /** The thread of message `id` holds this teammate's reply carrying `word`. */
   async replied(id: string, word: string): Promise<true | undefined> {
-    const blocks = (await this.ttt(["thread", id, "--full"])).stdout.split("\n---")
-    return blocks.some((block) => block.includes(` ${this.name} -> `) && block.includes(`re: ${id}`) && block.includes(word)) || undefined
+    const blocks = (await this.ttt(["thread", id, "--full"])).stdout.split("\n---\n")
+    const header = new RegExp(` · ${this.name} T\\d{8}-\\d+\\.\\d+ · `)
+    return blocks.some((block) => block.split("\n").some((line) => header.test(line)) && block.includes(word)) || undefined
   }
 
   /** The environment of this teammate's own chat (its chat ID, as the harness set it). */
@@ -219,7 +222,7 @@ export class Pane {
   /** Native wake on or off; the daemon reads settings at restart. */
   async wake(on: boolean): Promise<void> {
     this.say(`native wake ${on ? "on" : "off"}`)
-    tttConfig(on)
+    tttConfig(on, this.target)
     await this.ttt(["daemon", "restart"])
     await sleep(RESTART_MS)
   }

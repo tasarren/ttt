@@ -80,7 +80,8 @@ RUN pnpm install --frozen-lockfile
 COPY --chown=${USER_NAME}:${USER_NAME} packages/ /app/packages/
 COPY --chown=${USER_NAME}:${USER_NAME} skills/ /app/skills/
 COPY --chown=${USER_NAME}:${USER_NAME} opencode-plugin/ /app/opencode-plugin/
-COPY --chown=${USER_NAME}:${USER_NAME} tsdown.config.ts tsconfig.json tsconfig.base.json README.md LICENSE /app/
+COPY --chown=${USER_NAME}:${USER_NAME} tsdown.config.ts tsconfig.json tsconfig.base.json config.schema.json README.md LICENSE /app/
+COPY --chown=${USER_NAME}:${USER_NAME} docs/limitations.md /app/docs/
 
 FROM deps AS test
 COPY --from=tmux /usr/local/bin/tmux /usr/local/bin/tmux

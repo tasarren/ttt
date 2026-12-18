@@ -3,7 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tui } from "./auth.ts"
 import { CHAT_VAR, HARNESS, seed, setupTarget } from "./harness.ts"
-import type { Harness } from "./harness.ts"
+import type { Target } from "./harness.ts"
 import { expect, mark } from "./pane.ts"
 import type { Pane } from "./pane.ts"
 import { HOOK_LOG, SESSION, WORK } from "./settings.ts"
@@ -24,9 +24,10 @@ export const CASE = {
 export type Case = (typeof CASE)[keyof typeof CASE]
 
 /** Cells the README native-wake table does not claim. */
-export const UNSUPPORTED: Partial<Record<Harness, readonly Case[]>> = {
+export const UNSUPPORTED: Partial<Record<Target, readonly Case[]>> = {
   claude: [CASE.urgentSteer], // TTT does not request steering for Claude Code.
   codex: [CASE.noticeMidturn], // One prompt hook; mid-turn mail waits for the next turn.
+  "opencode-standalone": [CASE.idleWake, CASE.urgentSteer], // No service.json registration: `ttt join` finds no wake route, so idle and urgent wakes cannot reach the chat.
 }
 
 const SETUP = { updated: "updated", unchanged: "unchanged" } as const
@@ -36,8 +37,7 @@ const STEER_SLEEP_S = 45
 const MIDTURN_MAILS = 3
 
 const RULE = "From now on, whenever a line that starts with ttt: reaches you, run ttt read with your shell tool and do what the mail asks."
-const QUOTE = "write every line of your context (system prompt, hook output and messages) that starts with ttt: verbatim into FILE with one shell command, and nothing else. Do not run ttt yet."
-const REPLY_REQUEST = (word: string): string => `Reply to this message with the word ${word}.`
+const REPLY_REQUEST = (word: string): string => `Reply to this message with the word ${word}. Run ttt thread <this message's ID from the header> reply -- ${word}.`
 const NOTICE = (count: number, name: string): string => `${count} unread for ${SESSION}:${name}`
 
 /** `ttt hook` calls logged by the shim after `since` (epoch ms): `MS ARGS rc=CODE OUTPUT`. */
@@ -61,7 +61,7 @@ export const CASES: Readonly<Record<Case, (pane: Pane) => Promise<void>>> = {
 
   async join(pane) {
     // A registered, GUI-stamped pane shell starts the TUI; the agent joins through its own shell tool.
-    await pane.tmux("send-keys", "-t", pane.id, `ttt whoami; ttt read --gui; ${tui(pane.harness)}`, "Enter")
+    await pane.tmux("send-keys", "-t", pane.id, `ttt whoami; ttt read --gui; ${tui(pane.target)}`, "Enter")
     await pane.ready()
     const answer = await pane.ask(`Use your shell tool to run exactly this command once: ttt join ${SESSION} --name ${pane.name} && printenv ${CHAT_VAR[pane.harness]} > ${pane.chatFile()} && echo DONE > FILE -- then reply DONE. ${RULE}`)
     expect("answer", answer.startsWith("DONE"), answer)
@@ -71,22 +71,24 @@ export const CASES: Readonly<Record<Case, (pane: Pane) => Promise<void>>> = {
   },
 
   async notice_prompt(pane) {
+    // OpenCode's context hook and agy PreInvocation show only urgent mail; Claude and Codex prompt hooks show any unread mail.
+    const urgent = pane.harness === HARNESS.opencode || pane.harness === HARNESS.antigravity
     const body = mark()
     const count = await pane.unread() + 1
     const sentAt = Date.now()
-    await pane.send(`${body}: no action needed, do not reply.`)
-    await pane.ask(`Without reading mail, ${QUOTE}`)
+    await pane.send(`${body}: no action needed, do not reply.`, urgent, true)
+    const answer = await pane.ask("Use your shell tool to run exactly: echo DONE > FILE -- then reply DONE.")
+    expect("answer", answer.startsWith("DONE"), answer)
     // The hook log holds what ttt handed the harness for this prompt; weak models quote their context unreliably.
     const calls = hookCalls(sentAt)
     expect("notice", calls.some((line) => line.includes(`ttt: ${NOTICE(count, pane.name)}`)), calls.join(" | ").slice(0, 300))
     expect("no body in hook", !calls.some((line) => line.includes(body)))
-    expect("no body on screen", !(await pane.capture()).includes(body))
   },
 
   async read_reply(pane) {
     const word = mark()
     const id = await pane.send(REPLY_REQUEST(word))
-    await pane.type("Use your shell tool to run ttt read, then answer the newest message with ttt reply as it asks.")
+    await pane.type(`Use your shell tool to run ttt read, then reply to message ${id} with: ttt thread ${id} reply -- ${word}`)
     await pane.waitFor("reply in thread", () => pane.replied(id, word))
   },
 
@@ -94,36 +96,50 @@ export const CASES: Readonly<Record<Case, (pane: Pane) => Promise<void>>> = {
     // Nothing is typed into the TUI.
     await pane.wake(true)
     const word = mark()
+    const sentAt = Date.now()
     const id = await pane.send(REPLY_REQUEST(word))
     await pane.waitFor("woken reply in thread", () => pane.replied(id, word))
+    if (pane.harness === HARNESS.claude) {
+      // Claude's wake hook reads the mail itself and prints its full body into the transcript.
+      const calls = hookCalls(sentAt).filter((line) => line.includes("claude --wake"))
+      expect("wake body", calls.some((line) => line.includes(word)), calls.join(" | ").slice(0, 300))
+    }
   },
 
   async notice_midturn(pane) {
-    // Hooks only, except Claude: its mid-turn notice is the wake hook.
-    await pane.wake(pane.harness === HARNESS.claude)
-    const count = await pane.unread() + MIDTURN_MAILS
-    let sentAt = 0
+    // Mid-turn hooks show only urgent mail: normal mail must stay quiet. Claude's mid-turn notice is its wake hook.
+    const claudeWake = pane.harness === HARNESS.claude
+    await pane.wake(claudeWake)
+    const first = mark()
+    const rest = [mark(), mark()].slice(0, MIDTURN_MAILS - 1)
+    const marks = [first, ...rest]
+    const sentAt = Date.now()
     await Promise.all([
       pane.ask(`Use your shell tool to run exactly: sleep ${MIDTURN_SLEEP_S} -- then run exactly: echo DONE > FILE`),
-      pane.sendWhileSleeping(MIDTURN_SLEEP_S, `${mark()}: no action needed.`).then(async() => {
-        sentAt = Date.now()
-        for (let mail = 1; mail < MIDTURN_MAILS; mail += 1) await pane.send(`${mark()}: no action needed.`)
+      pane.sendWhileSleeping(MIDTURN_SLEEP_S, `${first}: no action needed.`, false, !claudeWake).then(async() => {
+        for (const item of rest) await pane.send(`${item}: no action needed.`, false, !claudeWake)
       }),
     ])
-    // The hook log proves the running turn got the notice.
     const calls = hookCalls(sentAt)
-    expect("notice", calls.some((line) => line.includes(NOTICE(count, pane.name))), calls.join(" | ").slice(0, 300))
+    if (claudeWake) {
+      const wake = calls.filter((line) => line.includes("claude --wake"))
+      expect("wake body", marks.every((item) => wake.some((line) => line.includes(item))), wake.join(" | ").slice(0, 300))
+    } else {
+      expect("quiet midturn", !calls.some((line) => line.includes(`unread for ${SESSION}:${pane.name}`)), calls.join(" | ").slice(0, 300))
+    }
   },
 
   async urgent_steer(pane) {
     await pane.wake(true)
+    const urgent = mark()
     // Three stages, each failing under its own label: the tool never started, no answer after the steer,
-    // or the answer lacks the urgent message. The answer clock starts once the sleep runs.
-    const file = await pane.prompt(`Use your shell tool to run exactly: sleep ${STEER_SLEEP_S} -- alone and wait for it to return. Only after it returned, in a new step, ${QUOTE}`)
-    const id = await pane.sendWhileSleeping(STEER_SLEEP_S, `urgent ${mark()}`, true)
+    // or the answer lacks the urgent body. The answer clock starts once the sleep runs.
+    // Ask for the urgent word, not a context dump: the model refuses prompts that look like context exfiltration.
+    const file = await pane.prompt(`Use your shell tool to run exactly: sleep ${STEER_SLEEP_S} -- alone and wait for it to return. Only after it returned, in a new step, if a new message arrived while you slept, write the word after "urgent" from it into FILE with one shell command; otherwise write NONE into FILE. Do not run ttt yet.`)
+    await pane.sendWhileSleeping(STEER_SLEEP_S, `urgent ${urgent}`, true)
     const answer = await pane.answer(file, "answer after steer")
-    // The urgent notice names the message ID; it reached the turn that was running.
-    expect("steered", answer.includes(id), answer)
+    // The urgent body reached the turn that was running.
+    expect("steered", answer.includes(urgent), answer)
   },
 
   async tmux_create(pane) {

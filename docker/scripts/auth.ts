@@ -2,8 +2,8 @@
 // line that carries only its route's credentials.
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import { COMMAND, HARNESS, HARNESSES, KEYS, OAUTH } from "./harness.ts"
-import type { Harness } from "./harness.ts"
+import { COMMAND, HARNESS, HARNESS_OF, HARNESSES, KEYS, OAUTH } from "./harness.ts"
+import type { Harness, Target } from "./harness.ts"
 import { credentialValues, DIR, ENV, PROXY_URL, variable } from "./settings.ts"
 
 export const ROUTE = { oauth: "oauth", key: "key", proxy: "proxy", none: "none" } as const
@@ -40,12 +40,13 @@ export function secrets(): string[] {
  * The TUI command line, run by a pane shell: `env` drops every credential its route does not use, so a native key
  * never reaches the proxy and a sign-in file is never shadowed.
  */
-export function tui(harness: Harness): string {
+export function tui(target: Target): string {
+  const harness = HARNESS_OF[target]
   const using = route(harness)
   const claudeProxy = using === ROUTE.proxy && harness === HARNESS.claude
   const keep: readonly string[] = using === ROUTE.key ? KEYS[harness] : using === ROUTE.proxy && !claudeProxy ? [ENV.proxyKey] : []
   const unset = CREDENTIALS.filter((name) => !keep.includes(name)).map((name) => `-u ${name}`)
   // Claude reads the proxy from its own variables; the pane shell expands them, the typed line holds no value.
   const set = claudeProxy ? [`ANTHROPIC_BASE_URL="$${ENV.proxyUrl}"`, `ANTHROPIC_AUTH_TOKEN="$${ENV.proxyKey}"`] : []
-  return ["env", ...unset, ...set, ...COMMAND[harness]].join(" ")
+  return ["env", ...unset, ...set, ...COMMAND[target]].join(" ")
 }

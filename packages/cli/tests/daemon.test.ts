@@ -15,7 +15,8 @@ import { layoutNames, withRecords } from "../src/client/records.ts"
 import { RecoveryStore } from "../src/client/recovery.ts"
 import { baseContext, openApi } from "../src/context.ts"
 import { loadClientSettings } from "../src/daemon/start.ts"
-import { callerEnv, loadDaemonConfig } from "../src/settings.ts"
+import { ENTRY_KEYS } from "../src/harnesses.ts"
+import { ROOT_KEYS, SECTION_KEYS, callerEnv, defaultRuntimeSettings, loadDaemonConfig } from "../src/settings.ts"
 import { connect, dispose, pids, released, seededHome, send, status, tempHome, ttt, tttEnv, ALICE, BOB } from "./fixtures/daemon.ts"
 
 test("one owner among competing starters; stale sockets, paused owners and old instances never displace it", async() => {
@@ -131,7 +132,7 @@ test("application frames replay exactly, refuse old incarnations and stale confi
     held.close()
     for (let index = 0; index < 8; index++) assert.equal((await c.next())["outcome"], "committed")
 
-    await writeFile(join(home, "config.jsonc"), "{ \"notifySeconds\": 45 }\n")
+    await writeFile(join(home, "config.jsonc"), "{ \"readMax\": 45 }\n")
     const changed = (await loadDaemonConfig(home)).configRevision
     assert.notEqual(changed, store.configRevision)
     assert.equal((await call({ ...send(store, "new"), configRevision: changed }))["code"], "CONFIG_REVISION_MISMATCH")
@@ -265,15 +266,15 @@ test("a corrupted stream chunk is refused before any result is reported", async(
 test("ACC-71: daemon owns runtime config, invalid restart preserves owner, valid restart replays committed and fences uncommitted", async() => {
   const { home, incarnation } = await seededHome()
   try {
-    await writeFile(join(home, "settings.jsonc"), "{ \"notifySeconds\": 99 }\n")
-    const stoppedShow = JSON.parse((await ttt(home, "config", "show")).stdout) as { source: string; notifySeconds: number }
-    assert.deepEqual([stoppedShow.source, stoppedShow.notifySeconds], ["disk", 20], "stopped show reads disk and ignores legacy settings.jsonc")
+    await writeFile(join(home, "settings.jsonc"), "{ \"readMax\": 99 }\n")
+    const stoppedShow = JSON.parse((await ttt(home, "config", "show")).stdout) as { source: string; readMax: number }
+    assert.deepEqual([stoppedShow.source, stoppedShow.readMax], ["disk", 10], "stopped show reads disk and ignores legacy settings.jsonc")
     assert.equal((await ttt(home, "config", "validate")).code, 0)
     assert.equal(status(await ttt(home, "daemon", "status")).state, "stopped", "show and validate leave daemon stopped")
 
     const initial = status(await ttt(home, "daemon", "start"))
-    const activeShow = JSON.parse((await ttt(home, "config", "show")).stdout) as { source: string; notifySeconds: number; notifyCooldownSeconds: number; notifyCooldownOverrides: Record<string, number>; configRevision: string }
-    assert.deepEqual([activeShow.source, activeShow.notifySeconds, activeShow.notifyCooldownSeconds, activeShow.notifyCooldownOverrides, activeShow.configRevision], ["active", 20, 20, {}, initial.configRevision])
+    const activeShow = JSON.parse((await ttt(home, "config", "show")).stdout) as { source: string; readMax: number; configRevision: string }
+    assert.deepEqual([activeShow.source, activeShow.readMax, activeShow.configRevision], ["active", 10, initial.configRevision])
     const cliBin = new URL("../src/ttt.ts", import.meta.url).pathname
     const staleClient = await loadClientSettings(callerEnv({ ...process.env, TTT_HOME: home }), cliBin)
 
@@ -288,14 +289,14 @@ test("ACC-71: daemon owns runtime config, invalid restart preserves owner, valid
     assert.equal(committedFrame["outcome"], "committed")
     c.end()
 
-    await writeFile(join(home, "config.jsonc"), "{ \"notifySeconds\": 45 }\n")
-    const duringValidEdit = JSON.parse((await ttt(home, "config", "show")).stdout) as { source: string; notifySeconds: number; configRevision: string }
-    assert.deepEqual([duringValidEdit.source, duringValidEdit.notifySeconds, duringValidEdit.configRevision], ["active", 20, initial.configRevision], "valid disk edit does not alter active settings")
+    await writeFile(join(home, "config.jsonc"), "{ \"readMax\": 45 }\n")
+    const duringValidEdit = JSON.parse((await ttt(home, "config", "show")).stdout) as { source: string; readMax: number; configRevision: string }
+    assert.deepEqual([duringValidEdit.source, duringValidEdit.readMax, duringValidEdit.configRevision], ["active", 10, initial.configRevision], "valid disk edit does not alter active settings")
     assert.equal((await ttt(home, "teammate", "list", "--all")).code, 0, "ordinary CLI commands keep working after valid edit")
 
     await writeFile(join(home, "config.jsonc"), "{ broken\n")
-    const duringCorrupt = JSON.parse((await ttt(home, "config", "show")).stdout) as { source: string; notifySeconds: number }
-    assert.deepEqual([duringCorrupt.source, duringCorrupt.notifySeconds], ["active", 20], "active settings ignore malformed disk edits")
+    const duringCorrupt = JSON.parse((await ttt(home, "config", "show")).stdout) as { source: string; readMax: number }
+    assert.deepEqual([duringCorrupt.source, duringCorrupt.readMax], ["active", 10], "active settings ignore malformed disk edits")
     assert.equal((await ttt(home, "teammate", "list", "--all")).code, 0, "ordinary CLI commands never read malformed disk config")
     const badValidate = await ttt(home, "config", "validate")
     assert.equal(badValidate.code, 2)
@@ -313,13 +314,13 @@ test("ACC-71: daemon owns runtime config, invalid restart preserves owner, valid
     assert.match(overRestart.stderr, /daemon control limit/)
     assert.equal(status(await ttt(home, "daemon", "status")).instanceId, initial.instanceId)
 
-    await writeFile(join(home, "config.jsonc"), "{ \"notifySeconds\": 45, \"notifyCooldownOverrides\": { \"__proto__\": 7, \"constructor\": 3 } }\n")
+    await writeFile(join(home, "config.jsonc"), "{ \"readMax\": 45, \"harnesses\": { \"constructor\": { \"bin\": \"sh\", \"ready\": \"x\", \"default\": true } } }\n")
     const restarted = status(await ttt(home, "daemon", "restart"))
     assert.notEqual(restarted.instanceId, initial.instanceId)
     assert.notEqual(restarted.configRevision, initial.configRevision)
-    const afterShow = JSON.parse((await ttt(home, "config", "show")).stdout) as { source: string; notifySeconds: number; notifyCooldownOverrides: Record<string, number>; configRevision: string }
-    assert.deepEqual([afterShow.source, afterShow.notifySeconds, Object.entries(afterShow.notifyCooldownOverrides), afterShow.configRevision],
-      ["active", 45, [["__proto__", 7], ["constructor", 3]], restarted.configRevision])
+    const afterShow = JSON.parse((await ttt(home, "config", "show")).stdout) as { source: string; readMax: number; harnesses: { declared: Record<string, unknown> }; configRevision: string }
+    assert.deepEqual([afterShow.source, afterShow.readMax, Object.keys(afterShow.harnesses.declared), afterShow.configRevision],
+      ["active", 45, ["constructor"], restarted.configRevision])
 
     // Mid-command owner change: same-socket status verifies the active owner, and stale snapshots refuse before API/records calls.
     const direct = await DaemonConnection.open(home)
@@ -348,4 +349,24 @@ test("ACC-71: daemon owns runtime config, invalid restart preserves owner, valid
     assert.match(fenced.stdout + fenced.stderr, /CONFIG_REVISION_MISMATCH/)
     assert.ok(await recovery.select(pendingReq.requestId, incarnation) !== null, "fenced uncommitted envelope stays pending")
   } finally { await dispose(home) }
+})
+
+test("config.schema.json names every setting the parser knows, with its defaults; a $schema line parses", async() => {
+  type Node = { properties: Record<string, { default?: unknown; deprecated?: boolean; properties?: Record<string, { default?: unknown }>; additionalProperties?: Node }> }
+  const schema = JSON.parse(await readFile(new URL("../../../config.schema.json", import.meta.url), "utf8")) as Node
+  const sections = SECTION_KEYS as Record<string, string[]>
+  assert.deepEqual(Object.keys(schema.properties).sort(), [...ROOT_KEYS].sort())
+  for (const [name, keys] of Object.entries(sections)) assert.deepEqual(Object.keys(schema.properties[name]!.properties!).sort(), [...keys].sort(), name)
+  assert.deepEqual(Object.keys(schema.properties["harnesses"]!.additionalProperties!.properties).sort(), [...ENTRY_KEYS].sort())
+  const defaults = defaultRuntimeSettings() as unknown as Record<string, unknown>
+  for (const [key, node] of Object.entries(schema.properties)) {
+    if (key in sections) for (const [inner, leaf] of Object.entries(node.properties!)) assert.equal(leaf.default, (defaults[key] as Record<string, unknown>)[inner], `${key}.${inner}`)
+    else if (key !== "harnesses" && key !== "$schema") assert.equal(node.default, node.deprecated === true ? undefined : defaults[key], key)
+  }
+  const home = await tempHome()
+  try {
+    await writeFile(join(home, "config.jsonc"), JSON.stringify({ $schema: "https://example.invalid/config.schema.json", notifySeconds: 3, readMax: 7 }))
+    const loaded = await loadDaemonConfig(home)
+    assert.deepEqual([loaded.settings.readMax, loaded.deprecated], [7, ["notifySeconds"]])
+  } finally { await rm(home, { recursive: true, force: true }) }
 })

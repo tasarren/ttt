@@ -14,6 +14,8 @@ delete process.env["TTT_CHAT"]
 // starts bash, it writes no history to the owner's ~/.bash_history.
 process.env["HISTFILE"] = "/dev/null"
 process.env["HISTSIZE"] = "0"
+// Daemons started by tests wake reply-needed mail after 1 s quiet (6 s at most) instead of 10 s / 60 s.
+process.env["TTT_TEST_QUIET_MS"] = "1000"
 // Scratch homes, daemon and tmux sockets land under the repository's ignored tmp/, never /tmp:
 // every mkdtemp(tmpdir()) in tests and their children follows TMPDIR. Keep it short: Unix socket paths
 // (Codex control sockets under a home) must stay below about 107 bytes.

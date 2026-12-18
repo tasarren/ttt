@@ -7,13 +7,54 @@ export const HARNESS = { claude: "claude", codex: "codex", opencode: "opencode",
 export type Harness = (typeof HARNESS)[keyof typeof HARNESS]
 export const HARNESSES: readonly Harness[] = Object.values(HARNESS)
 
+export const TARGET = {
+  claude: "claude",
+  codex: "codex",
+  opencode: "opencode",
+  opencodeStandalone: "opencode-standalone",
+  antigravity: "antigravity",
+} as const
+export type Target = (typeof TARGET)[keyof typeof TARGET]
+export const TARGETS: readonly Target[] = Object.values(TARGET)
+
+/** The harness behind a target; two targets can run the same harness in different modes. */
+export const HARNESS_OF: Readonly<Record<Target, Harness>> = {
+  claude: HARNESS.claude,
+  codex: HARNESS.codex,
+  opencode: HARNESS.opencode,
+  "opencode-standalone": HARNESS.opencode,
+  antigravity: HARNESS.antigravity,
+}
+
+/** The target shared configs use for a harness. */
+export const TARGET_OF: Readonly<Record<Harness, Target>> = {
+  claude: TARGET.claude,
+  codex: TARGET.codex,
+  opencode: TARGET.opencode,
+  antigravity: TARGET.antigravity,
+}
+
+/** Short tmux window and teammate name per target (unique when two targets share a harness). */
+export const PANE_NAME: Readonly<Record<Target, string>> = {
+  claude: "CL",
+  codex: "CO",
+  opencode: "OP",
+  "opencode-standalone": "OS",
+  antigravity: "AG",
+}
+
 const HOME = homedir()
 
 /** The interactive TUI. Codex keeps real /hooks trust: no hook bypass flag. */
-export const COMMAND: Readonly<Record<Harness, readonly string[]>> = {
+export const COMMAND: Readonly<Record<Target, readonly string[]>> = {
   claude: ["claude", "--dangerously-skip-permissions"],
   codex: ["codex", "--dangerously-bypass-approvals-and-sandbox"],
+  // Server mode uses the default background service, the shared-service path real users have: the TUI
+  // starts/reuses `opencode serve --service`, which registers ~/.local/state/opencode/service.json
+  // (url/password), the registration `ttt join` reads for native wake.
   opencode: ["opencode", "--auto"],
+  // Standalone: private server inside the TUI process; no background service and no service.json registration.
+  "opencode-standalone": ["opencode", "--auto", "--standalone"],
   antigravity: ["agy", "--dangerously-skip-permissions"],
 }
 
@@ -34,7 +75,7 @@ export const CHAT_VAR: Readonly<Record<Harness, string>> = {
 }
 
 /** Stops the shared background process a TUI leaves behind (OpenCode service, Codex app-server daemon). */
-export const STOP: Partial<Record<Harness, readonly string[]>> = {
+export const STOP: Partial<Record<Target, readonly string[]>> = {
   opencode: ["opencode", "service", "stop"],
   codex: ["codex", "app-server", "daemon", "stop"],
 }

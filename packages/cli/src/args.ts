@@ -31,9 +31,7 @@ export function parseCommandArgs<O extends ParseArgsOptionsConfig>(argv: string[
 export const MESSAGE_OPTIONS = {
   "no-reply": { type: "boolean", default: false },
   urgent: { type: "boolean", default: false },
-  replace: { type: "string" },
   file: { type: "string" },
-  subject: { type: "string" },
   ttl: { type: "string" },
   wait: { type: "boolean", default: false },
   timeout: { type: "string" },
@@ -43,8 +41,6 @@ export interface MessagePayload {
   body: string
   replyExpected: boolean
   priority: MessagePriority
-  replaceKey?: string
-  subject?: string
   ttlMs?: number
 }
 
@@ -75,8 +71,6 @@ export async function readMessagePayload(
   if (!body.trim()) throw usageError("message cannot be empty")
   // DEC-111: checked before any envelope is written; the daemon repeats the check.
   if (Buffer.byteLength(body) > BODY_LIMIT) throw new CliError(`message body exceeds ${String(BODY_LIMIT)} bytes; send a file path instead`, 2)
-  if (values.replace !== undefined && !values.replace.trim()) throw usageError("--replace key cannot be empty")
-  if (values.subject !== undefined && !values.subject.trim()) throw usageError("--subject cannot be empty")
   let ttlMs: number | undefined
   if (values.ttl !== undefined) {
     const seconds = Number(values.ttl)
@@ -90,8 +84,6 @@ export async function readMessagePayload(
     body,
     replyExpected: !values["no-reply"],
     priority: values.urgent ? MessagePriority.Urgent : MessagePriority.Normal,
-    ...(values.replace ? { replaceKey: values.replace } : {}),
-    ...(values.subject ? { subject: values.subject } : {}),
     ...(ttlMs !== undefined ? { ttlMs } : {}),
   }
 }

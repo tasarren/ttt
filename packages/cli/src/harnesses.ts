@@ -22,7 +22,7 @@ export interface HarnessSettings {
   source: string
 }
 
-const ENTRY_KEYS = ["bin", "ready", "limited", "default"]
+export const ENTRY_KEYS = ["bin", "ready", "limited", "default"]
 
 /** Without a section: every shipped preset is allowed, none is the default. */
 export function shippedHarnesses(): HarnessSettings {

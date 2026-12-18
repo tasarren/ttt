@@ -1,7 +1,8 @@
 // OpenCode v2 plugin: add the ttt notice to each model request, without a tool call.
 // The first line (`ttt: joined as SESSION:NAME`; nothing for a chat outside ttt) never changes between requests and goes into
-// the system prompt; mail lines change with every arrival and read, so they go at the tail of the messages. Text that
-// changes inside the system prompt would make the provider resend the whole conversation uncached.
+// the system prompt; mail lines (only while urgent mail is unread: normal mail arrives in full with the turn-end wake)
+// go at the tail of the messages. Text that changes inside the system prompt would make the provider resend the whole
+// conversation uncached.
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 

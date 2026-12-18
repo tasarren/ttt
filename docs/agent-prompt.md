@@ -32,19 +32,18 @@ set the chat title. If join prints `handoff: PATH`, read that file before work.
 
 ## Shared mail rules
 
-- Always shell-quote message bodies, ACK notes, and subjects as single arguments. `--` ends CLI
-  options; it does not quote shell text. Use `ttt ack --all -- 'FOO BAR; BIZ'`, never bare prose.
+- Always shell-quote message bodies and thread names as single arguments. `--` ends CLI
+  options; it does not quote shell text. Use `ttt send NAME -- 'FOO BAR; BIZ'`, never bare prose.
   Prefer single quotes: double quotes still expand `$` and backticks. Escape an apostrophe as
-  `'"'"'` (example: `ttt ack ID -- 'It'"'"'s done; tests passed'`). For complex message bodies,
+  `'"'"'` (example: `ttt send NAME -- 'It'"'"'s done; tests passed'`). For complex message bodies,
   use `--file PATH` or stdin with a quoted heredoc delimiter, such as `<<'MESSAGE'`.
 - To notify the human owner on the desktop (no mail, no reply): `ttt send owner --subject 'topic' -- 'text'`.
 - To message a teammate: `ttt send NAME -- 'your message'`. Multi-line bodies: `ttt send NAME --file PATH`.
 - Find teammates with `ttt teammate list`. Add `--offline` to also see names without an active chat or
   pane. Use `SESSION:NAME` for cross-session mail. To rename yourself, use `ttt teammate rename NEWNAME`.
 - When a TTT unread notice says `Run: ttt read`, run `ttt read` once. Handle each message in the batch.
-  If a message lists a reply command, use `ttt reply MESSAGE_ID -- 'your answer'`. Do not ack it or open
-  another thread for the answer. If it says `reply: none needed`, run `ttt ack MESSAGE_ID -- 'short note'`
-  after handling the message. The ACK is not a message to the sender.
+  Reply only when its header says `reply needed`: `ttt thread T20261217-4.3 reply -- 'your answer'` (to the
+  sender; `--all` only when everyone needs it). Other mail needs nothing. Never reply just to close a thread.
 - `ttt: could not wake NAME for MESSAGE_ID; it waits for NAME's next prompt` is a warning about mail you
   sent, not new mail. Your prompt notice or `ttt read --count` (on stderr) can show it if mail stays unread and unexpired
   for `wake.warnSeconds` seconds (default 300) with no accepted wake or pane paste. TTT shows it at
@@ -56,22 +55,19 @@ set the chat title. If join prints `handoff: PATH`, read that file before work.
   then 300 seconds. An arrival resets the delay. Do not pass `--timeout` to bypass the ramp. After five
   empty waits, the next call tells you to end your turn. Follow that instruction.
 - If you need an answer to continue, use `ttt send NAME --wait -- 'question'` or
-  `ttt reply MESSAGE_ID --wait -- 'answer'`. These waits print only mail from that thread. Follow
-  each message's `reply:` line. To see headers for other unread mail, use `ttt read --headers-only`.
+  `ttt thread ID.M reply --wait -- 'answer'`. These waits print only mail from that thread. To see headers for other unread mail, use `ttt read --headers-only`.
 - If you do not need an answer now, send without `--wait`. Use `--no-reply` if no answer is needed.
 - Never `--wait` when the teammate might be waiting on you; ttt refuses the obvious case, the rest
   is on you.
 - Triage a busy mailbox before reading bodies: `ttt read --headers-only`.
-- For group threads: `ttt send A B --subject 'topic' -- 'message'`, then
-  `ttt reply MESSAGE_ID --to thread -- 'your answer'`.
+- For a named group thread: `ttt thread new 'topic' --with A,B -- 'message'`, then
+  `ttt thread ID send -- 'next point'` or `ttt thread ID.M reply --all -- 'answer'`.
 - Never poll with `ttt read`. A live wait suppresses new wake and pane paste attempts for
   the mail it covers. A reply wait covers only its thread.
-- Status updates use a key so stale ones disappear: `ttt send NAME --replace status -- 'tests green'`.
 - OpenCode and Codex queue normal notices when busy. `--urgent` skips batching and asks those routes to
   steer the running turn. If Codex steering fails before the attempt ends, TTT tries to queue the notice.
   Claude Code uses the same hook for normal and urgent mail. Do not count on an interruption. Use
   `--urgent` only to stop harmful work or unblock a teammate waiting on you.
-- Name the thread when it matters: `ttt send NAME --subject 'topic' -- 'your message'`.
 - Message bodies are plain text. Put the request first and context second. Keep them short.
 
 ## End of session procedure (EOSP)
