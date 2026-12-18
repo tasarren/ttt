@@ -11,7 +11,7 @@ import { afterAll, test } from "vitest"
 
 import { PANE_BORDER_FORMAT } from "@ttt/tmux"
 
-import { acquireOwnership } from "@ttt/daemon"
+import { HomeOwnership } from "@ttt/daemon"
 import { connect, dispose, send, status, tempHome, ttt, tttAs, tttEnv } from "./fixtures/daemon.ts"
 import type { Run } from "./fixtures/daemon.ts"
 
@@ -150,7 +150,7 @@ test("ACC-49/50 ttt hook prints one bounded notice for the resolved caller only,
 
     // Maintenance lock, then an incompatible store: no stdout, exit 0, one stderr line, within 15 s.
     assert.equal((await ttt(home, "daemon", "stop")).code, 0)
-    const release = acquireOwnership(home)
+    const release = new HomeOwnership(home).acquire()
     const held = await hook(home, outside, "codex", json("x"))
     release()
     const db = new DatabaseSync(join(home, "ttt.sqlite"))

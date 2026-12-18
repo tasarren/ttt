@@ -1,9 +1,11 @@
-import { CliError, SHORT_ID_RE, cliCommand, commandBody, runCommand, usageError, withMessageOptions } from "@ttt/core"
-import type { MessageOptions, ThreadSummaryV1 } from "@ttt/core"
+import { cliCommand, commandBody, runCommand, withMessageOptions } from "@ttt/cli-kit"
+import type { MessageOptions } from "@ttt/cli-kit"
+import { CliError, SHORT_ID_RE, usageError } from "@ttt/core"
+import type { ThreadSummaryV1 } from "@ttt/core"
 import type { Command } from "commander"
 
-import { registrationOf } from "../context.ts"
-import type { CliScopes, Context } from "../context.ts"
+import type { CliContext, CliScopes } from "../cli-context.ts"
+import { registrationOf } from "../request-builder.ts"
 import { formatThread, queryStatus, queryThread, receiptLines, threadLabel } from "./inbox.ts"
 import { actorInput, dispatch, labelOf, shown } from "./messages.ts"
 import { deliver } from "./send.ts"
@@ -111,7 +113,7 @@ function viewVerb(scopes: CliScopes, id: string): Command {
     })
 }
 
-async function newThread(ctx: Context, operands: string[], values: ReplyOptions & { with?: string }, body: string[] | undefined): Promise<void> {
+async function newThread(ctx: CliContext, operands: string[], values: ReplyOptions & { with?: string }, body: string[] | undefined): Promise<void> {
   const [name, ...extra] = operands
   const members = names(values.with)
   if (name === undefined || !name.trim() || extra.length > 0 || members.length === 0) throw usageError(NEW_USAGE)
@@ -125,7 +127,7 @@ async function newThread(ctx: Context, operands: string[], values: ReplyOptions 
 }
 
 /** `ID.M reply`: to that message's sender; `--all` the whole thread; `--to A,B` a subset of its participants. */
-async function replyTo(ctx: Context, id: string, values: ReplyOptions, body: string[] | undefined): Promise<void> {
+async function replyTo(ctx: CliContext, id: string, values: ReplyOptions, body: string[] | undefined): Promise<void> {
   if (SHORT_ID_RE.test(id) && !id.includes(".")) throw usageError(`reply needs a message: ttt thread ${id}.M reply -- MESSAGE`)
   if (values.all === true && values.to !== undefined) throw usageError("use only one of --all or --to")
   const status = await queryStatus(ctx, id)
@@ -142,7 +144,7 @@ async function replyTo(ctx: Context, id: string, values: ReplyOptions, body: str
 }
 
 /** `ID send`: a new point to every participant, or `--to` a subset; not a reply. */
-async function post(ctx: Context, id: string, values: ReplyOptions, body: string[] | undefined): Promise<void> {
+async function post(ctx: CliContext, id: string, values: ReplyOptions, body: string[] | undefined): Promise<void> {
   const found = await queryThread(ctx, id, true)
   const targets = values.to === undefined ? await participants(ctx, found.threadId) : names(values.to)
   if (targets.length === 0) throw new CliError(`thread ${id} has no participant other than yourself`)
@@ -150,18 +152,18 @@ async function post(ctx: Context, id: string, values: ReplyOptions, body: string
 }
 
 /** `ID add NAME...`: each newcomer gets one no-reply note, so participants stay derived from messages. */
-async function addNote(ctx: Context, threadId: string, newcomers: string[]): Promise<void> {
+async function addNote(ctx: CliContext, threadId: string, newcomers: string[]): Promise<void> {
   await deliver(ctx, { targets: newcomers, thread: threadId }, { reply: false }, [`added by ${ctx.senderName}`])
 }
 
 /** Every participant but the caller, in order of first appearance (the order the board checks). */
-async function participants(ctx: Context, id: string): Promise<string[]> {
+async function participants(ctx: CliContext, id: string): Promise<string[]> {
   const found = await queryThread(ctx, id, true)
   const all = found.messages.flatMap((message) => [message.sender, ...message.recipients].map((who) => labelOf(who, ctx.session)))
   return [...new Set(all)].filter((name) => name.toLowerCase() !== ctx.senderName.toLowerCase())
 }
 
-async function view(ctx: Context, id: string, values: ViewOptions): Promise<void> {
+async function view(ctx: CliContext, id: string, values: ViewOptions): Promise<void> {
   const title = values.title ?? values.name
   if (values.title !== undefined && values.name !== undefined) throw usageError("use only one of --title or --name")
   const actions = [title !== undefined, values.close, values.reopen].filter(Boolean).length

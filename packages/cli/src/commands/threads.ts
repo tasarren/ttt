@@ -1,9 +1,10 @@
-import { ThreadFilterState, boundedInt, cliCommand, usageError } from "@ttt/core"
+import { boundedInt, cliCommand } from "@ttt/cli-kit"
+import { ThreadFilterState, usageError } from "@ttt/core"
 import type { ThreadListItemV1, ThreadsDataV1 } from "@ttt/core"
 import type { Command } from "commander"
 
-import { actorOf, query } from "../context.ts"
-import type { CliScopes, Context } from "../context.ts"
+import { actorOf, query } from "../cli-context.ts"
+import type { CliContext, CliScopes } from "../cli-context.ts"
 import { shortStamp } from "./inbox.ts"
 import { ensureRegistered } from "./messages.ts"
 import { COMMAND_USAGE } from "./usage.ts"
@@ -30,7 +31,7 @@ export function threadsCommand(scopes: CliScopes): Command {
     })
 }
 
-async function threads(ctx: Context, values: ThreadsOptions): Promise<void> {
+async function threads(ctx: CliContext, values: ThreadsOptions): Promise<void> {
   const states = Object.values(ThreadFilterState)
   if (values.state !== undefined && !states.includes(values.state as ThreadFilterState)) {
     throw usageError("--state must be open, closed, or stale")

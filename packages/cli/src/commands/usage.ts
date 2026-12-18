@@ -2,7 +2,7 @@
 export const COMMAND_USAGE = {
   send: "usage: ttt send TARGET... [options] -- MESSAGE\n       ttt send --all [options] -- MESSAGE\n       ttt send owner [--subject S] [--level INFO|WARN|URGENT] [--file PATH] [-- TEXT]",
   cancel: "usage: ttt cancel MESSAGE_ID...",
-  read: "usage: ttt read [--max COUNT] [--peek] [--latest] [--headers-only]\n       ttt read --count\n       ttt read --wait [--timeout SECONDS]\n       ttt read --gui",
+  read: "usage: ttt read [--max COUNT] [--peek] [--latest] [--headers-only]\n       ttt read --count\n       ttt read --wait [--timeout SECONDS]",
   thread: "usage: ttt thread new NAME --with A,B [--to A] [options] -- MESSAGE\n       ttt thread T.M reply [--all | --to A,B] [--reopen] [options] -- MESSAGE\n       ttt thread T send [--to A,B] [options] -- MESSAGE\n       ttt thread T add NAME...\n       ttt thread T [--headers-only | --full]\n       ttt thread T --name TEXT | --close | --reopen",
   threads: "usage: ttt threads [--session S] [--state open|closed|stale] [--with NAME] [--op NAME] [--max N] [--json]",
   whoami: "usage: ttt whoami",

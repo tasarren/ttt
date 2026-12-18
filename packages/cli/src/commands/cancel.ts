@@ -1,8 +1,10 @@
-import { CliError, cliCommand } from "@ttt/core"
+import { cliCommand } from "@ttt/cli-kit"
+import { CliError } from "@ttt/core"
 import type { Command } from "commander"
 
-import { directory, registrationOf } from "../context.ts"
-import type { CliScopes, Context } from "../context.ts"
+import { directory } from "../cli-context.ts"
+import type { CliContext, CliScopes } from "../cli-context.ts"
+import { registrationOf } from "../request-builder.ts"
 import { queryStatus } from "./inbox.ts"
 import { actorInput, auditOf, dispatch } from "./messages.ts"
 import { COMMAND_USAGE } from "./usage.ts"
@@ -18,7 +20,7 @@ export function cancelCommand(scopes: CliScopes): Command {
     })
 }
 
-async function cancel(ctx: Context, positionals: string[]): Promise<void> {
+async function cancel(ctx: CliContext, positionals: string[]): Promise<void> {
   const selection = { kind: "ids" as const, messageIds: positionals }
   const items: CancelItem[] = []
   const executed: Awaited<ReturnType<typeof dispatch>>[] = []

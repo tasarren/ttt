@@ -333,9 +333,9 @@ test("T2/T3 session create, --tmux attach, join binding, rename, session and tea
   try {
     assert.equal(await run("session", "create", "--name", "Biz"), "created session Biz\n")
     assert.equal(await run("session", "create", "--name", "Biz"), "session Biz exists\n")
-    // A4: --tmux attaches a new tmux session to the board-only Biz; an existing tmux session is refused.
-    assert.match(await run("session", "create", "--name", "Biz", "--tmux"), /attach with: tmux attach -t Biz\nsession Biz bound to tmux session Biz\n$/)
-    const again = await tttEnv(home, env, "session", "create", "--name", "Biz", "--tmux")
+    // 2B: `ttt tmux create-session` attaches a new tmux session; an existing tmux session is refused.
+    assert.match(await run("tmux", "create-session", "Biz"), /attach with: tmux attach -t Biz/)
+    const again = await tttEnv(home, env, "tmux", "create-session", "Biz")
     assert.deepEqual([again.code, again.stderr], [1, "ttt: tmux session already exists: Biz\n"])
     // A1: a join from a pane of an unknown session creates it and binds its tmux session, not the pane.
     const pane = await paneOf(socket, "A:A")

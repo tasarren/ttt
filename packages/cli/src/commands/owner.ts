@@ -4,7 +4,7 @@ import { resolve } from "node:path"
 import { promisify } from "node:util"
 
 import { CliError, usageError } from "@ttt/core"
-import type { Context } from "../context.ts"
+import type { CliContext } from "../cli-context.ts"
 
 const exec = promisify(execFile)
 const TEXT_LIMIT = 200
@@ -15,7 +15,7 @@ type Level = keyof typeof URGENCY
  * `ttt send owner`: one desktop notification for the human through `notify-send`, run with no shell. No board
  * message, receipt or daemon call. The file is named, never read. ponytail: Linux desktops only (libnotify).
  */
-export async function notifyOwner(ctx: Context, options: { subject?: string | undefined; level?: string | undefined; file?: string | undefined }, words: string[] | undefined): Promise<void> {
+export async function notifyOwner(ctx: CliContext, options: { subject?: string | undefined; level?: string | undefined; file?: string | undefined }, words: string[] | undefined): Promise<void> {
   const level = (options.level ?? "WARN").toUpperCase()
   if (!(level in URGENCY)) throw usageError("--level must be INFO, WARN or URGENT")
   const text = words?.join(" ").trim() ?? ""

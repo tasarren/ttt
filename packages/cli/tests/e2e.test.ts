@@ -129,7 +129,7 @@ test("identity follows TMUX_PANE, never ancestry; a second pane is its own seat;
   // The daemon settles an overdue unread receipt by itself; status names it before and after.
   const short = sent(await ttt("A", "send", "B", "--ttl", "1", "--no-reply", "--", "short-lived"))
   assert.match(await until(async() => ttt("A", "thread", short), (text) => /^ {2}B: superseded /m.test(text)), /^ {2}B: superseded .*expired$/m)
-  await ttt("B", "read", "--gui")
+  await ttt("B", "tmux", "quiet")
   const gui = sent(await ttt("A", "send", "B", "--urgent", "--no-reply", "--", "gui now"))
   assert.match(await ttt("A", "thread", gui), /^ {2}B: unread {2}q /m)
   await tmux("set-option", "-p", "-t", panes["B"]!, "-u", "@ttt_gui")

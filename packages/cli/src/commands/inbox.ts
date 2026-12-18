@@ -2,12 +2,14 @@ import { createHash, randomUUID } from "node:crypto"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 
 import { WarningRepository } from "@ttt/board"
-import { boundedInt, cliCommand, usageError, wakePath } from "@ttt/core"
+import { boundedInt, cliCommand } from "@ttt/cli-kit"
+import { usageError, wakePath } from "@ttt/core"
 import type { ActorRef, MessageHeaderV1, MessageViewV1, ReceiptViewV1, RetainedResultV1, ThreadSummaryV1, ThreadsDataV1, WaitPolicyV1 } from "@ttt/core"
 import type { Command } from "commander"
 
-import { actorOfOptional, query, registrationOf } from "../context.ts"
-import type { CliScopes, Context } from "../context.ts"
+import { actorOfOptional, query } from "../cli-context.ts"
+import type { CliContext, CliScopes } from "../cli-context.ts"
+import { registrationOf } from "../request-builder.ts"
 import { COMMAND_USAGE } from "./usage.ts"
 import { actorInput, auditOf, awaitMail, dispatch, ensureRegistered, labelOf, openWait, shown } from "./messages.ts"
 import type { ShownMessage } from "./messages.ts"
@@ -21,24 +23,24 @@ interface PeekData {
   cancelled: number
 }
 
-async function queryPeek(ctx: Context, options: { max: number; latest: boolean; headersOnly: boolean }): Promise<PeekData | null> {
+async function queryPeek(ctx: CliContext, options: { max: number; latest: boolean; headersOnly: boolean }): Promise<PeekData | null> {
   const actor = await actorOfOptional(ctx)
   if (actor === null) return null
   return query<PeekData>(ctx, { op: "peek", input: { actor, max: options.max, latest: options.latest, only: null,
     from: null, headersOnly: options.headersOnly, after: null } })
 }
 
-export async function queryInbox(ctx: Context): Promise<{ counts: Record<string, number>; eligibleUnread: number } | null> {
+export async function queryInbox(ctx: CliContext): Promise<{ counts: Record<string, number>; eligibleUnread: number } | null> {
   const actor = await actorOfOptional(ctx)
   if (actor === null) return null
   return query<{ counts: Record<string, number>; eligibleUnread: number }>(ctx, { op: "inbox", input: { actor } })
 }
 
-export async function queryStatus(ctx: Context, messageId: string): Promise<{ message: MessageHeaderV1; receipts: { position: number; recipient: { sessionId: string; teammateId: string; session: string; teammate: string }; receipt: ReceiptViewV1 | null }[] }> {
+export async function queryStatus(ctx: CliContext, messageId: string): Promise<{ message: MessageHeaderV1; receipts: { position: number; recipient: { sessionId: string; teammateId: string; session: string; teammate: string }; receipt: ReceiptViewV1 | null }[] }> {
   return query(ctx, { op: "status", input: { messageId, max: 1_000, afterPosition: null } })
 }
 
-export async function queryThread(ctx: Context, messageId: string, headersOnly = false): Promise<ThreadSummaryV1 & { messages: (MessageViewV1 | MessageHeaderV1)[] }> {
+export async function queryThread(ctx: CliContext, messageId: string, headersOnly = false): Promise<ThreadSummaryV1 & { messages: (MessageViewV1 | MessageHeaderV1)[] }> {
   return query(ctx, { op: "thread", input: { messageId, max: 1_000, headersOnly, after: null } })
 }
 
@@ -48,7 +50,6 @@ interface ReadOptions {
   latest: boolean
   headersOnly: boolean
   wait: boolean
-  gui: boolean
   count: boolean
   timeout?: string
 }
@@ -60,7 +61,6 @@ export function readCommand(scopes: CliScopes): Command {
     .option("--latest", "", false)
     .option("--headers-only", "", false)
     .option("--wait", "", false)
-    .option("--gui", "", false)
     .option("--count", "", false)
     .option("--timeout <seconds>")
     .action(async(options: ReadOptions) => {
@@ -68,17 +68,7 @@ export function readCommand(scopes: CliScopes): Command {
     })
 }
 
-async function stampGuiSeat(ctx: Context): Promise<void> {
-  if (ctx.senderPane === "") return
-  try {
-    ctx.bus.emit("cli.read.gui", { paneId: ctx.senderPane, session: ctx.session })
-  } catch {
-    // A failed stamp only means notification pastes continue; the read itself still works.
-  }
-}
-
-async function read(ctx: Context, values: ReadOptions): Promise<void> {
-  if (values.gui) await stampGuiSeat(ctx)
+async function read(ctx: CliContext, values: ReadOptions): Promise<void> {
   if (values.count) {
     if (values.peek || values.latest || values.wait || values.headersOnly || values.max !== undefined) {
       throw usageError("--count cannot be combined with other read options")
@@ -147,7 +137,7 @@ const OPEN_MAX = 5
  * the text changed since this teammate's last read: a hash file per teammate in the home's wake folder.
  * ponytail: one small file per teammate, never cleaned; a lost write only prints the line once more.
  */
-async function openLine(ctx: Context): Promise<string> {
+async function openLine(ctx: CliContext): Promise<string> {
   const actor = await actorOfOptional(ctx)
   if (actor === null) return ""
   // ponytail: lists threads created in the caller's session only (the `threads` op scope); cross-session threads need `ttt threads --session`.
@@ -172,7 +162,7 @@ async function openLine(ctx: Context): Promise<string> {
  * pane marks nothing, and its byte budget, so lines that do not fit wait for a later call. "" when waking is off
  * or nothing is late.
  */
-export async function wakeWarnings(ctx: Context, actor: ActorRef, bindingId: string | null = null, maxBytes: number | null = null): Promise<string> {
+export async function wakeWarnings(ctx: CliContext, actor: ActorRef, bindingId: string | null = null, maxBytes: number | null = null): Promise<string> {
   if (!ctx.settings.wake.enabled) return ""
   const { outcome, complete } = await dispatch(ctx, "warnings", { actor, warnSeconds: ctx.settings.wake.warnSeconds, bindingId, maxBytes }, registrationOf(ctx))
   await complete()
@@ -270,7 +260,7 @@ function receiptLinesOf(message: ShownMessage, receipts: (ReceiptViewV1 & { reci
  * Each message's receipt lines, keyed by message ID.
  * ponytail: one status query per message; a thread-wide receipts query when threads grow past ~100 messages.
  */
-export async function receiptLines(ctx: Context, messages: ShownMessage[]): Promise<Map<string, string[]>> {
+export async function receiptLines(ctx: CliContext, messages: ShownMessage[]): Promise<Map<string, string[]>> {
   const lines = new Map<string, string[]>()
   for (const message of messages) {
     const result = await queryStatus(ctx, message.messageId)

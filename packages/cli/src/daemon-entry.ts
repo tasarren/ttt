@@ -1,7 +1,7 @@
 import { join } from "node:path"
 
 import { CliError, ModuleRegistry, errorMessage } from "@ttt/core"
-import type { DaemonEventMap } from "@ttt/core"
+import type { ConfigSectionParser, DaemonEventMap } from "@ttt/core"
 import {
   DaemonConfig,
   DaemonServer,
@@ -14,8 +14,13 @@ import {
 } from "@ttt/daemon"
 import type { LaunchOptions, LoadedDaemonConfig } from "@ttt/daemon"
 import { EventBus, EventSource } from "@ttt/events"
-import { createHarnessesModule } from "@ttt/harnesses"
-import { createTmuxModule, tmuxEnabled } from "@ttt/tmux"
+import { createHarnessesModule, parseHarnessesJson } from "@ttt/harnesses"
+import { createTmuxModule, parseTmuxConfig, tmuxEnabled } from "@ttt/tmux"
+
+const STATIC_CONFIG_PARSERS: ReadonlyMap<string, ConfigSectionParser> = new Map<string, ConfigSectionParser>([
+  ["tmux", parseTmuxConfig],
+  ["harnesses", parseHarnessesJson],
+])
 
 async function reportIpcError(instanceId: string, error: unknown, defaultExit: number): Promise<void> {
   const exitCode = error instanceof CliError ? error.exitCode : defaultExit
@@ -48,7 +53,7 @@ export async function runDaemonCandidate(options: LaunchOptions, foreground = fa
   if (home === undefined) throw new Error("home unavailable")
   const ownership = new HomeOwnership(home)
 
-  const config = await DaemonConfig.load(home).catch(async(error: unknown) => {
+  const config = await DaemonConfig.load(home, STATIC_CONFIG_PARSERS).catch(async(error: unknown) => {
     if (foreground) throw error
     await reportIpcError(options.instanceId, error, 2)
     return null

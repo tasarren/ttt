@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto"
 
-import { CliError, TTT_VERSION, cliCommand, runCommand } from "@ttt/core"
-import type { CommandContext, CommandDef, CommandScope } from "@ttt/core"
+import { cliCommand, runCommand } from "@ttt/cli-kit"
+import type { CommandDef, CommandScope } from "@ttt/cli-kit"
+import { CliError, CliEvent, ModuleRegistry, TTT_VERSION } from "@ttt/core"
+import type { CommandContext, ConfigSectionParser } from "@ttt/core"
 import {
-  acquireOwnership,
+  DaemonConfig,
+  HomeOwnership,
   callerEnv,
-  canonicalHome,
-  copyLegacySettings,
   daemonCommand,
   daemonHome,
   daemonStatus,
@@ -15,18 +16,18 @@ import {
   isBusy,
   isUuid,
   loadClientSettings,
-  loadDaemonConfig,
   setupPaths,
 } from "@ttt/daemon"
 import { createDbCommand, createMigrateCommand } from "@ttt/engine"
 import { EventBus, EventSource } from "@ttt/events"
-import { HarnessSetup, saveAntigravityRoute } from "@ttt/harnesses"
-import { TMUX_DISABLED, TMUX_USAGE, Tmux, tmuxCommand, tmuxEnabled } from "@ttt/tmux"
+import { createHarnessesModule, parseHarnessesJson, saveAntigravityRoute } from "@ttt/harnesses"
+import { TMUX_DISABLED, TMUX_USAGE, createTmuxModule, parseTmuxConfig, tmuxEnabled } from "@ttt/tmux"
 import type { Command } from "commander"
 
+import { closeContext, createCallerContext, directory, openApi, withBase } from "./cli-context.ts"
+import type { CliContext, CliScopes } from "./cli-context.ts"
 import { cancelCommand } from "./commands/cancel.ts"
 import { configCommand } from "./commands/config.ts"
-import { hook } from "./commands/hook.ts"
 import { readCommand } from "./commands/inbox.ts"
 import { joinCommand } from "./commands/join.ts"
 import { leaveCommand } from "./commands/leave.ts"
@@ -37,8 +38,6 @@ import { teammateCommand } from "./commands/teammate.ts"
 import { threadCommand } from "./commands/thread.ts"
 import { threadsCommand } from "./commands/threads.ts"
 import { whoamiCommand } from "./commands/whoami.ts"
-import { closeContext, createContext, directory, openApi, withBase } from "./context.ts"
-import type { CliScopes, Context } from "./context.ts"
 import { runDaemonCandidate } from "./daemon-entry.ts"
 
 /** Commands that only read: no receipt changes, so no badge to refresh. */
@@ -52,12 +51,20 @@ const InternalFlag = {
   Foreground: "--daemon",
 } as const
 
+/** Statically registered config parsers (3A): always active even when `tmux.enabled` is false. */
+function staticConfigParsers(): ReadonlyMap<string, ConfigSectionParser> {
+  return new Map<string, ConfigSectionParser>([
+    ["tmux", parseTmuxConfig],
+    ["harnesses", parseHarnessesJson],
+  ])
+}
+
 const USAGE = `ttt — durable, batched messaging between teammates of one session
 
 agents:
   ttt join [SESSION] [--name NAME] [--replace]  bind this chat (claude|codex|opencode|antigravity|shell) to a teammate
   ttt leave [--handoff PATH]                    end this chat's and pane's binding; the next join prints PATH
-  ttt whoami                                    your session, name, window and pane
+  ttt whoami                                    your session and name
   ttt teammate rename NEWNAME                   rename yourself; ID and mail stay
   ttt teammate list [--session S | --all] [--offline] [--json]   seated teammates (--offline: all names)
   ttt send TARGET... [options] -- 'MESSAGE'     your open unnamed thread with exactly them, else a new one
@@ -73,12 +80,11 @@ agents:
   ttt read [--max COUNT] [--peek] [--latest] [--headers-only]
   ttt read --count                              unread count, plus sender warnings
   ttt read --wait [--timeout SECONDS]           block until mail arrives, then print it
-  ttt read --gui                                stamp this pane as a GUI seat; no pastes land here
   ttt cancel MESSAGE_ID...                      retract your unread messages
   ttt threads [--session S] [--state open|closed|stale] [--with NAME] [--op NAME] [--max N] [--json]
 
 sessions:
-  ttt session create [--name NAME] [--tmux [--layout L] [--profile P] [--cwd DIR]]
+  ttt session create [--name NAME]
   ttt session rename [OLD] NEW                  ttt session list
 
 tmux:
@@ -112,21 +118,35 @@ const ADMIN_USAGE = `ttt admin commands
   ttt --version                                 print the package version`
 
 /**
- * The `ttt` composition root: mounts every command subtree, resolves the context each action needs, and flushes
- * the CLI event bus before the process exits. Help and parse errors never load settings or start the daemon.
+ * The `ttt` composition root: mounts every command subtree (including `@ttt/harnesses` `setup` + `hook`
+ * and `@ttt/tmux` `tmux`/`quiet`/`create-session`), registers static `configParsers`, builds one
+ * `ModuleRegistry` per invocation, and flushes the CLI event bus before exit.
  */
 export class TttApp {
   private readonly binPath: string
+  private readonly configParsers: ReadonlyMap<string, ConfigSectionParser>
+  private readonly harnesses = createHarnessesModule({ resolveSetupPaths: () => setupPaths() })
+  private readonly tmux = createTmuxModule()
   private argv: readonly string[] = []
 
   constructor(binPath: string) {
     this.binPath = binPath
+    this.configParsers = staticConfigParsers()
   }
 
   async run(argv: string[]): Promise<void> {
     this.argv = argv
     if (await this.runInternal(argv)) return
     await runCommand(this.program(), argv)
+  }
+
+  private async buildRegistry(settings?: Parameters<typeof tmuxEnabled>[0], env?: Parameters<typeof tmuxEnabled>[1]): Promise<ModuleRegistry> {
+    const registry = new ModuleRegistry()
+    registry.add(this.harnesses)
+    if (settings !== undefined && await tmuxEnabled(settings, env)) {
+      registry.add(this.tmux)
+    }
+    return registry
   }
 
   private program(): Command {
@@ -136,6 +156,12 @@ export class TttApp {
       .version(TTT_VERSION, "--version")
       .helpCommand(false)
       .enablePositionalOptions()
+
+    const moduleCommands: Command[] = [
+      ...(this.tmux.commands ?? []).map((command) => command.build((run) => this.tmuxScope(run))),
+      ...(this.harnesses.commands ?? []).map((command) => command.build(standalone)),
+    ]
+
     const commands: Command[] = [
       sendCommand(scopes),
       retiredReplyCommand(),
@@ -148,11 +174,10 @@ export class TttApp {
       leaveCommand(scopes),
       joinCommand(scopes),
       sessionCommand(scopes),
-      configCommand(this.binPath),
+      configCommand(this.binPath, this.configParsers),
       recoverCommand(this.binPath),
-      this.hookCommand(),
       this.helpCommand(),
-      tmuxCommand.build((run) => this.tmuxScope(run)),
+      ...moduleCommands,
       ...this.adminCommands().map((command) => command.build(standalone)),
     ]
     for (const command of commands) program.addCommand(command)
@@ -162,15 +187,18 @@ export class TttApp {
   private adminCommands(): CommandDef[] {
     return [
       daemonCommand,
-      createDbCommand({ canonicalHome, acquireOwnership, isOwnershipBusy: isBusy }),
+      createDbCommand({
+        canonicalHome: (home, create) => HomeOwnership.canonical(home, create),
+        acquireOwnership: (home) => new HomeOwnership(home).acquire(),
+        isOwnershipBusy: isBusy,
+      }),
       createMigrateCommand({
         isDaemonRunning: async(home) => {
           const status = await daemonStatus(home)
           return "state" in status && status.state === "ready"
         },
-        copyLegacySettings,
+        copyLegacySettings: (home) => DaemonConfig.copyLegacy(home),
       }),
-      new HarnessSetup(() => setupPaths()).command,
     ]
   }
 
@@ -180,28 +208,20 @@ export class TttApp {
     })
   }
 
-  /** Hooks parse their own harness arguments and always exit 0, so Commander passes everything through. */
-  private hookCommand(): Command {
-    return cliCommand("hook", "usage: ttt hook HARNESS [MODE] ...")
-      .argument("[args...]")
-      .passThroughOptions()
-      .allowUnknownOption()
-      .helpOption(false)
-      .action((args: string[]) => hook(args, this.binPath))
-  }
-
   /** The calling teammate's context; a mutating command then refreshes badges through `cli.command.finished`. */
-  private async callerScope(run: (ctx: Context) => Promise<void>): Promise<void> {
-    const ctx = await createContext(this.binPath)
+  private async callerScope(run: (ctx: CliContext) => Promise<void>): Promise<void> {
+    const env = callerEnv()
+    const client = await loadClientSettings(env, this.binPath)
+    const registry = await this.buildRegistry(client.settings, env)
+    const ctx = await createCallerContext(registry, this.binPath)
     try {
       await saveAntigravityRoute(ctx.settings)
       await run(ctx)
-      const [command = "", ...rest] = this.argv
+      const [command = ""] = this.argv
       const mutating = !READ_ONLY.has(command)
       const found = mutating && ctx.session !== "" ? await directory(ctx, true).catch(() => undefined) : undefined
-      ctx.bus.emit("cli.command.finished", {
+      ctx.bus.emit(CliEvent.CommandFinished, {
         command,
-        argv: rest,
         mutating,
         session: ctx.session,
         ...(found === undefined ? {} : { directory: found }),
@@ -213,9 +233,11 @@ export class TttApp {
   }
 
   /** Settings and a daemon connection without a caller identity: join, session, teammate list. */
-  private async baseScope(run: (ctx: Context) => Promise<void>): Promise<void> {
-    const client = await loadClientSettings(callerEnv(), this.binPath)
-    await withBase(client, new Tmux(client.settings.tmux), this.binPath, run)
+  private async baseScope(run: (ctx: CliContext) => Promise<void>): Promise<void> {
+    const env = callerEnv()
+    const client = await loadClientSettings(env, this.binPath)
+    const registry = await this.buildRegistry(client.settings, env)
+    await withBase(client, registry, this.binPath, run)
   }
 
   /** `ttt tmux` verbs: refused when the module is disabled, else run with the daemon's records client. */
@@ -223,13 +245,14 @@ export class TttApp {
     const env = callerEnv()
     const client = await loadClientSettings(env, this.binPath)
     if (!await tmuxEnabled(client.settings, env)) throw new CliError(TMUX_DISABLED, 2)
-    await withBase(client, new Tmux(client.settings.tmux), this.binPath, async(ctx) => {
+    const registry = await this.buildRegistry(client.settings, env)
+    await withBase(client, registry, this.binPath, async(ctx) => {
       await openApi(ctx)
       await run(ctx)
     })
   }
 
-  /** Admin commands need only settings: they own or inspect the store and never resolve a caller. */
+  /** Lazy standalone context for admin/setup/hook commands: never opens a daemon connection eagerly. */
   private standaloneContext(): CommandContext {
     const env = callerEnv()
     return {
@@ -238,8 +261,6 @@ export class TttApp {
       binPath: this.binPath,
       session: "",
       senderName: "",
-      windowName: "",
-      senderPane: env.currentPane ?? "",
       actor: null,
       claim: null,
       claimed: false,
@@ -277,7 +298,7 @@ export class TttApp {
     if (args.length !== 2 || home?.startsWith("/") !== true || (mode !== "show" && mode !== "validate")) {
       throw new CliError("invalid internal config arguments", 2)
     }
-    const loaded = await loadDaemonConfig(home)
+    const loaded = await DaemonConfig.load(home, this.configParsers)
     if (mode === "validate") {
       const deprecated = loaded.deprecated.length === 0
         ? ""

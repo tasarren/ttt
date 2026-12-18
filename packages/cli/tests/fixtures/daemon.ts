@@ -13,7 +13,7 @@ import { promisify } from "node:util"
 import { EngineStore } from "@ttt/engine"
 import type { RequestV1 } from "@ttt/core"
 
-import { probeOwnership, socketPath } from "@ttt/daemon"
+import { HomeOwnership, socketPath } from "@ttt/daemon"
 import { wsFrame, wsFrames } from "@ttt/harnesses"
 
 const exec = promisify(execFile)
@@ -90,8 +90,8 @@ export async function pids(pattern: string): Promise<number[]> {
 }
 
 export async function released(home: string): Promise<void> {
-  for (const deadline = Date.now() + 8000; probeOwnership(home) === "held" && Date.now() < deadline;) await sleep(25)
-  assert.notEqual(probeOwnership(home), "held")
+  for (const deadline = Date.now() + 8000; new HomeOwnership(home).probe() === "held" && Date.now() < deadline;) await sleep(25)
+  assert.notEqual(new HomeOwnership(home).probe(), "held")
 }
 
 /** Stops the daemon, proves no process naming this home survives and deletes the home. */

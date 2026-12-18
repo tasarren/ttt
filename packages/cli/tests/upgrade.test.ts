@@ -13,7 +13,7 @@ import { readMigrationFiles } from "drizzle-orm/migrator"
 import { EngineStore, SCHEMA_DIGEST, SCHEMA_VERSION, StoreBackup } from "@ttt/engine"
 
 import { RecoveryStore } from "@ttt/daemon-client"
-import { loadDaemonConfig } from "@ttt/daemon"
+import { DaemonConfig } from "@ttt/daemon"
 
 const exec = promisify(execFile)
 const root = fileURLToPath(new URL("../../../", import.meta.url))
@@ -184,7 +184,7 @@ test("the packed candidate ships its assets, upgrades older stores and survives 
     assert.ok(a !== undefined && b !== undefined)
     const requestId = randomUUID()
     const saved = await (await RecoveryStore.open(home)).publish({ v: 1, inputVersion: 1, resultVersion: 1, requestId,
-      incarnation: db.incarnation, configRevision: (await loadDaemonConfig(home)).configRevision,
+      incarnation: db.incarnation, configRevision: (await DaemonConfig.load(home)).configRevision,
       caller: { mode: "explicit" }, op: "send", input: { actor: { sessionId: a.session_id, teammateId: a.id },
         targets: [{ sessionId: b.session_id, teammateId: b.id }], body: "pending", subject: null, priority: "normal",
         replyExpected: false, replaceKey: null, ttlSeconds: null, audit: null } })

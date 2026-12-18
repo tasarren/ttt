@@ -1,38 +1,30 @@
 import { setTimeout as sleep } from "node:timers/promises"
 
 import type {
-  ActorRef, AuditV1, MessageHeaderV1, MessageViewV1, ReceiptViewV1, RegistrationV1, RequestV1, WaitDeadlineV1, WaitPolicyV1,
+  ActorRef, AuditV1, MessageViewV1, ReceiptViewV1, RegistrationV1, RequestV1, WaitDeadlineV1, WaitPolicyV1,
 } from "@ttt/core"
 import { CliError } from "@ttt/core"
-import type { Context, Executed } from "../context.ts"
-import { actorOf, adoptClaims, boundTeammate, directory, execute, openApi, placeholder, registrationOf, requestOf } from "../context.ts"
 
-/** A message as the renderers show it: teammates labelled for the caller and the body text resolved. */
-export type ShownMessage = Omit<MessageViewV1, "sender" | "recipients" | "body"> & { from: string; recipients: string[]; body: string }
+import type { CliContext } from "../cli-context.ts"
+import { actorOf, adoptClaims, boundTeammate, directory, openApi, placeholder } from "../cli-context.ts"
+import { labelOf, shown } from "../message-formatter.ts"
+import type { ShownMessage } from "../message-formatter.ts"
+import { execute, registrationOf, requestOf } from "../request-builder.ts"
+import type { Executed } from "../request-builder.ts"
 
-/** A teammate as the caller names it: NAME in the caller's session, SESSION:NAME from another one. */
-export function labelOf(view: { session: string; teammate: string }, session: string): string {
-  return view.session.toLowerCase() === session.toLowerCase() ? view.teammate : `${view.session}:${view.teammate}`
-}
+export { labelOf, shown }
+export type { ShownMessage }
 
-/** Labels a view for `session`; the body is inline text, the streamed bytes for its reference, or the header preview. */
-export function shown(view: MessageViewV1 | MessageHeaderV1, bodies: Map<string, string>, session: string): ShownMessage {
-  const { sender, recipients, ...rest } = view
-  const body = !("body" in view) ? view.preview : view.body.kind === "inline" ? view.body.text : bodies.get(view.messageId) ?? ""
-  return { ...rest, from: labelOf(sender, session), recipients: recipients.map((recipient) => labelOf(recipient, session)), body }
-}
-
-export function auditOf(ctx: Context): AuditV1 {
+export function auditOf(ctx: CliContext): AuditV1 {
   // The audit `window` field carries the acting teammate's name, which `status` shows as `by NAME`.
-  return ctx.senderPane === "" ? null : { session: ctx.session, window: ctx.senderName }
+  return ctx.claim === null ? null : { session: ctx.session, window: ctx.senderName }
 }
 
 /**
- * Registers an unbound tmux caller for commands that only observe (`whoami`, `inbox`) through the
- * `register` operation, which binds the pane and writes no message, cancel or receipt row.
- * A pane with an active binding stays query-only.
+ * Registers an unbound caller for commands that only observe (`whoami`, `inbox`) through the
+ * `register` operation, which binds the seat and writes no message, cancel or receipt row.
  */
-export async function ensureRegistered(ctx: Context): Promise<void> {
+export async function ensureRegistered(ctx: CliContext): Promise<void> {
   if (ctx.claim === null) return
   const teammate = boundTeammate(ctx.claim, await directory(ctx))
   if (teammate !== undefined) {
@@ -44,12 +36,12 @@ export async function ensureRegistered(ctx: Context): Promise<void> {
   await complete()
 }
 
-/** Request actor: a joined chat is already resolved; a verified pane uses random placeholders its claim replaces. */
-export function actorInput(ctx: Context): ActorRef {
+/** Request actor: a joined chat is already resolved; a verified claim uses random placeholders its claim replaces. */
+export function actorInput(ctx: CliContext): ActorRef {
   return ctx.actor ?? placeholder()
 }
 
-export async function dispatch(ctx: Context, op: RequestV1["op"], input: unknown, registration?: RegistrationV1): Promise<Executed & { request: RequestV1 }> {
+export async function dispatch(ctx: CliContext, op: RequestV1["op"], input: unknown, registration?: RegistrationV1): Promise<Executed & { request: RequestV1 }> {
   const api = await openApi(ctx)
   const request = requestOf(api, op, input)
   const result = await execute(ctx, request, registration)
@@ -64,7 +56,7 @@ export interface WaitOpening {
 }
 
 /** Open a read wait (or claim the wait a send opened) and return its frozen deadline. */
-export async function openWait(ctx: Context, waitId: string, options: {
+export async function openWait(ctx: CliContext, waitId: string, options: {
   timeoutSeconds: number | null
   policy: WaitPolicyV1
   registration?: RegistrationV1
@@ -76,7 +68,7 @@ export async function openWait(ctx: Context, waitId: string, options: {
 }
 
 /** Claim the wait on this connection. A wait that already closed is a normal terminal outcome. */
-async function claimWait(ctx: Context, waitId: string): Promise<boolean> {
+async function claimWait(ctx: CliContext, waitId: string): Promise<boolean> {
   try {
     const executed = await dispatch(ctx, "wait-claim", { actor: await concreteActor(ctx), waitId })
     const state = (executed.outcome.result as { data: { state: string } }).data.state
@@ -89,26 +81,25 @@ async function claimWait(ctx: Context, waitId: string): Promise<boolean> {
   }
 }
 
-async function finishWait(ctx: Context, waitId: string): Promise<void> {
+async function finishWait(ctx: CliContext, waitId: string): Promise<void> {
   const executed = await dispatch(ctx, "wait-finish", { actor: await concreteActor(ctx), waitId, outcome: "timed-out" })
   await executed.complete()
 }
 
-async function concreteActor(ctx: Context): Promise<ActorRef> {
+async function concreteActor(ctx: CliContext): Promise<ActorRef> {
   if (ctx.actor !== null) return ctx.actor
   return actorOf(ctx)
 }
 
-/** Poll the linked read until mail arrives or the frozen deadline passes. */
 /** Claims the wait and returns what arrived; null when another claimant holds it or the deadline passes (then finished). */
-export async function awaitMail(ctx: Context, waitId: string, deadline: WaitDeadlineV1, max: number): Promise<ShownMessage[] | null> {
+export async function awaitMail(ctx: CliContext, waitId: string, deadline: WaitDeadlineV1, max: number): Promise<ShownMessage[] | null> {
   if (!await claimWait(ctx, waitId)) return null
   const messages = await waitForArrival(ctx, waitId, deadline, max, auditOf(ctx))
   if (messages === null) await finishWait(ctx, waitId).catch(() => undefined)
   return messages
 }
 
-async function waitForArrival(ctx: Context, waitId: string, deadline: WaitDeadlineV1, max: number, audit: AuditV1): Promise<ShownMessage[] | null> {
+async function waitForArrival(ctx: CliContext, waitId: string, deadline: WaitDeadlineV1, max: number, audit: AuditV1): Promise<ShownMessage[] | null> {
   for (;;) {
     let executed: Executed
     try {

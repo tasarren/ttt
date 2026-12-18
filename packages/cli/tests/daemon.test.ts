@@ -8,18 +8,18 @@ import { DatabaseSync } from "node:sqlite"
 import { setTimeout as sleep } from "node:timers/promises"
 import { test } from "vitest"
 
-import { ROOT_KEYS, SECTION_KEYS, callerEnv, canonicalHome, defaultRuntimeSettings, loadClientSettings, loadDaemonConfig, socketPath } from "@ttt/daemon"
+import { ModuleRegistry } from "@ttt/core"
+import { DaemonConfig, HomeOwnership, ROOT_KEYS, SECTION_KEYS, callerEnv, defaultRuntimeSettings, loadClientSettings, socketPath } from "@ttt/daemon"
 import { RecoveryStore, connectDaemon } from "@ttt/daemon-client"
 import { ENTRY_KEYS } from "@ttt/harnesses"
-import { Tmux } from "@ttt/tmux"
-import { baseContext, openApi } from "../src/context.ts"
+import { createBaseContext, openApi } from "../src/cli-context.ts"
 import { connect, dispose, pids, released, seededHome, send, status, tempHome, ttt, tttEnv, ALICE, BOB } from "./fixtures/daemon.ts"
 
 test("one owner among competing starters; stale sockets, paused owners and old instances never displace it", async() => {
   const home = await tempHome()
   const alias = `${home}-alias`
   try {
-    await canonicalHome(home, true)
+    await HomeOwnership.canonical(home, true)
     await writeFile(socketPath(home), "not-a-socket")
     assert.notEqual((await ttt(home, "daemon", "start")).code, 0)
     assert.equal(await readFile(socketPath(home), "utf8"), "not-a-socket", "non-socket data stays intact")
@@ -129,7 +129,7 @@ test("application frames replay exactly, refuse old incarnations and stale confi
     for (let index = 0; index < 8; index++) assert.equal((await c.next())["outcome"], "committed")
 
     await writeFile(join(home, "config.jsonc"), "{ \"readMax\": 45 }\n")
-    const changed = (await loadDaemonConfig(home)).configRevision
+    const changed = (await DaemonConfig.load(home)).configRevision
     assert.notEqual(changed, store.configRevision)
     assert.equal((await call({ ...send(store, "new"), configRevision: changed }))["code"], "CONFIG_REVISION_MISMATCH")
     assert.deepEqual((await call(request))["result"], committed["result"], "the original still replays after a config change")
@@ -327,7 +327,7 @@ test("ACC-71: daemon owns runtime config, invalid restart preserves owner, valid
     const priorHome = process.env["TTT_HOME"]
     process.env["TTT_HOME"] = home
     try {
-      await assert.rejects(openApi(baseContext(staleClient, new Tmux(staleClient.settings.tmux), cliBin)), /daemon restarted with new settings during command/)
+      await assert.rejects(openApi(createBaseContext(staleClient, new ModuleRegistry(), cliBin)), /daemon restarted with new settings during command/)
     } finally {
       if (priorHome === undefined) delete process.env["TTT_HOME"]
       else process.env["TTT_HOME"] = priorHome
@@ -359,13 +359,13 @@ test("config.schema.json names every setting the parser knows, with its defaults
   const home = await tempHome()
   try {
     await writeFile(join(home, "config.jsonc"), JSON.stringify({ $schema: "https://example.invalid/config.schema.json", notifySeconds: 3, readMax: 7 }))
-    const loaded = await loadDaemonConfig(home)
+    const loaded = await DaemonConfig.load(home)
     assert.deepEqual([loaded.settings.readMax, loaded.deprecated], [7, ["notifySeconds"]])
     assert.equal(loaded.settings.harnesses.source, "shipped")
     assert.deepEqual(Object.keys(loaded.settings.harnesses.declared).sort(), ["claude", "codex", "opencode", "opencode2"])
 
     await writeFile(join(home, "config.jsonc"), JSON.stringify({ harnesses: { opencode2: { default: true } } }))
-    const presetLoaded = await loadDaemonConfig(home)
+    const presetLoaded = await DaemonConfig.load(home)
     assert.equal(presetLoaded.settings.harnesses.defaultName, "opencode2")
     const oc2 = presetLoaded.settings.harnesses.declared["opencode2"]
     assert.ok(oc2 !== undefined)

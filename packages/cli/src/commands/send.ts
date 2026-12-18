@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto"
 
-import { MessagePriority, OWNER, boundedInt, cliCommand, commandBody, readMessagePayload, usageError, withMessageOptions } from "@ttt/core"
-import type { MessageOptions, MessageViewV1, WaitDeadlineV1 } from "@ttt/core"
-import { isScratchName } from "@ttt/tmux"
+import { boundedInt, cliCommand, commandBody, readMessagePayload, withMessageOptions } from "@ttt/cli-kit"
+import type { MessageOptions } from "@ttt/cli-kit"
+import { MessagePriority, OWNER, usageError } from "@ttt/core"
+import type { MessageViewV1, WaitDeadlineV1 } from "@ttt/core"
 import type { Command } from "commander"
 
-import { directory, registrationOf, resolveTargets } from "../context.ts"
-import type { CliScopes, Context } from "../context.ts"
+import { directory } from "../cli-context.ts"
+import type { CliContext, CliScopes } from "../cli-context.ts"
+import { registrationOf, resolveTargets } from "../request-builder.ts"
 import { formatBatch, queryInbox } from "./inbox.ts"
 import { actorInput, auditOf, awaitMail, dispatch, shown } from "./messages.ts"
 import { notifyOwner } from "./owner.ts"
@@ -34,7 +36,7 @@ export function sendCommand(scopes: CliScopes): Command {
   })
 }
 
-async function send(ctx: Context, positionals: string[], values: SendOptions, body: string[] | undefined): Promise<void> {
+async function send(ctx: CliContext, positionals: string[], values: SendOptions, body: string[] | undefined): Promise<void> {
   const owner = positionals.some((name) => name.toLowerCase() === OWNER)
   if (owner && (positionals.length > 1 || values.all)) throw usageError("owner is a single target: send it alone")
   if (owner) { await notifyOwner(ctx, values, body); return }
@@ -49,8 +51,9 @@ async function send(ctx: Context, positionals: string[], values: SendOptions, bo
     const found = await directory(ctx)
     const seated = new Set(found.bindings.map((binding) => binding.teammateId))
     const agents = found.teammates.filter((item) => seated.has(item.id) && !self(item)).map((item) => item.name).sort()
-    const skipped = agents.filter(isScratchName)
-    targets = agents.filter((agent) => !isScratchName(agent))
+    const isScratch = (target: string): boolean => ctx.registry.isScratchTarget(target)
+    const skipped = agents.filter(isScratch)
+    targets = agents.filter((agent) => !isScratch(agent))
     if (skipped.length > 0) process.stderr.write(`ttt: skipping ${skipped.join(", ")}: scratch name\n`)
     if (targets.length === 0) throw usageError("send --all has no recipients")
   }
@@ -85,7 +88,7 @@ export interface Route {
 
 /** Sends one message and prints `queued ID -> NAMES`; returns the committed message. */
 export async function deliver(
-  ctx: Context,
+  ctx: CliContext,
   route: Route,
   values: MessageOptions,
   bodyWords: string[] | undefined,
@@ -125,7 +128,7 @@ export async function deliver(
   return data.message
 }
 
-async function awaitReply(ctx: Context, waitId: string, deadline: WaitDeadlineV1, seconds: number): Promise<void> {
+async function awaitReply(ctx: CliContext, waitId: string, deadline: WaitDeadlineV1, seconds: number): Promise<void> {
   const messages = await awaitMail(ctx, waitId, deadline, ctx.settings.readMax)
   if (messages === null) {
     process.stdout.write(`ttt: no reply within ${seconds}s; ${await unreadCount(ctx)} unread.\n`)
@@ -134,6 +137,6 @@ async function awaitReply(ctx: Context, waitId: string, deadline: WaitDeadlineV1
   process.stdout.write(`${formatBatch(messages, messages.length, false)}\n`)
 }
 
-async function unreadCount(ctx: Context): Promise<number> {
+async function unreadCount(ctx: CliContext): Promise<number> {
   return (await queryInbox(ctx))?.eligibleUnread ?? 0
 }
