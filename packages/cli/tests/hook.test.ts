@@ -11,7 +11,7 @@ import { afterAll, test } from "vitest"
 
 import { PANE_BORDER_FORMAT } from "@ttt/tmux"
 
-import { acquireOwnership } from "../src/daemon/ownership.ts"
+import { acquireOwnership } from "@ttt/daemon"
 import { connect, dispose, send, status, tempHome, ttt, tttAs, tttEnv } from "./fixtures/daemon.ts"
 import type { Run } from "./fixtures/daemon.ts"
 

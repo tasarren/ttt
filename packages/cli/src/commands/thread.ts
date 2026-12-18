@@ -1,10 +1,8 @@
-import { SHORT_ID_RE } from "@ttt/board"
-import type { ThreadSummaryV1 } from "@ttt/board"
+import { CliError, MESSAGE_OPTIONS, SHORT_ID_RE, parseCommandArgs, splitAtTerminator, usageError } from "@ttt/core"
+import type { ThreadSummaryV1 } from "@ttt/core"
 
-import { MESSAGE_OPTIONS, parseCommandArgs, splitAtTerminator } from "../args.ts"
-import { CliError, usageError } from "../cli-error.ts"
-import type { Context, Handler } from "../context.ts"
 import { registrationOf } from "../context.ts"
+import type { Context, Handler } from "../context.ts"
 import { formatThread, queryStatus, queryThread, receiptLines, threadLabel } from "./inbox.ts"
 import { actorInput, dispatch, labelOf, shown } from "./messages.ts"
 import { deliver } from "./send.ts"

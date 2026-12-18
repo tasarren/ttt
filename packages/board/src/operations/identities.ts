@@ -2,10 +2,10 @@ import { randomUUID } from "node:crypto"
 import { and, eq, ne, sql } from "drizzle-orm"
 import type { SQL } from "drizzle-orm"
 
-import type { BoardDatabase, BoardTransaction } from "../database.ts"
-import { RuntimeBindingKind, layouts, runtimeBindings, sessionRecords, sessions, teammates, tmuxSessionBindings } from "../schema.ts"
-import { OperationCode, OperationError, canonicalJson, fail, stamp } from "./boundary.ts"
-import type { ActorRef, ChatKind, SessionViewV1, RegistrationClaimV1, RegistrationV1, RequestV1, ResolvedRefsV1, TmuxEvidenceV1, TmuxServerEvidenceV1 } from "./boundary.ts"
+import { OperationCode, OperationError, RuntimeBindingKind, canonicalJson } from "@ttt/core"
+import type { ActorRef, ChatKind, RegistrationClaimV1, RegistrationV1, RequestV1, ResolvedRefsV1, SessionViewV1, TmuxEvidenceV1, TmuxServerEvidenceV1 } from "@ttt/core"
+import { fail, layouts, runtimeBindings, sessionRecords, sessions, stamp, teammates, tmuxSessionBindings } from "@ttt/engine"
+import type { BoardDatabase, BoardTransaction } from "@ttt/engine"
 
 // A claim is resolved or created inside the caller's writer transaction, so a refusal leaves no identity.
 

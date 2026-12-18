@@ -1,16 +1,15 @@
 import { eq, sql } from "drizzle-orm"
 import type { SQL } from "drizzle-orm"
 
-import type { BoardTransaction } from "../database.ts"
-import { ThreadState, threads } from "../schema.ts"
-import { OperationCode, array, boolean, choice, fail, messageId, nullable, parseObject, sequence, stamp, text, unique, uuid } from "./boundary.ts"
-import type { ActorRef, IdentityViewV1, ThreadSummaryV1 } from "./boundary.ts"
+import { OperationCode, ThreadFilterState, ThreadState } from "@ttt/core"
+import type { ActorRef, IdentityViewV1, ThreadListItemV1, ThreadSummaryV1, ThreadsDataV1 } from "@ttt/core"
+import { array, boolean, choice, fail, messageId, nullable, parseObject, sequence, stamp, text, threads, unique, uuid } from "@ttt/engine"
+import type { BoardTransaction } from "@ttt/engine"
 import { identityView } from "./results.ts"
 import { identity, messageView } from "./views.ts"
 
-/** Thread list filters; `stale` means an open thread whose latest message is older than the setting. */
-export const ThreadFilterState = { Open: "open", Closed: "closed", Stale: "stale" } as const
-export type ThreadFilterState = (typeof ThreadFilterState)[keyof typeof ThreadFilterState]
+export { ThreadFilterState }
+export type { ThreadListItemV1, ThreadsDataV1 }
 
 export type ThreadListInput = {
   actorId: string
@@ -21,28 +20,6 @@ export type ThreadListInput = {
   max: number
   staleMinutes: number
 }
-
-export type ThreadListItemV1 = {
-  threadId: string
-  ref: string | null
-  creatorSessionId: string | null
-  subject: string | null
-  state: "open" | "closed"
-  closedAt: string | null
-  closedBy: IdentityViewV1 | null
-  rootSender: IdentityViewV1 | null
-  participants: IdentityViewV1[]
-  participantsTruncated: boolean
-  lastActivityAt: string
-  messages: number
-  unread: number
-  stale: boolean
-  /** First body line of an untitled root; display only, never stored. */
-  fallback: string | null
-  fallbackTruncated: boolean
-}
-
-export type ThreadsDataV1 = { session: string; threads: ThreadListItemV1[]; remaining: number; total: number }
 
 /** Bounded participant footer: one thread can have an audience too large for a whole list result. */
 const PARTICIPANT_LIMIT = 100

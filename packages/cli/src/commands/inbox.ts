@@ -2,14 +2,11 @@ import { createHash, randomUUID } from "node:crypto"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 
 import { wakeWarningLine } from "@ttt/board"
-import type { ActorRef, MessageHeaderV1, MessageViewV1, ReceiptViewV1, RetainedResultV1, ThreadSummaryV1, ThreadsDataV1, WaitPolicyV1 } from "@ttt/board"
-import { OptionScope, UserOption } from "@ttt/tmux"
+import { boundedInt, parseCommandArgs, usageError, wakePath } from "@ttt/core"
+import type { ActorRef, MessageHeaderV1, MessageViewV1, ReceiptViewV1, RetainedResultV1, ThreadSummaryV1, ThreadsDataV1, WaitPolicyV1 } from "@ttt/core"
 
-import { boundedInt, parseCommandArgs } from "../args.ts"
-import { usageError } from "../cli-error.ts"
-import type { Context, Handler } from "../context.ts"
 import { actorOfOptional, query, registrationOf } from "../context.ts"
-import { wakePath } from "../settings.ts"
+import type { Context, Handler } from "../context.ts"
 import { actorInput, auditOf, awaitMail, dispatch, ensureRegistered, labelOf, openWait, shown } from "./messages.ts"
 import type { ShownMessage } from "./messages.ts"
 
@@ -57,7 +54,7 @@ const READ_OPTIONS = {
 async function stampGuiSeat(ctx: Context): Promise<void> {
   if (ctx.senderPane === "") return
   try {
-    await ctx.tmux.options.set({ scope: OptionScope.Pane, target: ctx.senderPane, key: UserOption.Gui }, "1")
+    ctx.bus.emit("cli.read.gui", { paneId: ctx.senderPane, session: ctx.session })
   } catch {
     // A failed stamp only means notification pastes continue; the read itself still works.
   }

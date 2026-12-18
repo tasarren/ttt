@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto"
 import { and, eq, getTableColumns, sql } from "drizzle-orm"
-import type { BoardTransaction } from "../database.ts"
-import { messageRecipients, messages, receipts, sessions, teammates, threads } from "../schema.ts"
-import { CHUNK_LIMIT, FRAME_UUID, OperationCode, RESULT_LIMIT, canonicalJson, fail, sequence } from "./boundary.ts"
-import type { ActorRef, BodyReferenceV1, IdentityViewV1, MessageHeaderV1, MessageViewV1, ReceiptViewV1 } from "./boundary.ts"
+import { CHUNK_LIMIT, FRAME_UUID, OperationCode, RESULT_LIMIT, canonicalJson } from "@ttt/core"
+import type { ActorRef, BodyReferenceV1, IdentityViewV1, MessageHeaderV1, MessageViewV1, ReceiptViewV1 } from "@ttt/core"
+import { fail, messageRecipients, messages, receipts, sequence, sessions, teammates, threads } from "@ttt/engine"
+import type { BoardTransaction } from "@ttt/engine"
 
 export function identity(tx: BoardTransaction, actor: ActorRef): IdentityViewV1 {
   const row = tx.select({ sessionId: sessions.id, teammateId: teammates.id, session: sessions.name, teammate: teammates.name })

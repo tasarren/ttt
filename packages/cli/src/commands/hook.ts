@@ -1,5 +1,7 @@
-import { CHAT_KINDS, NAME_RE, NATIVE_HARNESSES } from "@ttt/board"
-import type { ChatKind, MessageViewV1, NoticesData } from "@ttt/board"
+import { CHAT_KINDS, NAME_RE, NATIVE_HARNESSES, errorMessage, outsideMarker, wakePath } from "@ttt/core"
+import type { ChatKind, MessageViewV1, NoticesData } from "@ttt/core"
+import { callerEnv, daemonHome, loadClientSettings } from "@ttt/daemon"
+import { chatTitle, claudeTitleMarker } from "@ttt/harnesses"
 import { Tmux } from "@ttt/tmux"
 import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
@@ -7,16 +9,11 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { text } from "node:stream/consumers"
 
-import { chatTitle, claudeTitleMarker } from "../chat-title.ts"
 import { boundTeammate, chatSeat, directoryOf, query, seatContext, withBase } from "../context.ts"
 import type { Context } from "../context.ts"
-import { wakeText } from "../daemon/delivery.ts"
-import { loadClientSettings } from "../daemon/start.ts"
-import { callerEnv, daemonHome, outsideMarker, wakePath } from "../settings.ts"
 import { ChatEvent, chatSession, resumeChat } from "./chat-session.ts"
-import { wakeWarnings } from "./inbox.ts"
-import { dispatch } from "./messages.ts"
-import { errorMessage } from "../cli-error.ts"
+import { formatBatch, wakeWarnings } from "./inbox.ts"
+import { dispatch, shown } from "./messages.ts"
 
 /** Whole-run budget including autostart (FND-127); the installed hook timeout is 20 s. */
 const HOOK_DEADLINE_MS = 15_000
@@ -171,7 +168,7 @@ async function wakeRead(chat: string, binPath: string): Promise<string> {
     const executed = await dispatch(ctx, "read", { actor: ctx.actor, max: 1000, latest: false, only: null, audit: null })
     const data = (executed.outcome.result as { data: { items: { message: MessageViewV1 }[]; remaining: number } }).data
     await executed.complete()
-    return data.items.length === 0 ? "" : `${wakeText(data.items.map((item) => item.message), data.remaining, session.name, executed.bodies)}\n`
+    return data.items.length === 0 ? "" : `${formatBatch(data.items.map((item) => shown(item.message, executed.bodies, session.name)), data.remaining, false)}\n`
   })
 }
 

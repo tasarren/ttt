@@ -1,28 +1,20 @@
 import { randomUUID } from "node:crypto"
 import { sql } from "drizzle-orm"
 import type { SQL } from "drizzle-orm"
-import type { BoardTransaction } from "../database.ts"
-import { waits } from "../schema.ts"
-import { BULK_LIMIT, OperationCode, array, choice, fail, messageId, parseObject, sequence, unique, uuid } from "./boundary.ts"
-import type { IdentityViewV1, MessageViewV1 } from "./boundary.ts"
+import { BULK_LIMIT, DELIVERY_RECIPIENT_LIMIT, OperationCode } from "@ttt/core"
+import type { BindingNotice, DeliveryAttempt, DeliveryJob, DeliveryResult, NoticesData, NoticesInput, QuietWindow, RecheckedAttempt } from "@ttt/core"
+import { array, choice, fail, messageId, parseObject, sequence, unique, uuid, waits } from "@ttt/engine"
+import type { BoardTransaction } from "@ttt/engine"
 import { identityView } from "./results.ts"
 import { covers } from "./waits.ts"
 import type { WaitContext } from "./waits.ts"
 import { identity, messageView } from "./views.ts"
 
+export { DELIVERY_RECIPIENT_LIMIT }
+export type { BindingNotice, DeliveryAttempt, DeliveryJob, DeliveryResult, NoticesData, NoticesInput, QuietWindow }
+
 const NOTICE_BINDING_LIMIT = 16
 const NOTICE_THREAD_LIMIT = 100
-
-export type NoticesInput = { bindings: string[]; max: number }
-type ThreadNotice = { threadId: string; unread: number; firstMessageId: string }
-export type BindingNotice =
-  | { bindingId: string; state: "stale" }
-  /**
-   * `urgent`: eligible urgent messages (mid-turn hooks show mail only then); `waking`: eligible urgent or reply-needed
-   * messages (a turn-end hook continues a turn only for them, never for FYI mail alone).
-   */
-  | { bindingId: string; state: "active"; actor: IdentityViewV1; eligible: number; urgent: number; waking: number; suppressed: number; threads: ThreadNotice[]; remainingThreads: number }
-export type NoticesData = { bindings: BindingNotice[] }
 
 /**
  * The one unread-eligibility rule shared by notices, consuming reads and wait admission: the recipient's
@@ -102,50 +94,9 @@ export function notices(tx: BoardTransaction, input: NoticesInput, now: string, 
   }) }
 }
 
-export const DELIVERY_RECIPIENT_LIMIT = 4
 const DELIVERY_REF_LIMIT = 100
 const RETRY_BASE_MS = 100
 const RETRY_CAP_MS = 2000
-
-/**
- * Quiet window for normal reply-needed mail: due `quietMs` after the recipient's newest pending one, at most `maxMs`
- * after its first. Urgent mail is due at once; FYI (`--no-reply`) mail is never due by itself and rides along.
- */
-export type QuietWindow = { quietMs: number; maxMs: number }
-export type DeliveryJob =
-  /** `panes`: tmux delivery is on; `wake`: chats with a stored route are woken (REQ-34, REQ-40). */
-  | { op: "claim"; window: QuietWindow; recipients: number; panes: boolean; wake: boolean }
-  /** Recheck a claimed attempt against `targetBindingId` before wake or paste: drop terminal rows, release wait-covered rows without retry penalty, rebuild eligible summary and fresh route. */
-  | { op: "recheck"; token: string; bindingId: string; targetBindingId?: string }
-  /** `read`: the accepted wake carried the bodies, so its receipts become read, not only notified. */
-  | { op: "finish"; token: string; bindingId: string; targetBindingId?: string; accepted: string[]; rest: "retry" | "drop"; read?: boolean }
-  /**
-   * The daemon verified this seat is gone: a closed pane or ended server (`tmux`), or an agy chat whose process
-   * released its presence lock (`antigravity`). Its binding ends, mail stays.
-   */
-  | { op: "release"; kind: "tmux" | "antigravity"; descriptor: string }
-  | { op: "reset" }
-  /** Active tmux seats and agy chats with their teammate names, for the daemon's closed-seat sweep. */
-  | { op: "seats" }
-/** A routed chat binding: its kind, chat ID and stored route address (REQ-37). */
-type DeliveryWake = { kind: string; chat: string; route: string }
-/** `messages`: the claimed mail in full, only for a chat wake (the stored turn carries the bodies). */
-type RecheckedAttempt = { refs: string[]; senders: { name: string; count: number }[]; unreadTotal: number; urgent: boolean; wake: DeliveryWake | null; messages: MessageViewV1[] }
-/**
- * One claimed attempt: the chat to wake and/or the exact pane seat, referenced message IDs and the summary.
- * `bindingId` is the chat binding when `wake` is set, else the pane binding; `paneBindingId` always carries the pane binding when present.
- */
-export type DeliveryAttempt = {
-  token: string; bindingId: string; paneBindingId: string | null; descriptor: string | null; wake: DeliveryWake | null; recipientId: string; recipient: string; urgent: boolean
-  refs: string[]; senders: { name: string; count: number }[]; unreadTotal: number
-}
-export type DeliveryResult =
-  | { op: "claim"; attempts: DeliveryAttempt[]; nextMs: number | null }
-  | { op: "recheck"; attempt: RecheckedAttempt | null }
-  | { op: "finish"; completed: number; retried: number; dropped: number }
-  | { op: "release"; released: number }
-  | { op: "reset"; cleared: number }
-  | { op: "seats"; seats: { name: string; kind: "tmux" | "antigravity"; descriptor: string }[] }
 
 /**
  * The batch a new normal receipt joins: the recipient's earliest pending normal batch, else `nowMs`.

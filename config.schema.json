@@ -33,7 +33,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": { "type": "boolean", "default": true, "description": "false refuses tmux-backed command contexts before any terminal effect." },
+        "enabled": { "type": ["boolean", "string"], "enum": [true, false, "auto"], "default": "auto", "description": "auto detects tmux on PATH; false refuses tmux-backed command contexts before any terminal effect." },
         "inputSettleMs": { "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 800, "description": "Pause after clearing the target's input line." },
         "postPasteMs": { "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 500, "description": "Pause after the paste and between Enter presses." },
         "enterPresses": { "type": "integer", "minimum": 0, "default": 3, "description": "Enter presses after a paste; slow TUIs swallow the first." },
@@ -47,6 +47,25 @@
       "properties": {
         "enabled": { "type": "boolean", "default": true, "description": "false disables native wake and sender warnings; pane delivery and prompt hooks stay." },
         "warnSeconds": { "type": "integer", "minimum": 10, "maximum": 86400, "default": 300, "description": "Minimum age of an unread message with no accepted wake or paste before the sender is warned." }
+      }
+    },
+    "remote": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional remote WebSocket transport (disabled by default).",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false, "description": "true enables the remote WebSocket listener (requires remote.token)." },
+        "host": { "type": "string", "minLength": 1, "default": "127.0.0.1", "description": "Bind address for the remote WebSocket listener." },
+        "port": { "type": "integer", "minimum": 0, "maximum": 65535, "default": 0, "description": "Port for the remote WebSocket listener." },
+        "token": { "type": "string", "minLength": 1, "description": "Required Bearer token when remote.enabled is true." },
+        "tls": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "cert": { "type": "string", "minLength": 1, "description": "Path to PEM TLS certificate." },
+            "key": { "type": "string", "minLength": 1, "description": "Path to PEM TLS private key." }
+          }
+        }
       }
     },
     "harnesses": {

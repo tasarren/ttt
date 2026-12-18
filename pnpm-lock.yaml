@@ -15,6 +15,9 @@ catalogs:
     '@types/node':
       specifier: 26.3.0
       version: 26.3.0
+    '@types/ws':
+      specifier: 8.18.2
+      version: 8.18.2
     drizzle-kit:
       specifier: 1.0.0-rc.5
       version: 1.0.0-rc.5
@@ -55,6 +58,9 @@ catalogs:
     jsonc-parser:
       specifier: 3.3.1
       version: 3.3.1
+    ws:
+      specifier: 8.21.3
+      version: 8.21.3
 
 overrides:
   source-map-js@1.2.1: 1.2.2
@@ -105,22 +111,42 @@ importers:
 
   packages/board:
     dependencies:
+      '@ttt/core':
+        specifier: workspace:*
+        version: link:../core
+      '@ttt/engine':
+        specifier: workspace:*
+        version: link:../engine
+      '@ttt/events':
+        specifier: workspace:*
+        version: link:../events
       drizzle-orm:
         specifier: catalog:runtime
         version: 1.0.0-rc.5
-    devDependencies:
-      drizzle-kit:
-        specifier: catalog:devTools
-        version: 1.0.0-rc.5(drizzle-orm@1.0.0-rc.5)
 
   packages/cli:
     devDependencies:
       '@ttt/board':
         specifier: workspace:*
         version: link:../board
-      '@ttt/migrations':
+      '@ttt/core':
         specifier: workspace:*
-        version: link:../migrations
+        version: link:../core
+      '@ttt/daemon':
+        specifier: workspace:*
+        version: link:../daemon
+      '@ttt/daemon-client':
+        specifier: workspace:*
+        version: link:../daemon-client
+      '@ttt/engine':
+        specifier: workspace:*
+        version: link:../engine
+      '@ttt/events':
+        specifier: workspace:*
+        version: link:../events
+      '@ttt/harnesses':
+        specifier: workspace:*
+        version: link:../harnesses
       '@ttt/tmux':
         specifier: workspace:*
         version: link:../tmux
@@ -131,13 +157,103 @@ importers:
         specifier: catalog:runtime
         version: 3.3.1
 
-  packages/migrations:
+  packages/core:
+    dependencies:
+      '@ttt/events':
+        specifier: workspace:*
+        version: link:../events
+      jsonc-parser:
+        specifier: catalog:runtime
+        version: 3.3.1
+
+  packages/daemon:
     dependencies:
       '@ttt/board':
         specifier: workspace:*
         version: link:../board
+      '@ttt/core':
+        specifier: workspace:*
+        version: link:../core
+      '@ttt/engine':
+        specifier: workspace:*
+        version: link:../engine
+      '@ttt/events':
+        specifier: workspace:*
+        version: link:../events
+      drizzle-orm:
+        specifier: catalog:runtime
+        version: 1.0.0-rc.5
+      jsonc-parser:
+        specifier: catalog:runtime
+        version: 3.3.1
+      ws:
+        specifier: catalog:runtime
+        version: 8.21.3
+    devDependencies:
+      '@ttt/daemon-client':
+        specifier: workspace:*
+        version: link:../daemon-client
+      '@types/ws':
+        specifier: catalog:devTools
+        version: 8.18.2
 
-  packages/tmux: {}
+  packages/daemon-client:
+    dependencies:
+      '@ttt/core':
+        specifier: workspace:*
+        version: link:../core
+      '@ttt/events':
+        specifier: workspace:*
+        version: link:../events
+      ws:
+        specifier: catalog:runtime
+        version: 8.21.3
+    devDependencies:
+      '@types/ws':
+        specifier: catalog:devTools
+        version: 8.18.2
+
+  packages/engine:
+    dependencies:
+      '@ttt/core':
+        specifier: workspace:*
+        version: link:../core
+      '@ttt/events':
+        specifier: workspace:*
+        version: link:../events
+      drizzle-orm:
+        specifier: catalog:runtime
+        version: 1.0.0-rc.5
+    devDependencies:
+      drizzle-kit:
+        specifier: catalog:devTools
+        version: 1.0.0-rc.5(drizzle-orm@1.0.0-rc.5)
+
+  packages/events: {}
+
+  packages/harnesses:
+    dependencies:
+      '@ttt/core':
+        specifier: workspace:*
+        version: link:../core
+      '@ttt/events':
+        specifier: workspace:*
+        version: link:../events
+      jsonc-parser:
+        specifier: catalog:runtime
+        version: 3.3.1
+
+  packages/tmux:
+    dependencies:
+      '@ttt/core':
+        specifier: workspace:*
+        version: link:../core
+      '@ttt/events':
+        specifier: workspace:*
+        version: link:../events
+      jsonc-parser:
+        specifier: catalog:runtime
+        version: 3.3.1
 
 packages:
 
@@ -570,6 +686,9 @@ packages:
 
   '@types/node@26.3.0':
     resolution: {integrity: sha512-L3fgrnchriRC2ExBflb8j4uZZURHZfQsmQeyVzhjcHW4kkwVyo8/0h1B2MVzMTrYUJYu6G7EWs14hW/L9putqw==}
+
+  '@types/ws@8.18.2':
+    resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
 
   '@typescript-eslint/eslint-plugin@8.68.0':
     resolution: {integrity: sha512-WASHDpCm6qO5jj9g1a+8NiW5+GCkAyLReR56/4VruYmNgfUmqpxOfZ2Yfb8xGfJPWv5Qi6LSD8sXdces3vbp/Q==}
@@ -2184,6 +2303,10 @@ snapshots:
     dependencies:
       undici-types: 8.3.0
 
+  '@types/ws@8.18.2':
+    dependencies:
+      '@types/node': 26.3.0
+
   '@typescript-eslint/eslint-plugin@8.68.0(@typescript-eslint/parser@8.68.0(eslint@10.9.1(jiti@2.7.0))(typescript@6.0.3))(eslint@10.9.1(jiti@2.7.0))(typescript@6.0.3)':
     dependencies:
       '@eslint-community/regexpp': 4.12.2
@@ -3178,8 +3301,7 @@ snapshots:
 
   word-wrap@1.2.5: {}
 
-  ws@8.21.3:
-    optional: true
+  ws@8.21.3: {}
 
   xml-name-validator@5.0.0:
     optional: true

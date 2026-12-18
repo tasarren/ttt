@@ -1,18 +1,11 @@
-import { assertNewName } from "@ttt/board"
-import type { RetainedResultV1 } from "@ttt/board"
-import { Tmux, TmuxError, TmuxFailure, createRunner } from "@ttt/tmux"
+import { CliError, TTT_VERSION, assertNewName, checkName, errorMessage, parseCommandArgs, pickSession, projectSession, usageError } from "@ttt/core"
+import type { RetainedResultV1 } from "@ttt/core"
+import { callerEnv, loadClientSettings } from "@ttt/daemon"
+import { Tmux, TmuxError, TmuxFailure, createRunner, createSession } from "@ttt/tmux"
 
-import { parseCommandArgs } from "../args.ts"
-import { checkName, CliError, errorMessage, usageError } from "../cli-error.ts"
-import { directoryOf, placeholder, seatClaim, withBase } from "../context.ts"
+import { directoryOf, nativeContext, openApi, placeholder, seatClaim, withBase } from "../context.ts"
 import type { Context } from "../context.ts"
-import { loadClientSettings } from "../daemon/start.ts"
-import { pickSession, projectSession } from "../session-name.ts"
-import { callerEnv } from "../settings.ts"
-import { assertTmuxEnabled, chatSession } from "../tmux-context.ts"
-import { TTT_VERSION } from "../version.ts"
 import { dispatch } from "./messages.ts"
-import { createSession } from "./tmux/setup.ts"
 import { verbUsage } from "./usage.ts"
 
 const SESSION_USAGE = `usage: ttt session create [--name NAME] [--tmux [--layout L] [--profile P] [--cwd DIR]]
@@ -54,11 +47,27 @@ async function create(ctx: Context, argv: string[]): Promise<void> {
     process.stdout.write(data.changed ? `created session ${data.session.name}\n` : `session ${data.session.name} exists\n`)
     return
   }
-  assertTmuxEnabled(ctx.settings)
+  if (!ctx.tmuxActive) throw new CliError("tmux is disabled (tmux.enabled: false in config, or no tmux on PATH)", 2)
   await ctx.tmux.requireVersion()
-  await createSession({ settings: ctx.settings, snapshot: ctx.snapshot, tmux: ctx.tmux, session: name, self: undefined, binPath: ctx.binPath, version: TTT_VERSION },
-    { name, ...(values.layout !== undefined ? { layout: values.layout } : {}), ...(values.profile !== undefined ? { profile: values.profile } : {}),
-      ...(values.cwd !== undefined ? { cwd: values.cwd } : {}) })
+  await openApi(ctx)
+  await createSession({
+    settings: ctx.settings,
+    records: ctx.records!,
+    register: async(claim) => {
+      const { complete } = await dispatch(ctx, "register", { actor: placeholder() }, { actor: claim, targets: [] })
+      await complete()
+    },
+    tmux: ctx.tmux,
+    session: name,
+    self: undefined,
+    binPath: ctx.binPath,
+    version: TTT_VERSION,
+  }, {
+    name,
+    ...(values.layout !== undefined ? { layout: values.layout } : {}),
+    ...(values.profile !== undefined ? { profile: values.profile } : {}),
+    ...(values.cwd !== undefined ? { cwd: values.cwd } : {}),
+  })
   try {
     const pane = (await ctx.tmux.inventory.listAllPanes()).find((item) => item.session === name)
     if (pane === undefined) throw new Error(`tmux session ${name} has no pane`)
@@ -89,7 +98,7 @@ async function rename(ctx: Context, argv: string[]): Promise<void> {
   const tmuxOn = ctx.settings.tmux.enabled
   const from = positionals.length === 2 ? positionals[0]! : await pickSession(undefined,
     tmuxOn ? await ctx.tmux.identity.detect(ctx.settings.currentPane).catch(() => undefined) : undefined,
-    await chatSession({ settings: ctx.settings, ...ctx.snapshot }, ctx.tmux, ctx.binPath))
+    (await nativeContext(ctx))?.session)
   if (tmuxOn && from !== to && await ctx.tmux.inventory.hasSession(to)) throw new CliError(`tmux session already exists: ${to}`, 1)
   const { outcome, complete } = await dispatch(ctx, "session-rename", { actor: placeholder(), from, to })
   await complete()

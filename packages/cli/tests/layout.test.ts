@@ -7,8 +7,8 @@ import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
 
-import { serializeSessionRecord } from "../src/session-record.ts"
-import type { SessionRecord } from "../src/session-record.ts"
+import { serializeSessionRecord } from "@ttt/core"
+import type { SessionRecord } from "@ttt/core"
 
 const execFileAsync = promisify(execFile)
 

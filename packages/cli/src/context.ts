@@ -2,58 +2,101 @@ import { randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 
-import { NAME_RE, canonicalJson } from "@ttt/board"
-import type { ActorRef, DirectoryDataV1, QueryV1, RegistrationClaimV1, RegistrationV1, RequestV1 } from "@ttt/board"
-import { Tmux, UserOption, resolveAgent } from "@ttt/tmux"
-import type { AgentSeat, DetectionSource, LivePane, TmuxWindow } from "@ttt/tmux"
-
-import { CliError, errorMessage } from "./cli-error.ts"
-import { generateSeatName } from "./commands/tmux/names.ts"
-import { DaemonConnection } from "./client/connection.ts"
-import type { ApiOutcome, BodySink } from "./client/connection.ts"
-import { RecoveryStore, recordRef } from "./client/recovery.ts"
-import type { SavedRequest } from "./client/recovery.ts"
-import { loadClientSettings, readyDaemon, readyStatus } from "./daemon/start.ts"
-import type { ClientConfig, SnapshotRef } from "./daemon/start.ts"
-import { callerEnv } from "./settings.ts"
-import type { Settings } from "./settings.ts"
+import {
+  CliError,
+  NAME_RE,
+  OperationError,
+  canonicalJson,
+  errorMessage,
+} from "@ttt/core"
+import type {
+  ActorRef,
+  BodySink,
+  CliEventMap,
+  CommandContext,
+  DaemonClient,
+  DirectoryDataV1,
+  OperationReply,
+  QueryV1,
+  RecordsClient,
+  RegistrationClaimV1,
+  RegistrationV1,
+  RequestV1,
+  Settings,
+  SnapshotRef,
+  TmuxServerEvidenceV1,
+} from "@ttt/core"
+import {
+  RecoveryStore,
+  TttDaemonClient,
+  connectDaemon,
+  createRecordsClient,
+  recordRef,
+} from "@ttt/daemon-client"
+import type { SavedRequest } from "@ttt/daemon-client"
+import {
+  callerEnv,
+  loadClientSettings,
+  readyDaemon,
+  readyStatus,
+  socketPath,
+} from "@ttt/daemon"
+import type { ClientConfig } from "@ttt/daemon"
+import { EventBus, EventSource } from "@ttt/events"
+import { harnessesModule } from "@ttt/harnesses"
+import {
+  Tmux,
+  UserOption,
+  createTmuxModule,
+  resolveAgent,
+  seatClaim,
+  tmuxEnabled,
+} from "@ttt/tmux"
+import type { AgentSeat, DetectionSource, TmuxWindow } from "@ttt/tmux"
 
 export interface Api {
-  connection: DaemonConnection
+  connection: TttDaemonClient
   store: RecoveryStore
   incarnation: string
   configRevision: string
 }
 
-/** One invocation's resolved caller. A tmux caller carries the verified seat; a joined chat never does. */
-export interface Context {
+/** One invocation's resolved caller, implementing `CommandContext` with CLI bus and module subscribers. */
+export interface Context extends CommandContext {
   settings: Settings
-  /** Daemon instance and config revision that supplied `settings`; `openApi` refuses if they drift mid-invocation. */
   snapshot: SnapshotRef
   tmux: Tmux
+  tmuxActive: boolean
   binPath: string
   session: string
   senderName: string
   windowName: string
   senderPane: string
   via: DetectionSource | "base" | "native"
-  /** Verified seat claim; null for a joined chat. */
   claim: RegistrationClaimV1 | null
-  /** Concrete actor for a joined chat, or the registered one after a committed claim. */
   actor: ActorRef | null
   api: Api | null
+  client: DaemonClient | null
+  records: RecordsClient | null
   directory: DirectoryDataV1 | null
   claimed: boolean
+  bus: EventBus<CliEventMap>
 }
 
 const NAMES_HINT = "names may have changed: run ttt tmux tree"
+const JOIN_HINT = "run ttt join --name NAME"
 
 export type Handler = (argv: string[], ctx: Context) => Promise<void>
 
 /** A claim-carrying request uses random placeholder refs; the board replaces them from the claim. */
 export const placeholder = (): ActorRef => ({ sessionId: randomUUID(), teammateId: randomUUID() })
 
-const JOIN_HINT = "run ttt join --name NAME"
+async function wireCliBus(ctx: Context): Promise<void> {
+  harnessesModule.registerCliSubscribers?.(ctx.bus, ctx)
+  if (ctx.tmuxActive) {
+    createTmuxModule({ tmux: ctx.settings.tmux }).registerCliSubscribers?.(ctx.bus, ctx)
+  }
+}
 
 /**
  * Caller order (DEC-144, DEC-146): a chat ID decides when present, with no tmux call; a bound chat is its
@@ -63,20 +106,28 @@ export async function createContext(binPath: string): Promise<Context> {
   const env = callerEnv()
   const [first] = env.chats
   if (first !== undefined) {
-    // A home without a store holds no join; never start the daemon just to learn that.
-    if (!existsSync(join(env.home, "ttt.sqlite"))) throw new CliError(`this ${first.harness} chat has not joined a teammate; ${JOIN_HINT}`, 2)
+    if (!existsSync(join(env.home, "ttt.sqlite"))) {
+      throw new CliError(`this ${first.harness} chat has not joined a teammate; ${JOIN_HINT}`, 2)
+    }
     const client = await loadClientSettings(env, binPath)
-    const native = await nativeContext(baseContext(client, new Tmux(client.settings.tmux), binPath))
-    if (native !== null) return native
+    const active = await tmuxEnabled(client.settings, env)
+    const base = baseContext(client, new Tmux(client.settings.tmux), binPath, active)
+    const native = await nativeContext(base)
+    if (native !== null) {
+      await wireCliBus(native)
+      return native
+    }
     throw new CliError(`this ${first.harness} chat has not joined a teammate; ${JOIN_HINT}`, 2)
   }
   const none = `ttt needs a registered tmux pane or a joined chat; ${JOIN_HINT}`
-  // Without a chat ID or TMUX_PANE, fail before starting a daemon in an uninitialized home.
-  if (env.currentPane === undefined) throw new CliError(`${none} (ttt cannot tell which tmux pane you are in (no TMUX_PANE); run ttt join SESSION --name NAME)`, 2)
+  if (env.currentPane === undefined) {
+    throw new CliError(`${none} (ttt cannot tell which tmux pane you are in (no TMUX_PANE); run ttt join SESSION --name NAME)`, 2)
+  }
   const client = await loadClientSettings(env, binPath)
   const { settings } = client
+  const active = await tmuxEnabled(settings, env)
+  if (!active) throw new CliError(`${none} (tmux is disabled by tmux.enabled: false or missing on PATH)`, 2)
   const tmux = new Tmux(settings.tmux)
-  if (!settings.tmux.enabled) throw new CliError(`${none} (tmux is disabled by tmux.enabled: false)`, 2)
   let detected: Awaited<ReturnType<Tmux["identity"]["detect"]>>
   try {
     detected = await tmux.identity.detect(settings.currentPane)
@@ -84,26 +135,59 @@ export async function createContext(binPath: string): Promise<Context> {
     throw new CliError(`${none} (${errorMessage(error)})`, 2)
   }
   const stamped = await tmux.options.get({ scope: "pane", target: detected.paneId, key: UserOption.Agent }).catch(() => undefined)
-  return seatContext(client, tmux, binPath, detected, stamped ?? await defaultName(tmux, detected.session, detected.windowName))
+  const name = stamped ?? await defaultName(tmux, detected.session, detected.windowName)
+  const ctx = await seatContext(client, tmux, binPath, detected, name, active)
+  await wireCliBus(ctx)
+  return ctx
 }
 
 /** A caller with no identity yet, lending settings and a daemon connection to join, hook and chat lookup. */
-export function baseContext(client: ClientConfig, tmux: Tmux, binPath: string): Context {
-  return { settings: client.settings, snapshot: { configRevision: client.configRevision, instanceId: client.instanceId },
-    tmux, binPath, session: "", senderName: "", windowName: "",
-    senderPane: "", via: "base", claim: null, actor: null, api: null, directory: null, claimed: false }
+export function baseContext(client: ClientConfig, tmux: Tmux, binPath: string, tmuxActive = true): Context {
+  const bus = new EventBus<CliEventMap>({ source: EventSource.Cli })
+  return {
+    settings: client.settings,
+    snapshot: { configRevision: client.configRevision, instanceId: client.instanceId },
+    tmux,
+    tmuxActive,
+    binPath,
+    session: "",
+    senderName: "",
+    windowName: "",
+    senderPane: "",
+    via: "base",
+    claim: null,
+    actor: null,
+    api: null,
+    client: null,
+    records: null,
+    directory: null,
+    claimed: false,
+    bus,
+    stdout: process.stdout,
+    stderr: process.stderr,
+    stdin: process.stdin,
+  }
 }
 
-/** Runs FN with a base context and always closes its daemon connection. */
-export async function withBase<T>(client: ClientConfig, tmux: Tmux, binPath: string, run: (ctx: Context) => Promise<T>): Promise<T> {
-  const ctx = baseContext(client, tmux, binPath)
-  try { return await run(ctx) } finally { closeContext(ctx) }
+/** Runs FN with a base context, flushes CLI events, and always closes its daemon connection. */
+export async function withBase<T>(
+  client: ClientConfig,
+  tmux: Tmux,
+  binPath: string,
+  run: (ctx: Context) => Promise<T>,
+): Promise<T> {
+  const active = await tmuxEnabled(client.settings, client.settings)
+  const ctx = baseContext(client, tmux, binPath, active)
+  await wireCliBus(ctx)
+  try {
+    const out = await run(ctx)
+    await ctx.bus.flush()
+    return out
+  } finally {
+    await closeContext(ctx)
+  }
 }
 
-/**
- * The teammate one of this process's chats joined, or null. `base` lends its daemon connection.
- * ponytail: nested harnesses export several chat IDs; the first joined one in CHAT_ENV order wins.
- */
 export async function nativeContext(base: Context): Promise<Context | null> {
   const found = await directoryOf(base, null)
   for (const { harness, chat } of base.settings.chats) {
@@ -111,73 +195,114 @@ export async function nativeContext(base: Context): Promise<Context | null> {
     const teammate = found.teammates.find((item) => item.id === binding?.teammateId)
     const session = found.sessions.find((item) => item.id === teammate?.sessionId)
     if (teammate === undefined || session === undefined) continue
-    return { ...base, session: session.name, senderName: teammate.name, windowName: teammate.name, senderPane: "", via: "native",
-      claim: null, actor: { sessionId: session.id, teammateId: teammate.id }, directory: null, claimed: false }
+    return {
+      ...base,
+      session: session.name,
+      senderName: teammate.name,
+      windowName: teammate.name,
+      senderPane: "",
+      via: "native",
+      claim: null,
+      actor: { sessionId: session.id, teammateId: teammate.id },
+      directory: null,
+      claimed: false,
+    }
   }
-  closeContext(base)
+  await closeContext(base)
   base.api = null
+  base.client = null
+  base.records = null
   return null
 }
 
 /** The teammate an active tmux binding of exactly this verified pane names, if any. */
-export function boundTeammate(claim: RegistrationClaimV1, found: DirectoryDataV1): DirectoryDataV1["teammates"][number] | undefined {
-  const wanted = canonicalJson({ version: 1, kind: "tmux", server: claim.evidence.server, session: claim.evidence.session, pane: claim.evidence.pane })
+export function boundTeammate(
+  claim: RegistrationClaimV1,
+  found: DirectoryDataV1,
+): DirectoryDataV1["teammates"][number] | undefined {
+  const wanted = canonicalJson({
+    version: 1,
+    kind: "tmux",
+    server: claim.evidence.server,
+    session: claim.evidence.session,
+    pane: claim.evidence.pane,
+  })
   const binding = found.bindings.find((item) => item.kind === "tmux" && item.descriptor === wanted)
   return found.teammates.find((item) => item.id === binding?.teammateId)
 }
 
-/**
- * A caller seated in `seat.paneId`, claimed with that pane's own verified evidence. `ttt tmux create`
- * uses it to register the pane it just created, never the pane it runs in.
- */
-export async function seatContext(client: ClientConfig, tmux: Tmux, binPath: string,
-  seat: { session: string; windowName: string; paneId: string; via: DetectionSource }, teammate: string): Promise<Context> {
-  return { settings: client.settings, snapshot: { configRevision: client.configRevision, instanceId: client.instanceId },
-    tmux, binPath, session: seat.session, senderName: teammate, windowName: seat.windowName,
-    senderPane: seat.paneId, via: seat.via, claim: await seatClaim(tmux, seat.paneId, seat.session, teammate),
-    actor: null, api: null, directory: null, claimed: false }
+export async function seatContext(
+  client: ClientConfig,
+  tmux: Tmux,
+  binPath: string,
+  seat: { session: string; windowName: string; paneId: string; via: DetectionSource },
+  teammate: string,
+  tmuxActive = true,
+): Promise<Context> {
+  const base = baseContext(client, tmux, binPath, tmuxActive)
+  return {
+    ...base,
+    session: seat.session,
+    senderName: teammate,
+    windowName: seat.windowName,
+    senderPane: seat.paneId,
+    via: seat.via,
+    claim: await seatClaim(tmux, seat.paneId, seat.session, teammate),
+  }
 }
 
-/**
- * The claim for one verified seat, with the server's live pane IDs listed after the evidence: a bound pane
- * missing from them was closed, so the board releases its binding and its name (it never reuses a pane ID).
- */
-export async function seatClaim(tmux: Tmux, paneId: string, session: string, teammate: string): Promise<RegistrationClaimV1> {
-  const evidence = await tmux.identity.evidence(paneId)
-  // ponytail: a pane created after this listing and bound by another caller before this claim commits is released
-  // too; its next call rebinds it under the same name. A writer-side tmux read would close that window.
-  const live = [...new Set((await tmux.inventory.listAllPanes()).map((pane) => pane.pane))]
-  return { session, teammate, live, evidence: { version: 1, server: evidence.server,
-    session: { id: evidence.session.id, created: evidence.session.created }, pane: evidence.pane } }
-}
-
-/**
- * A naming default for an unstamped pane, with no routing meaning: the window name when no live
- * agent in the session holds it, else `WINDOW-N`. The board still suffixes a durable collision.
- */
 async function defaultName(tmux: Tmux, session: string, windowName: string): Promise<string> {
-  const taken = new Set((await tmux.inventory.listAllPanes().catch(() => [])).filter((pane) => pane.session === session)
-    .flatMap((pane) => (pane.agent === undefined ? [] : [pane.agent])))
-  return taken.has(windowName) ? generateSeatName(windowName, taken) : windowName
+  const taken = new Set(
+    (await tmux.inventory.listAllPanes().catch(() => []))
+      .filter((pane) => pane.session === session)
+      .flatMap((pane) => (pane.agent === undefined ? [] : [pane.agent])),
+  )
+  if (!taken.has(windowName)) return windowName
+  for (let n = 2; ; n++) {
+    const candidate = `${windowName}-${n}`
+    if (!taken.has(candidate)) return candidate
+  }
 }
 
 export async function openApi(ctx: Context): Promise<Api> {
   if (ctx.api !== null) return ctx.api
+  const remoteUrl = ctx.settings.remoteUrl
+  if (remoteUrl !== undefined) {
+    const connection = await connectDaemon({
+      kind: "ws",
+      url: remoteUrl,
+      ...(ctx.settings.remoteToken === undefined ? {} : { token: ctx.settings.remoteToken }),
+    })
+    try {
+      const live = await connection.status()
+      const verified = readyStatus(live, ctx.snapshot)
+      const store = await RecoveryStore.open(ctx.settings.home)
+      ctx.api = { connection, store, incarnation: verified.incarnation, configRevision: verified.configRevision }
+      ctx.client = connection
+      ctx.records = createRecordsClient(connection)
+      return ctx.api
+    } catch(error) {
+      await connection.close()
+      throw error
+    }
+  }
   const ready = await readyDaemon(ctx.binPath, ctx.snapshot)
-  const connection = await DaemonConnection.open(ready.home)
+  const connection = await connectDaemon({ kind: "unix", socketPath: socketPath(ready.home) })
   try {
     const live = await connection.status()
     if (live.home !== ready.home) throw new CliError("daemon reports a different canonical home", 4)
     const verified = readyStatus(live, ctx.snapshot)
-    ctx.api = { connection, store: await RecoveryStore.open(verified.home), incarnation: verified.incarnation, configRevision: verified.configRevision }
+    const store = await RecoveryStore.open(verified.home)
+    ctx.api = { connection, store, incarnation: verified.incarnation, configRevision: verified.configRevision }
+    ctx.client = connection
+    ctx.records = createRecordsClient(connection)
     return ctx.api
   } catch(error) {
-    connection.close()
+    await connection.close()
     throw error
   }
 }
 
-/** One directory read per invocation, or a fresh read after a commit. */
 export async function directory(ctx: Context, refresh = false): Promise<DirectoryDataV1> {
   if (!refresh && ctx.directory !== null) return ctx.directory
   const result = await directoryOf(ctx, ctx.session)
@@ -185,17 +310,14 @@ export async function directory(ctx: Context, refresh = false): Promise<Director
   return result
 }
 
-/** The active binding of one chat in a directory. */
 export function chatSeat(found: DirectoryDataV1, kind: string, chat: string): DirectoryDataV1["bindings"][number] | undefined {
   return found.bindings.find((item) => item.kind === kind && item.descriptor === chat)
 }
 
-/** One session's directory (null: every session); never cached as the caller's own directory. */
 export async function directoryOf(ctx: Context, session: string | null): Promise<DirectoryDataV1> {
   return query<DirectoryDataV1>(ctx, { op: "directory", input: { session } })
 }
 
-/** The caller ref when it already exists; a tmux caller with no durable binding yields null. */
 export async function actorOfOptional(ctx: Context): Promise<ActorRef | null> {
   if (ctx.actor !== null || ctx.claim === null) return ctx.actor
   const found = await directory(ctx)
@@ -206,14 +328,13 @@ export async function actorOfOptional(ctx: Context): Promise<ActorRef | null> {
   return ctx.actor
 }
 
-/** The caller ref for a query or a claim-free request. A tmux caller resolves only after a commit. */
 export async function actorOf(ctx: Context): Promise<ActorRef> {
   const actor = await actorOfOptional(ctx)
   if (actor === null) throw new CliError(`teammate ${ctx.session}:${ctx.senderName} is not registered yet`, 1)
   return actor
 }
 
-/** Re-read the directory after a claimed commit and adopt its resolved actor and targets. */
+/** Re-read the directory after a claimed commit, adopt the resolved actor, and emit `cli.seat.claimed`. */
 export async function adoptClaims(ctx: Context): Promise<void> {
   if (ctx.claim === null) return
   const teammate = boundTeammate(ctx.claim, await directory(ctx, true))
@@ -222,21 +343,15 @@ export async function adoptClaims(ctx: Context): Promise<void> {
   ctx.senderName = teammate.name
   ctx.claimed = true
   if (ctx.senderPane !== "") {
-    const live = await ctx.tmux.inventory.listAllPanes().catch(() => [])
-    await ctx.tmux.panes.stamp(ctx.senderPane, live, { agent: teammate.name }).catch(() => undefined)
+    ctx.bus.emit("cli.seat.claimed", { paneId: ctx.senderPane, teammate: teammate.name })
   }
 }
 
 export interface ResolvedTargets {
-  /** Concrete refs for existing teammates; placeholders for claimed seats. */
   refs: ActorRef[]
   claims: { position: number; claim: RegistrationClaimV1 }[]
 }
 
-/**
- * Target names in the caller's session: existing durable teammates first, else (only for a verified
- * tmux caller) an exact verified seat carried as a claim. A typed name alone creates nothing.
- */
 export async function resolveTargets(ctx: Context, names: string[]): Promise<ResolvedTargets> {
   const refs: ActorRef[] = []
   const claims: { position: number; claim: RegistrationClaimV1 }[] = []
@@ -264,7 +379,6 @@ export async function resolveTargets(ctx: Context, names: string[]): Promise<Res
   return { refs, claims }
 }
 
-/** `TEAMMATE` is the caller's session; `SESSION:TEAMMATE` addresses another durable session. */
 function splitTarget(name: string): { session: string | null; teammate: string } {
   const at = name.indexOf(":")
   if (at < 0) return { session: null, teammate: name }
@@ -277,7 +391,7 @@ function splitTarget(name: string): { session: string | null; teammate: string }
 }
 
 async function tmuxSeat(ctx: Context, name: string): Promise<{ paneId: string; agent: string } | undefined> {
-  if (!ctx.settings.tmux.enabled) return undefined
+  if (!ctx.tmuxActive) return undefined
   const live = await ctx.tmux.inventory.listAllPanes()
   const seat = resolveAgent(live.filter((pane) => pane.session === ctx.session), name)
   return seat && { paneId: seat.paneId, agent: name }
@@ -290,68 +404,111 @@ export function registrationOf(ctx: Context, targets: ResolvedTargets | null = n
 }
 
 export function requestOf(api: Api, op: RequestV1["op"], input: unknown): RequestV1 {
-  return { v: 1, inputVersion: 1, resultVersion: 1, requestId: randomUUID(), incarnation: api.incarnation,
-    configRevision: api.configRevision, caller: { mode: "explicit" }, op, input } as RequestV1
+  return {
+    v: 1,
+    inputVersion: 1,
+    resultVersion: 1,
+    requestId: randomUUID(),
+    incarnation: api.incarnation,
+    configRevision: api.configRevision,
+    caller: { mode: "explicit" },
+    op,
+    input,
+  } as RequestV1
 }
 
 export interface Executed {
-  outcome: ApiOutcome & { kind: "result" }
+  outcome: { kind: "result"; outcome: "committed" | "replay"; requestId: string; incarnation: string; result: OperationReply["result"]; nextRequestId: string | null }
   bodies: Map<string, string>
-  /** The published envelope; call `complete` after successful output. */
   saved: SavedRequest
   complete: () => Promise<void>
 }
 
-/** Dispatch one request with its claim, using the absence proof once on the first try. */
 export async function execute(ctx: Context, request: RequestV1, registration?: RegistrationV1): Promise<Executed> {
   const api = await openApi(ctx)
   const bodies = new Map<string, string>()
   const sink: BodySink = (messageId, bytes) => {
     bodies.set(messageId, (bodies.get(messageId) ?? "") + new TextDecoder("utf-8", { fatal: true }).decode(bytes))
   }
-  // Publish before dispatch: a client death leaves a record that resolves by request ID.
-  const saved = await api.store.publish(registration === undefined ? request : { ...request, registration })
-  const complete = async(): Promise<void> => { await api.store.remove(recordRef(saved)) }
-  const call = async(claimed: RequestV1 & { registration?: RegistrationV1 }): Promise<ApiOutcome> => {
-    try { return await api.connection.call({ type: "execute", request: claimed }, sink) } catch(error) {
+  const saved = await api.store.publish(request, registration ?? null)
+  const complete = async(): Promise<void> => {
+    await api.store.remove(recordRef(saved))
+  }
+  const call = async(claimed: RequestV1 & { registration?: RegistrationV1 }): Promise<OperationReply> => {
+    try {
+      return await api.connection.execute(claimed, sink)
+    } catch(error) {
+      if (error instanceof OperationError) throw error
       throw new CliError(`request ${request.requestId} outcome unknown; inspect with: ttt recover show ${request.requestId} (${errorMessage(error)})`, 3)
     }
   }
-  let outcome = await call(registration === undefined ? request : { ...request, registration })
-  if (outcome.kind === "error" && outcome.code === "IDENTITY_UNCERTAIN" && outcome.detail !== undefined && registration !== undefined) {
-    const stale = outcome.detail
-    if (await ctx.tmux.inventory.serverAbsent(stale)) {
-      const proven = (claim: RegistrationClaimV1): RegistrationClaimV1 => ({ ...claim, absence: stale })
-      outcome = await call({ ...request, registration: { actor: proven(registration.actor), targets: registration.targets.map((target) => ({ ...target, claim: proven(target.claim) })) } })
+  let reply: OperationReply
+  try {
+    reply = await call(registration === undefined ? request : { ...request, registration })
+  } catch(error) {
+    if (
+      error instanceof OperationError
+      && error.code === "IDENTITY_UNCERTAIN"
+      && error.detail !== undefined
+      && registration !== undefined
+      && ctx.tmuxActive
+    ) {
+      const stale = error.detail as TmuxServerEvidenceV1
+      if (await ctx.tmux.inventory.serverAbsent(stale)) {
+        const proven = (claim: RegistrationClaimV1): RegistrationClaimV1 => ({ ...claim, absence: stale })
+        reply = await call({
+          ...request,
+          registration: {
+            actor: proven(registration.actor),
+            targets: registration.targets.map((target) => ({ ...target, claim: proven(target.claim) })),
+          },
+        })
+      } else {
+        await complete()
+        throw new CliError(error.code, 1)
+      }
+    } else if (error instanceof OperationError) {
+      await complete()
+      throw new CliError(error.code, 1)
+    } else {
+      throw error
     }
   }
-  if (outcome.kind !== "result") {
-    await complete()
-    throw refusal(outcome)
+  return {
+    outcome: {
+      kind: "result",
+      outcome: reply.outcome,
+      requestId: request.requestId,
+      incarnation: request.incarnation,
+      result: reply.result,
+      nextRequestId: reply.nextRequestId,
+    },
+    bodies,
+    saved,
+    complete,
   }
-  return { outcome, bodies, saved, complete }
 }
 
-/** Receipt-neutral query. A rejection is never an empty result. */
-export async function query<T>(ctx: Context, input: Omit<QueryV1, "v" | "queryVersion" | "callId" | "incarnation">): Promise<T> {
+export async function query<T>(
+  ctx: Context,
+  input: Omit<QueryV1, "v" | "queryVersion" | "callId" | "incarnation">,
+): Promise<T> {
   const api = await openApi(ctx)
-  let outcome: ApiOutcome
   try {
-    outcome = await api.connection.call({ type: "query", query: { ...input, v: 1, queryVersion: 1, callId: crypto.randomUUID(), incarnation: api.incarnation } as QueryV1 })
+    const result = await api.connection.query({
+      ...input,
+      v: 1,
+      queryVersion: 1,
+      callId: randomUUID(),
+      incarnation: api.incarnation,
+    } as QueryV1)
+    return (result as { data: unknown }).data as T
   } catch(error) {
+    if (error instanceof OperationError) throw new CliError(error.code, 1)
     throw new CliError(`daemon query outcome unknown (${errorMessage(error)})`, 3)
   }
-  if (outcome.kind !== "result") throw refusal(outcome)
-  return (outcome.result as { data: unknown }).data as T
 }
 
-function refusal(outcome: ApiOutcome): CliError {
-  if (outcome.kind === "error") return new CliError(outcome.code, 1)
-  if (outcome.kind === "missing") return new CliError(`no retained result for ${outcome.requestId}`, 1)
-  return new CliError("daemon returned an unexpected outcome", 4)
-}
-
-/** The tmux-facing subset shared by root commands and `ttt tmux` verbs. */
 export interface ViewContext {
   settings: Settings
   tmux: Tmux
@@ -360,22 +517,20 @@ export interface ViewContext {
   senderName: string
 }
 
-/** A registered agent's seat plus the window it sits in. */
 export interface Agent {
   window: TmuxWindow
   seat: AgentSeat
 }
 
 export async function requireAgent(ctx: Pick<Context, "tmux" | "session">, name: string): Promise<Agent> {
-  return agentIn(ctx, await ctx.tmux.inventory.listAllPanes(), name)
-}
-
-function agentIn(ctx: Pick<Context, "session">, live: LivePane[], name: string): Agent {
+  const live = await ctx.tmux.inventory.listAllPanes()
   const seat = resolveAgent(live.filter((pane) => pane.session === ctx.session), name)
   if (!seat) throw new CliError(`unknown target: ${ctx.session}:${name} (no registered agent)`)
   return { window: { id: seat.windowId, name: seat.windowName }, seat }
 }
 
-export function closeContext(ctx: Context): void {
-  ctx.api?.connection.close()
+export async function closeContext(ctx: Context): Promise<void> {
+  await ctx.api?.connection.close()
 }
+
+export { seatClaim }

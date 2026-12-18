@@ -1,7 +1,5 @@
-import { parseCommandArgs } from "../args.ts"
-import { usageError } from "../cli-error.ts"
-import { daemonConfigIfRunning, diskConfig } from "../daemon/start.ts"
-import { daemonHome } from "../settings.ts"
+import { parseCommandArgs, usageError } from "@ttt/core"
+import { daemonConfig, daemonHome, daemonStatus, loadDaemonConfig } from "@ttt/daemon"
 
 const CONFIG_USAGE = `usage: ttt config show|validate
   show       print active daemon settings as JSON (or disk values when stopped)
@@ -26,13 +24,19 @@ export async function config(argv: string[], binPath: string): Promise<void> {
   }
   const home = daemonHome()
   if (command === "validate") {
-    process.stdout.write(await diskConfig(home, "validate", binPath))
+    const loaded = await loadDaemonConfig(home)
+    const deprecated = loaded.deprecated.length === 0
+      ? ""
+      : `ttt: ignored retired settings ${loaded.deprecated.join(", ")}: normal mail now wakes at turn end; remove them\n`
+    process.stdout.write(`Configuration valid.\n${deprecated}`)
     return
   }
-  const active = await daemonConfigIfRunning(home)
-  if (active !== null) {
+  const status = await daemonStatus(home)
+  if (status.state !== "stopped" && status.state !== "unreachable") {
+    const active = await daemonConfig(home, binPath)
     process.stdout.write(`${JSON.stringify({ source: "active", home: active.home, file: active.file, configRevision: active.configRevision, ...active.settings }, null, 2)}\n`)
     return
   }
-  process.stdout.write(await diskConfig(home, "show", binPath))
+  const loaded = await loadDaemonConfig(home)
+  process.stdout.write(`${JSON.stringify({ source: "disk", home: loaded.home, file: loaded.file, configRevision: loaded.configRevision, ...loaded.serialized }, null, 2)}\n`)
 }

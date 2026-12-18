@@ -20,6 +20,11 @@
       "import": "./src/index.ts"
     }
   },
+  "dependencies": {
+    "@ttt/core": "workspace:*",
+    "@ttt/events": "workspace:*",
+    "jsonc-parser": "catalog:runtime"
+  },
   "scripts": {
     "test": "vitest run --root ../.. --dir packages/tmux/tests"
   }

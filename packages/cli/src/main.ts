@@ -1,20 +1,19 @@
-import { saveAntigravityRoute } from "./antigravity-route.ts"
-import { syncBadges } from "./badges.ts"
-import { usageError } from "./cli-error.ts"
+import { TTT_VERSION, usageError } from "@ttt/core"
+import { callerEnv, loadClientSettings } from "@ttt/daemon"
+import { saveAntigravityRoute } from "@ttt/harnesses"
+import { TMUX_USAGE, Tmux, disabledTmuxCommand, tmuxCommand, tmuxEnabled } from "@ttt/tmux"
+
 import { cancel } from "./commands/cancel.ts"
 import { read } from "./commands/inbox.ts"
 import { leave } from "./commands/leave.ts"
-import { migrate } from "./commands/migrate.ts"
 import { reply, send } from "./commands/send.ts"
 import { listTeammates, teammate } from "./commands/teammate.ts"
 import { thread } from "./commands/thread.ts"
 import { threads } from "./commands/threads.ts"
-import { TMUX_USAGE, runTmuxVerb } from "./commands/tmux/index.ts"
-import { whoami } from "./commands/whoami.ts"
-import { createContext, closeContext } from "./context.ts"
-import type { Handler } from "./context.ts"
 import { COMMAND_USAGE, verbUsage } from "./commands/usage.ts"
-import { TTT_VERSION } from "./version.ts"
+import { whoami } from "./commands/whoami.ts"
+import { closeContext, createContext, directory, openApi, withBase } from "./context.ts"
+import type { Handler } from "./context.ts"
 
 /** Commands that only read: no receipt changes, so no badge to refresh. */
 const READ_ONLY = new Set(["threads", "whoami"])
@@ -91,30 +90,68 @@ export async function main(argv: string[], binPath: string): Promise<void> {
     return
   }
 
-  // Local help for one command: first argument only, so `--` data and option values stay data.
   const localUsage = COMMAND_USAGE[first]
   if (localUsage !== undefined && (rest[0] === "--help" || rest[0] === "-h")) {
     process.stdout.write(`${localUsage}\n`)
     return
   }
 
-  if (first === "migrate") { await migrate(rest); return }
-  // tmux verbs have their own composition root: no board or sender, works outside tmux.
-  if (first === "tmux") { await runTmuxVerb(rest, binPath); return }
+  // Optional tmux module: auto-detects tmux on PATH or respects tmux.enabled config.
+  if (first === "tmux") {
+    const isHelp = rest.length === 0 || rest[0] === "--help" || rest[0] === "-h" || rest[0] === "help" || rest.includes("--help") || rest.includes("-h")
+    if (isHelp) {
+      await tmuxCommand.run(rest, {
+        settings: { ...callerEnv(), readMax: 10, staleMinutes: 15, wait: { seconds: 120, maxSeconds: 300, maxIdle: 5 }, capture: { lines: 40, maxLines: 500 }, tmux: { enabled: "auto", badges: true, inputSettleMs: 800, postPasteMs: 500, enterPresses: 3, postSendMs: 300 }, harnesses: { declared: {}, source: "shipped" }, wake: { enabled: true, warnSeconds: 300 } },
+        snapshot: null, binPath, session: "", senderName: "", windowName: "", senderPane: "",
+        actor: null, claim: null, claimed: false, client: null, records: null,
+        bus: new (await import("@ttt/events")).EventBus(), stdout: process.stdout, stderr: process.stderr, stdin: process.stdin,
+      })
+      return
+    }
+    const env = callerEnv()
+    const client = await loadClientSettings(env, binPath)
+    const active = await tmuxEnabled(client.settings, env)
+    await withBase(client, new Tmux(client.settings.tmux), binPath, async(ctx) => {
+      if (!active) {
+        await disabledTmuxCommand.run(rest, ctx)
+        return
+      }
+      if (["layout", "record", "save", "restore"].includes(rest[0] ?? "")) {
+        await openApi(ctx)
+      } else {
+        await openApi(ctx).catch(() => undefined)
+      }
+      await tmuxCommand.run(rest, ctx)
+    })
+    return
+  }
 
   if (first === "teammate" && (rest.includes("--help") || rest.includes("-h"))) {
     process.stdout.write(`${verbUsage(COMMAND_USAGE["teammate"] ?? "", rest[0])}\n`)
     return
   }
-  if (first === "teammate" && rest[0] === "list") { await listTeammates(rest.slice(1), binPath); return }
+  if (first === "teammate" && rest[0] === "list") {
+    await listTeammates(rest.slice(1), binPath)
+    return
+  }
+
   const handler = COMMANDS[first]
   if (handler === undefined) throw usageError(`unknown command: ${first}`)
   const ctx = await createContext(binPath)
   try {
     await saveAntigravityRoute(ctx.settings)
     await handler(rest, ctx)
-    if (!READ_ONLY.has(first)) await syncBadges(ctx)
+    const mutating = !READ_ONLY.has(first)
+    const dir = mutating && ctx.session !== "" ? await directory(ctx, true).catch(() => undefined) : undefined
+    ctx.bus.emit("cli.command.finished", {
+      command: first,
+      argv: rest,
+      mutating,
+      session: ctx.session,
+      ...(dir === undefined ? {} : { directory: dir }),
+    })
+    await ctx.bus.flush()
   } finally {
-    closeContext(ctx)
+    await closeContext(ctx)
   }
 }

@@ -3,7 +3,7 @@ import { existsSync } from "node:fs"
 import { resolve } from "node:path"
 import { promisify } from "node:util"
 
-import { CliError, usageError } from "../cli-error.ts"
+import { CliError, usageError } from "@ttt/core"
 import type { Context } from "../context.ts"
 
 const exec = promisify(execFile)

@@ -154,7 +154,7 @@ test("tmux.enabled false refuses tmux work before any effect; joined chats join,
     await writeFile(join(off, "config.jsonc"), "{\"tmux\": {\"enabled\": false}}")
     for (const args of [["send", "B", "--", "hello"], ["tmux", "tree"]]) {
       await assert.rejects(call("A", args, { TTT_HOME: off }), (error: { code?: number; stderr?: string }) =>
-        error.code === 2 && /tmux is disabled by tmux\.enabled: false/.test(error.stderr ?? ""))
+        error.code === 2 && /tmux is disabled.*tmux\.enabled: false/.test(error.stderr ?? ""))
     }
     // DEC-170: the daemon owns config.jsonc; refused commands leave no sessions, teammates or messages.
     assert.equal((await call("A", ["teammate", "list", "--all", "--offline", "--json"], { TTT_HOME: off, PATH: "", TMUX: "", TMUX_PANE: "" })).stdout.trim(), "[]")

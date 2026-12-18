@@ -444,7 +444,7 @@ route refusals as `ttt: wake for NAME refused: REASON`. Without a wake or paste,
 hook or plugin can still show unread mail on the next prompt. A pane paste is typed input: one notice line, no
 bodies, and it never marks mail read.
 
-When `tmux.enabled` is true, the daemon checks bound panes every 30 seconds. It releases the tmux
+When the tmux module is on, the daemon checks bound panes every 30 seconds. It releases the tmux
 binding of a pane that closed and logs `ttt: released NAME's closed pane %ID; mail waits for its next
 pane or chat`. The teammate, its mail and its chat binding stay. An unreachable tmux server releases
 nothing.
@@ -649,7 +649,7 @@ vocabulary (agent, seat, scratch name) is stated in
     "maxIdle": 5            // consecutive empty read --waits before the next one exits idle
   },
   "tmux": {
-    "enabled": true,        // false refuses every tmux operation before it has any effect
+    "enabled": "auto",      // "auto": on when tmux is on PATH; false: never loads; true: always on
     "inputSettleMs": 800,   // after clearing the target's input line
     "postPasteMs": 500,     // after the paste and between Enter presses
     "enterPresses": 3,      // slow TUIs swallow the first Enter
@@ -677,7 +677,7 @@ vocabulary (agent, seat, scratch name) is stated in
 | `wait.seconds` | integer >= 1 | `120` | Default `--timeout` for `--wait`. |
 | `wait.maxSeconds` | integer >= 1 | `300` | Upper bound for `--timeout`; keeps an agent from freezing indefinitely. |
 | `wait.maxIdle` | integer >= 1 | `5` | Consecutive empty `read --wait`s before the next one exits idle instead of waiting. |
-| `tmux.enabled` | boolean | `true` | `false` refuses tmux-backed command contexts before detection, registration or terminal effects; local config and daemon controls remain available. |
+| `tmux.enabled` | `true`, `false` or `"auto"` | `"auto"` | `"auto"` turns the tmux module on when a `tmux` binary is on `PATH` (no subprocess). `false` never loads it: no pane registration, pastes, badges or labels, and `ttt tmux ...` exits 2 with `tmux is disabled`. `true` always loads it. Joined chats and mail work in every mode; outside tmux, pane features do nothing. |
 | `tmux.inputSettleMs` | integer | `800` | See above. |
 | `tmux.postPasteMs` | integer | `500` | See above. |
 | `tmux.enterPresses` | integer | `3` | See above. |
@@ -686,6 +686,45 @@ vocabulary (agent, seat, scratch name) is stated in
 | `wake.enabled` | boolean | `true` | Set to `false` to disable native wake and sender warnings for this TTT home. This does not disable pane delivery or prompt hooks. |
 | `wake.warnSeconds` | integer 10–86,400 | `300` | Minimum age in seconds for a [sender warning](#sender-warnings) when an unread message has no accepted wake or pane paste. |
 | `harnesses` | object | absent | The harnesses `ttt tmux create --harness` may start. Absent: every shipped preset (`claude`, `opencode`, `opencode2`, `codex`) is allowed and none is the default. Present: only declared names are allowed. Per entry: `bin` (string, default the preset's command; required without a preset), `ready` (string regex, default the preset's regex; required without a preset; invalid -> exit 2, `harnesses.NAME.ready is not a valid regular expression: ...`), `default` (boolean; exactly one true, else exit 2, `harnesses: 0 marked default; set harnesses.NAME.default to true on one of them` or `harnesses: 2 marked default: claude, codex; only one may be`), `limited` (string regex, placeholder: a screen line meaning the harness is out of tokens; no preset ships one yet and nothing matches against it). Unknown key -> `unknown setting "harnesses.claude.foo"`. Empty object -> `harnesses declares nothing; remove the section to allow the shipped presets`. Overriding `ready` drops the preset's note. |
+| `remote` | object | absent | Optional WebSocket transport; see [Remote access](#remote-access). |
+
+### Remote access
+
+The daemon always listens on its local Unix socket. It can also accept clients over WebSocket:
+
+```jsonc
+"remote": {
+  "enabled": true,
+  "host": "127.0.0.1",   // bind address (default 127.0.0.1)
+  "port": 7337,          // 0 picks a free port
+  "token": "long-random-secret",   // required when enabled
+  "tls": { "cert": "/path/cert.pem", "key": "/path/key.pem" }   // optional: native wss
+}
+```
+
+Clients set `TTT_REMOTE_URL` (`ws://HOST:PORT` or `wss://HOST:PORT`) and `TTT_REMOTE_TOKEN`; the token goes in an
+`Authorization: Bearer` header. Without `tls`, keep `host` on loopback, or put the listener behind a proxy (Traefik,
+Nginx) that terminates TLS and forwards WebSocket upgrades. Treat the token like a password; it grants full mailbox
+access for that home. Restart the daemon to apply changes.
+
+### Events and library use
+
+The daemon publishes JSON event envelopes (`type`, `timestamp`, `source`, `payload`) such as `daemon.mail.sent`,
+`daemon.mail.read` and `daemon.delivery.completed` to `subscribe` clients over either transport, optionally filtered
+by type. The package exports three subpaths for other Node programs:
+
+| Import | Holds |
+|---|---|
+| `@tasarren/ttt/client` | `connectDaemon` (Unix socket or WebSocket), `execute`, `query`, `records`, `subscribe` |
+| `@tasarren/ttt/events` | `EventBus` and the envelope types |
+| `@tasarren/ttt/core` | shared request/result types, event maps, errors and module contracts |
+
+```ts
+import { connectDaemon } from "@tasarren/ttt/client"
+
+const client = await connectDaemon({ kind: "ws", url: process.env.TTT_REMOTE_URL!, token: process.env.TTT_REMOTE_TOKEN })
+await client.subscribe({ types: ["daemon.mail.sent"] }, (event) => { console.log(event.type, event.payload) })
+```
 
 ## Sessions
 

@@ -1,20 +1,24 @@
 # ttt workspace contract
 
-`ttt` is durable, batched messaging between the windows of one tmux session. Read `docs/development.md`
+`ttt` is durable, batched messaging between agent chats and tmux panes. Read `docs/development.md`
 before changing a package.
 
 ## Ownership
 
-- `@ttt/tmux` owns talking to tmux. `@ttt/board` owns the message board on disk and never imports tmux.
-  `@tasarren/ttt` owns settings, argument parsing, commands, output, and the only bin.
-- Foundation transition: `@ttt/board` owns SQLite schema, initialization and atomic mailbox/replay operations
-  beside the JSON board. Daemon integration and CLI cutover follow their assigned tasks; TASK-30 retires
-  unused JSON paths. `@ttt/migrations` will own offline JSON import using Board; Board never imports it.
-- Application `process.env` reads live only in `packages/cli/src/settings.ts`; application code
+- Nine packages form an acyclic graph; nothing imports upward. `@ttt/events` has no internal deps;
+  `@ttt/core` (events) holds shared types, errors, args and module contracts; `@ttt/engine` owns the SQLite store,
+  schema, `migrations/`, backup/restore and JSON import; `@ttt/board` owns mailbox operations; `@ttt/daemon-client`
+  owns transports; `@ttt/daemon` is server only; `@ttt/harnesses` and `@ttt/tmux` are modules; `@ttt/cli` is the
+  composition root and the only bin. `docs/development.md` lists each package's dependencies.
+- Modules meet only through `@ttt/core` contracts (`TttModule`, `ModuleRegistry`, `CommandDef`) and the
+  `EventBus`. `@ttt/daemon` never imports `@ttt/tmux` or `@ttt/harnesses`; modules never import the daemon, board or
+  CLI. Hooks that return a result or take an `AbortSignal` are capabilities, not events.
+- `@ttt/tmux` is optional (`tmux.enabled`: `true`, `false`, `"auto"`). Code outside it must work with it absent.
+- Application `process.env` reads live only in `packages/daemon/src/settings.ts`; application code
   receives typed options. Tests and verification scripts may set isolated child-process environments.
 - One operation, one file. Split only on unrelated reasons to change; length is not a reason.
-- No forwarding layers, no `utils`/`helpers` buckets, no interface with a single implementation. The two
-  substitution boundaries are the tmux command runner and the board's `deliver` callbacks.
+- No forwarding layers, no `utils`/`helpers` buckets, no interface with a single implementation. The
+  substitution boundaries are the tmux command runner, the client transport and the module capability hooks.
 
 ## Standards
 
@@ -26,10 +30,9 @@ before changing a package.
 - Strict, erasable ESM TypeScript with `.ts` import specifiers. Lint and tsconfig are copied from the
   `@uft-ai` harness workspace; do not loosen them.
 - Repeated domain values are `as const` vocabularies beside their types (`MessageKind`, `ReceiptState`).
-- Tests use vitest, strict assertions, real files and a real private tmux server. No skipped tests.
-  Test code stays at or below 20% of each package group's code (`pnpm run check:code:density`; core = board, cli,
-  migrations, tmux; a new package needs its own group). Tests are minimal: e2e, real validation, workflow scenarios;
-  no unit test that a scenario already proves.
+- Tests use vitest, strict assertions, real files and, for tmux, a real private tmux server. No skipped tests.
+  Test code stays at or below 20% of package code (`pnpm run check:code:density`). Tests are minimal: e2e,
+  real validation, workflow scenarios; no unit test that a scenario already proves.
 - Deliberate shortcuts carry a `// ponytail:` comment naming the ceiling.
 - Cite a plan ID (`DEC-`, `REQ-`, `ACC-`, `FND-`, `TASK-`) in code only with its entry in `docs/GLOSSARY.md`.
 

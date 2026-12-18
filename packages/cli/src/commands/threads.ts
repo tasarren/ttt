@@ -1,10 +1,8 @@
-import { ThreadFilterState } from "@ttt/board"
-import type { ThreadListItemV1, ThreadsDataV1 } from "@ttt/board"
+import { ThreadFilterState, boundedInt, parseCommandArgs, usageError } from "@ttt/core"
+import type { ThreadListItemV1, ThreadsDataV1 } from "@ttt/core"
 
-import { boundedInt, parseCommandArgs } from "../args.ts"
-import { usageError } from "../cli-error.ts"
-import type { Handler } from "../context.ts"
 import { actorOf, query } from "../context.ts"
+import type { Handler } from "../context.ts"
 import { shortStamp } from "./inbox.ts"
 import { ensureRegistered } from "./messages.ts"
 

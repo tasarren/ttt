@@ -2,13 +2,13 @@ import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 
-import { canonicalJson } from "@ttt/board"
-import type { ChatKind, IdentityViewV1 } from "@ttt/board"
+import { canonicalJson } from "@ttt/core"
+import type { ChatKind, IdentityViewV1 } from "@ttt/core"
+import { labelText } from "@ttt/tmux"
 import type { Tmux } from "@ttt/tmux"
 
-import type { Context } from "../context.ts"
 import { chatSeat, directoryOf, placeholder, query } from "../context.ts"
-import { labelPane } from "../pane-label.ts"
+import type { Context } from "../context.ts"
 import { routeOf } from "./join.ts"
 import { dispatch } from "./messages.ts"
 
@@ -34,7 +34,10 @@ export async function chatSession(ctx: Context, tmux: Tmux, input: { event: Chat
     if (held !== undefined) await (await dispatch(ctx, "leave", { actor: { sessionId: held.sessionId, teammateId: held.id }, handoff: null, chat })).complete()
   }
   const title = input.title ?? (event === ChatEvent.Start ? await storedTitle(ctx, harness, chat) : undefined)
-  await labelPane(ctx.settings, tmux, { harness, teammate: teammate?.teammate ?? null, title, ended: event === ChatEvent.End })
+  ctx.bus.emit("cli.chat.shown", {
+    ...(ctx.settings.currentPane === undefined ? {} : { paneId: ctx.settings.currentPane }),
+    label: event === ChatEvent.End || teammate === null ? "" : labelText(harness, teammate.teammate, title),
+  })
   return teammate
 }
 

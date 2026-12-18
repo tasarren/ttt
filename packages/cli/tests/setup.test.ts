@@ -6,9 +6,9 @@ import { dirname, join } from "node:path"
 import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
 
-import { CliError } from "../src/cli-error.ts"
-import { setup } from "../src/commands/setup.ts"
-import type { SetupPaths } from "../src/settings.ts"
+import { CliError } from "@ttt/core"
+import type { SetupPaths } from "@ttt/core"
+import { setup } from "@ttt/harnesses"
 
 const ROOTS: string[] = []
 afterAll(async() => { for (const root of ROOTS) await rm(root, { recursive: true, force: true }) })

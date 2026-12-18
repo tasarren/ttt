@@ -8,7 +8,12 @@
   },
   "devDependencies": {
     "@ttt/board": "workspace:*",
-    "@ttt/migrations": "workspace:*",
+    "@ttt/core": "workspace:*",
+    "@ttt/daemon": "workspace:*",
+    "@ttt/daemon-client": "workspace:*",
+    "@ttt/engine": "workspace:*",
+    "@ttt/events": "workspace:*",
+    "@ttt/harnesses": "workspace:*",
     "@ttt/tmux": "workspace:*",
     "drizzle-orm": "catalog:runtime",
     "jsonc-parser": "catalog:runtime"

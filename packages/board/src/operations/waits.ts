@@ -1,9 +1,8 @@
 import { and, eq, sql } from "drizzle-orm"
-import type { BoardTransaction } from "../database.ts"
-import { WAIT_RAMP_STEP_S } from "../model.ts"
-import { idleStreaks, waits } from "../schema.ts"
-import { OperationCode, fail } from "./boundary.ts"
-import type { ActorRef, RequestV1, RetainedResultV1, WaitDeadlineV1, WaitViewV1 } from "./boundary.ts"
+import { OperationCode, WAIT_RAMP_STEP_S } from "@ttt/core"
+import type { ActorRef, RequestV1, RetainedResultV1, WaitDeadlineV1, WaitViewV1 } from "@ttt/core"
+import { fail, idleStreaks, waits } from "@ttt/engine"
+import type { BoardTransaction } from "@ttt/engine"
 import { eligibleReceipt } from "./notices.ts"
 import { identity } from "./views.ts"
 

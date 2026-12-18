@@ -1,5 +1,4 @@
-import { parseCommandArgs } from "../args.ts"
-import { usageError } from "../cli-error.ts"
+import { parseCommandArgs, usageError } from "@ttt/core"
 import type { Handler } from "../context.ts"
 import { ensureRegistered } from "./messages.ts"
 

@@ -10,18 +10,17 @@ import { promisify } from "node:util"
 import { DatabaseSync } from "node:sqlite"
 import { sql } from "drizzle-orm"
 import { readMigrationFiles } from "drizzle-orm/migrator"
-import { SCHEMA_DIGEST, SCHEMA_VERSION, openReader, openWriter } from "@ttt/board"
-import { backupStore } from "@ttt/migrations"
+import { SCHEMA_DIGEST, SCHEMA_VERSION, backupStore, openReader, openWriter } from "@ttt/engine"
 
-import { RecoveryStore } from "../src/client/recovery.ts"
-import { loadDaemonConfig } from "../src/settings.ts"
+import { RecoveryStore } from "@ttt/daemon-client"
+import { loadDaemonConfig } from "@ttt/daemon"
 
 const exec = promisify(execFile)
 const root = fileURLToPath(new URL("../../../", import.meta.url))
 const BIN = fileURLToPath(new URL("../src/ttt.ts", import.meta.url))
 // Every older schema: 1 up to the one before SCHEMA_VERSION, so a new migration joins the list by itself.
 const OLDER = Array.from({ length: SCHEMA_VERSION - 1 }, (_, n) => n + 1)
-const MIGRATIONS = fileURLToPath(new URL("../../board/migrations/", import.meta.url))
+const MIGRATIONS = fileURLToPath(new URL("../../engine/migrations/", import.meta.url))
 
 type Run = { stdout: string }
 const run = async(bin: string, args: string[], env: NodeJS.ProcessEnv, cwd: string): Promise<Run> => {
@@ -204,7 +203,7 @@ test("the packed candidate ships its assets, upgrades older stores and survives 
       assert.match(error.message, /STORE_INCARNATION_MISMATCH/)
       return true
     })
-    assert.ok(await (await RecoveryStore.open(home)).select(requestId, saved.request.incarnation) !== null, "old envelope retained")
+    assert.equal((await (await RecoveryStore.open(home)).read(saved.request.incarnation, requestId)).request.requestId, requestId, "old envelope retained")
     await run(newBin, ["daemon", "stop"], candidateEnv, work)
   } finally {
     await rm(home, { recursive: true, force: true })

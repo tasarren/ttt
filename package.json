@@ -29,6 +29,20 @@
   "bin": {
     "ttt": "./packages/cli/src/ttt.ts"
   },
+  "exports": {
+    "./client": {
+      "types": "./dist/client.d.mts",
+      "import": "./dist/client.mjs"
+    },
+    "./events": {
+      "types": "./dist/events.d.mts",
+      "import": "./dist/events.mjs"
+    },
+    "./core": {
+      "types": "./dist/core.d.mts",
+      "import": "./dist/core.mjs"
+    }
+  },
   "publishConfig": {
     "access": "public",
     "bin": {

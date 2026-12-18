@@ -1,65 +1,12 @@
 import { and, asc, eq } from "drizzle-orm"
 
-import type { BoardDatabase } from "../database.ts"
-import { assertName } from "../model.ts"
-import { layouts, sessionRecords } from "../schema.ts"
-import { OperationCode, array, canonicalJson, choice, fail, parseObject, sequence, stamp, text, uuid } from "./boundary.ts"
+import { OperationCode, SavedRecordError, SavedRecordErrorCode, assertName, canonicalJson } from "@ttt/core"
+import type { SavedContent, SavedLayout, SavedLayoutInput, SavedSessionRecord } from "@ttt/core"
+import { array, choice, fail, layouts, parseObject, sequence, sessionRecords, stamp, text, uuid } from "@ttt/engine"
+import type { BoardDatabase } from "@ttt/engine"
 
-/** A saved-record write or read failure. It names the record and the reason, never a partial result. */
-export const SavedRecordErrorCode = {
-  NotFound: "NOT_FOUND",
-  RevisionConflict: "REVISION_CONFLICT",
-  Invalid: "INVALID_RECORD",
-} as const
-export type SavedRecordErrorCode = (typeof SavedRecordErrorCode)[keyof typeof SavedRecordErrorCode]
-
-export class SavedRecordError extends Error {
-  readonly code: SavedRecordErrorCode
-
-  constructor(code: SavedRecordErrorCode, message: string) {
-    super(`${code}: ${message}`)
-    this.name = "SavedRecordError"
-    this.code = code
-  }
-}
-
-export interface SavedLayout {
-  name: string
-  version: 1
-  revision: number
-  /** Exact JSONC bytes as saved or imported. Never normalized. */
-  content: string
-  /** Canonical parsed layout JSON. */
-  data: string
-  /** Session the layout was saved from, when known. */
-  sourceSession?: string
-  createdAt: string
-  updatedAt: string
-}
-
-export interface SavedSessionRecord {
-  session: string
-  version: 1
-  revision: number
-  /** Exact source bytes as saved or imported. */
-  content: string
-  /** Canonical parsed record JSON. */
-  data: string
-  createdAt: string
-  updatedAt: string
-}
-
-export interface SavedContent {
-  version: number
-  content: string
-  data: string
-  /** Update only at this revision. Omitted means create only. */
-  expectedRevision?: number
-}
-
-export interface SavedLayoutInput extends SavedContent {
-  sourceSession?: string
-}
+export { SavedRecordError, SavedRecordErrorCode }
+export type { SavedContent, SavedLayout, SavedLayoutInput, SavedSessionRecord }
 
 type LayoutRow = typeof layouts.$inferSelect
 type SessionRecordRow = typeof sessionRecords.$inferSelect

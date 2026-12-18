@@ -1,9 +1,8 @@
-import { parseCommandArgs } from "../args.ts"
-import { CliError, usageError } from "../cli-error.ts"
-import { directory, type Handler } from "../context.ts"
+import { CliError, parseCommandArgs, usageError } from "@ttt/core"
+import { directory, registrationOf } from "../context.ts"
+import type { Handler } from "../context.ts"
 import { queryStatus } from "./inbox.ts"
 import { actorInput, auditOf, dispatch } from "./messages.ts"
-import { registrationOf } from "../context.ts"
 
 interface CancelItem { messageId: string; recipientId: string; state: string; changed: boolean }
 

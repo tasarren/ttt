@@ -1,61 +1,23 @@
 import { sql } from "drizzle-orm"
 import type { SQL } from "drizzle-orm"
-import type { BoardTransaction } from "../database.ts"
-import { ReceiptState } from "../model.ts"
-import {
-  OperationCode, REQUEST_LIMIT, RESULT_LIMIT, actorRef, anyId, array, boolean, canonicalJson, choice, fail,
-  messageId, nameText, nullable, parseJson, parseObject, sequence, stamp, text, unique, uuid,
-} from "./boundary.ts"
-import type { ActorRef, IdentityViewV1, MessageHeaderV1, MessageViewV1, PageKeyV1, ReceiptViewV1 } from "./boundary.ts"
+import { OperationCode, REQUEST_LIMIT, RESULT_LIMIT, ReceiptState, ThreadFilterState, canonicalJson } from "@ttt/core"
+import type { ActorRef, DirectoryDataV1, IdentityViewV1, MessageHeaderV1, MessageViewV1, ObservedResultV1, PageKeyV1, QueryV1, ReceiptViewV1 } from "@ttt/core"
+import { anyId, array, boolean, choice, fail, messageId, nameText, nullable, parseJson, parseObject, sequence, stamp, text, unique, uuid } from "@ttt/engine"
+import type { BoardTransaction } from "@ttt/engine"
+import { actorRef } from "./boundary.ts"
 import { before, chronological, decodeThreadSummary, identityView, key, message, messageHeader, receipt as receiptView } from "./results.ts"
 import { decodeNotices, eligibleReceipt, notices, parseNotices } from "./notices.ts"
-import type { NoticesData, NoticesInput } from "./notices.ts"
-import { decodeThreadsData, listThreads, readThread, storedId, ThreadFilterState } from "./threads.ts"
-import type { ThreadsDataV1 } from "./threads.ts"
+import { decodeThreadsData, listThreads, readThread, storedId } from "./threads.ts"
 import { required } from "./waits.ts"
 import type { WaitContext } from "./waits.ts"
 import { bodyReferences, fitResult, fitsResult, identity, messageView, receiptView as storedReceipt } from "./views.ts"
 
+export type { DirectoryDataV1, ObservedResultV1, QueryV1 }
+
 const QueryName = { Peek: "peek", Inbox: "inbox", Status: "status", Thread: "thread", Threads: "threads", Notices: "notices", Directory: "directory", LastChat: "last-chat" } as const
 type QueryName = (typeof QueryName)[keyof typeof QueryName]
-/** Receipt-neutral identity directory: names and IDs only, never a body or a receipt transition. */
-type DirectorySessionV1 = { id: string; name: string; key: string }
-type DirectoryTeammateV1 = { id: string; sessionId: string; name: string; key: string; origin: string; previousName: string | null; left: boolean }
-type DirectoryBindingV1 = { id: string; teammateId: string; kind: string; descriptor: string }
-export type DirectoryDataV1 = {
-  sessions: DirectorySessionV1[]
-  teammates: DirectoryTeammateV1[]
-  bindings: DirectoryBindingV1[]
-  unread: { teammateId: string; count: number }[]
-}
-type QueryInput =
-  | { op: "peek"; input: { actor: ActorRef; max: number; latest: boolean; only: string[] | null; from: ActorRef | null; headersOnly: boolean; after: PageKeyV1 | null } }
-  | { op: "inbox"; input: { actor: ActorRef } }
-  /** `messageId` and the thread query's ID take the stored `ttt-...` form or the short form (`T20261217-4.3`). */
-  | { op: "status"; input: { messageId: string; max: number; afterPosition: number | null } }
-  | { op: "thread"; input: { messageId: string; max: number; headersOnly: boolean; after: PageKeyV1 | null } }
-  | { op: "threads"; input: { actor: ActorRef; session: string; state: ThreadFilterState | null; participant: string | null; poster: string | null; max: number; staleMinutes: number } }
-  | { op: "notices"; input: NoticesInput }
-  | { op: "directory"; input: { session: string | null } }
-  | { op: "last-chat"; input: { kind: string; descriptor: string } }
-export type QueryV1 = QueryInput & { v: 1; queryVersion: 1; callId: string; incarnation: string }
 type PeekItem = { message: MessageViewV1 | MessageHeaderV1; receipt: ReceiptViewV1 }
 type StatusItem = { position: number; recipient: IdentityViewV1; receipt: ReceiptViewV1 | null }
-type ObservedData =
-  | { op: "peek"; data: { actor: IdentityViewV1; items: PeekItem[]; unread: number; matching: number; remaining: number; cancelled: number; next: PageKeyV1 | null } }
-  | { op: "inbox"; data: { actor: IdentityViewV1; counts: Record<ReceiptState, number>; eligibleUnread: number } }
-  | { op: "status"; data: { message: MessageHeaderV1; receipts: StatusItem[]; remaining: number; nextPosition: number | null } }
-  | { op: "thread"; data: { threadId: string; ref: string | null; creatorSessionId: string | null; subject: string | null; state: "open" | "closed"; closedAt: string | null; closedBy: IdentityViewV1 | null; rootSender: IdentityViewV1 | null; messages: (MessageViewV1 | MessageHeaderV1)[]; remaining: number; next: PageKeyV1 | null } }
-  | { op: "threads"; data: ThreadsDataV1 }
-  | { op: "notices"; data: NoticesData }
-  | { op: "directory"; data: DirectoryDataV1 }
-  /**
-   * The chat's teammate: its active one (`active`), else the one it had while that teammate is `offline` (not
-   * `left`) and this chat is still its newest chat binding. Null: the chat is outside ttt (never joined, the
-   * teammate left, or a newer chat took it).
-   */
-  | { op: "last-chat"; data: { teammate: IdentityViewV1 | null; active: boolean } }
-export type ObservedResultV1 = ObservedData & { queryVersion: 1; kind: "snapshot" | "body-refs" }
 type OrderedMessage = { id: string; created_at: string; seq: number; body_bytes: number }
 
 function pageKey(value: unknown): PageKeyV1 {

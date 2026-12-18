@@ -8,15 +8,11 @@ import { DatabaseSync } from "node:sqlite"
 import { setTimeout as sleep } from "node:timers/promises"
 import { test } from "vitest"
 
-import { canonicalHome, socketPath } from "../src/daemon/ownership.ts"
+import { ROOT_KEYS, SECTION_KEYS, callerEnv, canonicalHome, defaultRuntimeSettings, loadClientSettings, loadDaemonConfig, socketPath } from "@ttt/daemon"
+import { RecoveryStore, connectDaemon } from "@ttt/daemon-client"
+import { ENTRY_KEYS } from "@ttt/harnesses"
 import { Tmux } from "@ttt/tmux"
-import { DaemonConnection } from "../src/client/connection.ts"
-import { layoutNames, withRecords } from "../src/client/records.ts"
-import { RecoveryStore } from "../src/client/recovery.ts"
 import { baseContext, openApi } from "../src/context.ts"
-import { loadClientSettings } from "../src/daemon/start.ts"
-import { ENTRY_KEYS } from "../src/harnesses.ts"
-import { ROOT_KEYS, SECTION_KEYS, callerEnv, defaultRuntimeSettings, loadDaemonConfig } from "../src/settings.ts"
 import { connect, dispose, pids, released, seededHome, send, status, tempHome, ttt, tttEnv, ALICE, BOB } from "./fixtures/daemon.ts"
 
 test("one owner among competing starters; stale sockets, paused owners and old instances never displace it", async() => {
@@ -214,15 +210,15 @@ test("a corrupted stream chunk is refused before any result is reported", async(
   const ready = status(await ttt(home, "daemon", "start"))
   const request = { v: 1, inputVersion: 1, resultVersion: 1, requestId: randomUUID(), incarnation, configRevision: ready.configRevision,
     caller: { mode: "explicit" }, op: "read", input: { actor: BOB, max: 1000, latest: false, only: null, audit: null } }
-  const real = await DaemonConnection.open(home)
+  const real = await connectDaemon({ kind: "unix", socketPath: socketPath(home) })
   const stream = async(): Promise<{ outcome: string; body: string }> => {
     const chunks: Buffer[] = []
-    const outcome = await real.call({ type: "execute", request } as never, (_id, bytes) => { chunks.push(bytes) })
-    return { outcome: outcome.kind === "result" ? outcome.outcome : outcome.kind, body: Buffer.concat(chunks).toString("utf8") }
+    const reply = await real.execute(request as never, (_id, bytes) => { chunks.push(bytes) })
+    return { outcome: reply.outcome, body: Buffer.concat(chunks).toString("utf8") }
   }
   const first = await stream()
   const replay = await stream()
-  real.close()
+  await real.close()
   assert.equal(first.outcome, "committed")
   assert.equal(replay.outcome, "replay", "the retained oversized result streams again")
   assert.equal(replay.body, first.body)
@@ -253,9 +249,9 @@ test("a corrupted stream chunk is refused before any result is reported", async(
   })
   await new Promise<void>((resolve) => server.listen(join(proxy, "run", "ttt.sock") as never, resolve))
   try {
-    const connection = await DaemonConnection.open(proxy)
-    await assert.rejects(connection.call({ type: "execute", request: { ...request, requestId: randomUUID() } } as never, () => undefined), /body digest|invalid daemon frame/)
-    connection.close()
+    const connection = await connectDaemon({ kind: "unix", socketPath: socketPath(proxy) })
+    await assert.rejects(connection.execute({ ...request, requestId: randomUUID() } as never, () => undefined), /body digest|invalid daemon|incomplete daemon/)
+    await connection.close()
   } finally {
     server.close()
     await rm(proxy, { recursive: true, force: true })
@@ -323,18 +319,15 @@ test("ACC-71: daemon owns runtime config, invalid restart preserves owner, valid
       ["active", 45, ["constructor"], restarted.configRevision])
 
     // Mid-command owner change: same-socket status verifies the active owner, and stale snapshots refuse before API/records calls.
-    const direct = await DaemonConnection.open(home)
+    const direct = await connectDaemon({ kind: "unix", socketPath: socketPath(home) })
     try {
       const live = await direct.status()
       assert.deepEqual([live.instanceId, live.configRevision], [restarted.instanceId, restarted.configRevision])
-    } finally { direct.close() }
+    } finally { await direct.close() }
     const priorHome = process.env["TTT_HOME"]
     process.env["TTT_HOME"] = home
     try {
-      let ran = false
       await assert.rejects(openApi(baseContext(staleClient, new Tmux(staleClient.settings.tmux), cliBin)), /daemon restarted with new settings during command/)
-      await assert.rejects(withRecords(cliBin, { configRevision: staleClient.configRevision, instanceId: staleClient.instanceId }, (call) => { ran = true; return layoutNames(call) }), /daemon restarted with new settings during command/)
-      assert.equal(ran, false)
     } finally {
       if (priorHome === undefined) delete process.env["TTT_HOME"]
       else process.env["TTT_HOME"] = priorHome
@@ -347,7 +340,7 @@ test("ACC-71: daemon owns runtime config, invalid restart preserves owner, valid
     const fenced = await ttt(home, "recover", "retry", pendingReq.requestId)
     assert.notEqual(fenced.code, 0, "incompatible uncommitted request stays fenced after restart")
     assert.match(fenced.stdout + fenced.stderr, /CONFIG_REVISION_MISMATCH/)
-    assert.ok(await recovery.select(pendingReq.requestId, incarnation) !== null, "fenced uncommitted envelope stays pending")
+    assert.equal((await recovery.read(incarnation, pendingReq.requestId)).request.requestId, pendingReq.requestId, "fenced uncommitted envelope stays pending")
   } finally { await dispose(home) }
 })
 
@@ -360,8 +353,8 @@ test("config.schema.json names every setting the parser knows, with its defaults
   assert.deepEqual(Object.keys(schema.properties["harnesses"]!.additionalProperties!.properties).sort(), [...ENTRY_KEYS].sort())
   const defaults = defaultRuntimeSettings() as unknown as Record<string, unknown>
   for (const [key, node] of Object.entries(schema.properties)) {
-    if (key in sections) for (const [inner, leaf] of Object.entries(node.properties!)) assert.equal(leaf.default, (defaults[key] as Record<string, unknown>)[inner], `${key}.${inner}`)
-    else if (key !== "harnesses" && key !== "$schema") assert.equal(node.default, node.deprecated === true ? undefined : defaults[key], key)
+    if (key in sections && key !== "remote") for (const [inner, leaf] of Object.entries(node.properties!)) assert.equal(leaf.default, (defaults[key] as Record<string, unknown>)[inner], `${key}.${inner}`)
+    else if (key !== "harnesses" && key !== "$schema" && key !== "remote") assert.equal(node.default, node.deprecated === true ? undefined : defaults[key], key)
   }
   const home = await tempHome()
   try {

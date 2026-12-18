@@ -5,7 +5,25 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 
 ## [Unreleased]
 
+### Added
+
+- tmux is optional. `tmux.enabled` takes `true`, `false` or `"auto"` (the new default: on when `tmux` is on `PATH`).
+  When off, nothing touches tmux, joined chats and mail work as before, and `ttt tmux ...` exits 2 with
+  `tmux is disabled`. Outside tmux, pane labels, badges and stamps are skipped without error.
+- Remote access: an optional `remote` config section starts a WebSocket listener (`host`, `port`, required `token`,
+  optional `tls.cert`/`tls.key` for `wss`). Clients connect with `TTT_REMOTE_URL` and `TTT_REMOTE_TOKEN`
+  (Bearer auth). Without native TLS, keep it on loopback or behind a TLS proxy such as Traefik or Nginx.
+- The daemon publishes JSON events (`daemon.mail.sent`, `daemon.mail.read`, `daemon.delivery.*`) to `subscribe`
+  clients over either transport, optionally filtered by type.
+- Library subpaths for other Node programs: `@tasarren/ttt/client` (daemon client, transports, `subscribe`),
+  `@tasarren/ttt/events` (`EventBus`, envelope types) and `@tasarren/ttt/core` (shared types and contracts).
+- The `ttt` skill follows the Agent Skills layout: a short `SKILL.md` for daily mail and guardrails, with
+  `references/tmux.md` and `references/admin.md` loaded only when needed.
+
 ### Changed
+
+- `tmux.enabled` defaults to `"auto"` instead of `true`.
+- The source is split into nine internal packages; the published package and the `ttt` command are unchanged.
 
 - Short IDs: thread `T20261217-4` (UTC day, counter across the home), message `T20261217-4.3`. All output shows
   them; every command also takes the old `ttt-...` IDs. Existing threads and messages get theirs on upgrade.

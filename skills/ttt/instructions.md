@@ -10,10 +10,11 @@
   - Use `--replace` only to reclaim your own stale binding. For any other error, report the exact error
     to the owner and stop. Do not pick another name or session.
   - If join prints `handoff: PATH`, read that file before work. Let `ttt join` set the chat title.
-- **Plain tmux shell:** Do not join. The pane gives you your identity.
+- **Plain tmux shell (only when the tmux module is on):** Do not join. The registered pane gives you your
+  identity. tmux is optional: anywhere else, a chat needs `ttt join`.
 - **EOSP (end of session procedure):** When the owner asks for EOSP, run `ttt leave`, or write a
   handoff first and use `ttt leave --handoff PATH` if requested. Do not leave just because you are idle.
-- Load the `ttt` skill for send, read, reply and ack rules.
+- Load the `ttt` skill for send, read and reply rules. Use `ttt` commands only; never open its socket or database.
 - If `ttt` is missing, tell the owner.
 
 <!-- Project-specific: fill in or remove these links. -->

@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm"
-import type { BoardTransaction } from "../database.ts"
-import { BULK_LIMIT } from "./boundary.ts"
-import type { ActorRef, IdentityViewV1 } from "./boundary.ts"
+import { BULK_LIMIT } from "@ttt/core"
+import type { ActorRef, IdentityViewV1 } from "@ttt/core"
+import type { BoardTransaction } from "@ttt/engine"
 import { eligibleReceipt } from "./notices.ts"
 import { identity } from "./views.ts"
 

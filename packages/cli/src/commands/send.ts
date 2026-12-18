@@ -1,17 +1,14 @@
 import { randomUUID } from "node:crypto"
 
-import { MessagePriority, OWNER } from "@ttt/board"
-import type { MessageViewV1, WaitDeadlineV1 } from "@ttt/board"
+import { MESSAGE_OPTIONS, MessagePriority, OWNER, boundedInt, parseCommandArgs, readMessagePayload, splitAtTerminator, usageError } from "@ttt/core"
+import type { MessageViewV1, Parsed, WaitDeadlineV1 } from "@ttt/core"
+import { isScratchName } from "@ttt/tmux"
 
-import { MESSAGE_OPTIONS, boundedInt, parseCommandArgs, readMessagePayload, splitAtTerminator } from "../args.ts"
-import type { Parsed } from "../args.ts"
-import { usageError } from "../cli-error.ts"
-import type { Context, Handler } from "../context.ts"
 import { directory, registrationOf, resolveTargets } from "../context.ts"
+import type { Context, Handler } from "../context.ts"
 import { formatBatch, queryInbox } from "./inbox.ts"
 import { actorInput, auditOf, awaitMail, dispatch, shown } from "./messages.ts"
 import { notifyOwner } from "./owner.ts"
-import { isScratchName } from "./tmux/normalize-window.ts"
 
 const SEND_OPTIONS = { ...MESSAGE_OPTIONS, all: { type: "boolean", default: false }, level: { type: "string" }, subject: { type: "string" } } as const
 

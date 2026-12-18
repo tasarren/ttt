@@ -1,9 +1,7 @@
-import { MessageKind, MessagePriority, ReceiptState } from "../model.ts"
-import {
-  BULK_LIMIT, OperationCode, OperationError, actorRef, anyId, array, audit, boolean, canonicalJson, choice, digest, fail,
-  messageId, nullable, optional, parseJson, parseObject, sequence, stamp, text, unique, uuid,
-} from "./boundary.ts"
-import type { BodyV1, BulkCursorV1, IdentityViewV1, MessageHeaderV1, MessageViewV1, PageKeyV1, ReceiptViewV1, RequestV1, RetainedResultV1, SessionViewV1, ThreadSummaryV1, WaitDeadlineV1 } from "./boundary.ts"
+import { BULK_LIMIT, MessageKind, MessagePriority, OperationCode, OperationError, ReceiptState, canonicalJson } from "@ttt/core"
+import type { BodyV1, BulkCursorV1, IdentityViewV1, MessageHeaderV1, MessageViewV1, PageKeyV1, ReceiptViewV1, RequestV1, RetainedResultV1, SessionViewV1, ThreadSummaryV1, WaitDeadlineV1 } from "@ttt/core"
+import { anyId, array, boolean, choice, digest, fail, messageId, nullable, optional, parseJson, parseObject, sequence, stamp, text, unique, uuid } from "@ttt/engine"
+import { actorRef, audit } from "./boundary.ts"
 import { bodyReferences } from "./views.ts"
 
 export function identityView(value: unknown): IdentityViewV1 {

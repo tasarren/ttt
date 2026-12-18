@@ -15,9 +15,11 @@ import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
 
 import { MailboxOperations, canonicalJson, openWriter } from "@ttt/board"
-import { DEFAULT_TMUX_OPTIONS, Tmux, createRunner } from "@ttt/tmux"
+import { ModuleRegistry } from "@ttt/core"
+import { ClosedPaneSweep } from "@ttt/daemon"
+import { createHarnessesModule } from "@ttt/harnesses"
+import { DEFAULT_TMUX_OPTIONS, Tmux, createRunner, createTmuxModule } from "@ttt/tmux"
 import type { TmuxOptions } from "@ttt/tmux"
-import { ClosedPaneSweep } from "../src/daemon/sweep.ts"
 import { ALICE, BOB, codexControlServer, connect, dispose, pids, released, seededHome, send, status, ttt } from "./fixtures/daemon.ts"
 
 const exec = promisify(execFile)
@@ -89,7 +91,10 @@ test("T5 sweep: a closed pane or agy chat with no mail due loses its binding; th
   const { tmux, a, b } = await twinServer("sweep")
   const writer = openWriter(join(home, "ttt.sqlite"))
   const mail = new MailboxOperations(writer, { configRevision: "a".repeat(64) })
-  const sweep = new ClosedPaneSweep(async(job) => mail.delivery(job, { clock: { bootId: "b", uptimeMs: 0, wallMs: Date.now() }, socket: "sweep", live: [] }), options, join(home, "presence"), 50)
+  const registry = new ModuleRegistry()
+  registry.add(createTmuxModule({ tmux: options }))
+  registry.add(createHarnessesModule({ antigravityPresenceDir: join(home, "presence") }))
+  const sweep = new ClosedPaneSweep(async(job) => mail.delivery(job, { clock: { bootId: "b", uptimeMs: 0, wallMs: Date.now() }, socket: "sweep", live: [] }), registry, 50)
   try {
     const db = new DatabaseSync(join(home, "ttt.sqlite"))
     for (const [who, kind, descriptor] of [[ALICE, "tmux", await seatOf(tmux, a)], [ALICE, "claude", "chat-a"], [BOB, "tmux", await seatOf(tmux, b)], [BOB, "antigravity", "g-live"]] as const) bind(db, who.teammateId, kind, descriptor)

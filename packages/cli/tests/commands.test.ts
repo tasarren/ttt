@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite"
 import { promisify } from "node:util"
 import { afterAll, test } from "vitest"
 
-import { MESSAGE_OPTIONS, parseCommandArgs, readMessagePayload, splitAtTerminator } from "../src/args.ts"
+import { MESSAGE_OPTIONS, parseCommandArgs, readMessagePayload, splitAtTerminator } from "@ttt/core"
 import { COMMAND_USAGE } from "../src/commands/usage.ts"
 import { dispose, seededHome, ttt as daemonTtt, tttAs } from "./fixtures/daemon.ts"
 

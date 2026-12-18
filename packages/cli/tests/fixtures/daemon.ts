@@ -13,8 +13,8 @@ import { promisify } from "node:util"
 import { openWriter } from "@ttt/board"
 import type { RequestV1 } from "@ttt/board"
 
-import { probeOwnership, socketPath } from "../../src/daemon/ownership.ts"
-import { wsFrame, wsFrames } from "../../src/daemon/wake.ts"
+import { probeOwnership, socketPath } from "@ttt/daemon"
+import { wsFrame, wsFrames } from "@ttt/harnesses"
 
 const exec = promisify(execFile)
 const BIN = new URL("../../src/ttt.ts", import.meta.url).pathname

@@ -3,22 +3,14 @@ import { existsSync } from "node:fs"
 import { readdir, readFile, rm } from "node:fs/promises"
 import { join as joinPath } from "node:path"
 
-import { CHAT_KINDS, NAME_RE, assertNewName, canonicalJson } from "@ttt/board"
-import type { ChatKind, RetainedResultV1 } from "@ttt/board"
-import { Tmux } from "@ttt/tmux"
+import { CHAT_KINDS, CliError, NAME_RE, assertNewName, canonicalJson, checkName, outsideMarker, parseCommandArgs, pickSession, usageError, wakePath } from "@ttt/core"
+import type { ChatKind, RetainedResultV1, Settings } from "@ttt/core"
+import { callerEnv, loadClientSettings } from "@ttt/daemon"
+import { opencodeFetch, saveAntigravityRoute, titleChat } from "@ttt/harnesses"
+import { Tmux, labelText } from "@ttt/tmux"
 
-import { parseCommandArgs } from "../args.ts"
-import { saveAntigravityRoute } from "../antigravity-route.ts"
-import { checkName, CliError, usageError } from "../cli-error.ts"
 import { directoryOf, placeholder, seatClaim, withBase } from "../context.ts"
 import type { Context } from "../context.ts"
-import { loadClientSettings } from "../daemon/start.ts"
-import { opencodeFetch } from "../daemon/wake.ts"
-import { titleChat } from "../chat-title.ts"
-import { labelPane } from "../pane-label.ts"
-import { pickSession } from "../session-name.ts"
-import { callerEnv, outsideMarker, wakePath } from "../settings.ts"
-import type { Settings } from "../settings.ts"
 import { dispatch } from "./messages.ts"
 
 const USAGE = `usage: ttt join [SESSION] [--name NAME] [--replace] [--harness ${CHAT_KINDS.join("|")}]`
@@ -91,7 +83,10 @@ export async function join(argv: string[], binPath: string): Promise<void> {
     if (chat.harness === "opencode" && route === null) process.stdout.write("no OpenCode service registration serves this chat; it gets no native wake\n")
     if (picked === undefined) return
     const title = await titleChat(settings, chat.harness, chat.chat, route, data.actor.teammate)
-    await labelPane(settings, tmux, { harness: chat.harness, teammate: data.actor.teammate, title, ended: false })
+    ctx.bus.emit("cli.chat.shown", {
+      ...(settings.currentPane === undefined ? {} : { paneId: settings.currentPane }),
+      label: labelText(chat.harness, data.actor.teammate, title),
+    })
   })
 }
 

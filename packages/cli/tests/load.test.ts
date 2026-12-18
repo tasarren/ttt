@@ -5,10 +5,13 @@ import { cpus, totalmem } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { test, vi } from "vitest"
-import { MailboxOperations, openWriter } from "@ttt/board"
-
-import { DaemonConnection } from "../src/client/connection.ts"
-import type { ApiCall, ApiOutcome } from "../src/client/connection.ts"
+import { MailboxOperations } from "@ttt/board"
+import { OperationError } from "@ttt/core"
+import type { QueryV1 } from "@ttt/core"
+import { socketPath } from "@ttt/daemon"
+import { connectDaemon } from "@ttt/daemon-client"
+import type { TttDaemonClient } from "@ttt/daemon-client"
+import { openWriter } from "@ttt/engine"
 import { dispose, pids, status, tempHome, ttt } from "./fixtures/daemon.ts"
 
 // ACC-35 (TASK-34): finite workload on the product schema. Run by `pnpm run check:load`, not `pnpm run check`.
@@ -56,13 +59,13 @@ test("ACC-35 history growth, unread backlog, twelve writers and a held reader ke
   const results: Record<string, unknown> = { host: { cpus: cpus().length, model: cpus()[0]?.model, memory: totalmem(), node: process.version } }
   let store = { incarnation: "", configRevision: "" }
   const head = () => ({ v: 1, inputVersion: 1, resultVersion: 1, requestId: randomUUID(), ...store, caller: { mode: "explicit" } })
-  const query = (op: string, input: object): ApiCall => ({ type: "query", query: { v: 1, queryVersion: 1, callId: randomUUID(), incarnation: store.incarnation, op, input } as never })
+  const query = (op: string, input: object): QueryV1 => ({ v: 1, queryVersion: 1, callId: randomUUID(), incarnation: store.incarnation, op, input } as never)
   const read = (actor = B!, max = 10, latest = false) => ({ ...head(), op: "read", input: { actor, max, latest, only: null, audit: null } })
   const message = (target: typeof B, body: string) => ({ ...head(), op: "send", input: { actor: A, targets: [target], body, subject: null, priority: "normal", replyExpected: false, replaceKey: null, ttlSeconds: null, audit: null } })
-  const start = async(): Promise<DaemonConnection> => {
+  const start = async(): Promise<TttDaemonClient> => {
     const started = status(await ttt(home, "daemon", "start"))
     store = { incarnation: started.application.incarnation ?? "", configRevision: started.configRevision }
-    return DaemonConnection.open(home)
+    return connectDaemon({ kind: "unix", socketPath: socketPath(home) })
   }
   const ro = (query: string): Record<string, unknown>[] => { const db = new DatabaseSync(path, { readOnly: true }); try { return db.prepare(query).all() } finally { db.close() } }
   const stats = (): unknown => ro("select name, sum(pgsize) bytes, sum(payload) payload from dbstat group by name order by bytes desc")
@@ -73,18 +76,18 @@ test("ACC-35 history growth, unread backlog, twelve writers and a held reader ke
       const ready = performance.now()
       const api = await start()
       const point = { startupMs: performance.now() - ready, file: await size(path), tables: stats(),
-        peek: await percentiles(20, () => api.call(query("peek", { actor: B, max: 10, latest: false, only: null, from: null, headersOnly: false, after: null }))),
-        inbox: await percentiles(20, () => api.call(query("inbox", { actor: B }))),
-        notices: await percentiles(20, () => api.call(query("notices", { bindings: BINDINGS, max: 100 }))),
-        read: await percentiles(2, () => api.call({ type: "execute", request: read(C) as never })),
+        peek: await percentiles(20, () => api.query(query("peek", { actor: B, max: 10, latest: false, only: null, from: null, headersOnly: false, after: null }))),
+        inbox: await percentiles(20, () => api.query(query("inbox", { actor: B }))),
+        notices: await percentiles(20, () => api.query(query("notices", { bindings: BINDINGS, max: 100 }))),
+        read: await percentiles(2, () => api.execute(read(C) as never)),
         daemonPeakKb: await Promise.all((await pids(home)).map(async(pid) => /VmHWM:\s+(\d+)/.exec(await readFile(`/proc/${String(pid)}/status`, "utf8").catch(() => ""))?.[1])) }
       for (const value of [point.peek, point.inbox, point.notices, point.read]) assert.ok(value.max < 5_000, "SPEC five-second response budget")
       if (replay === null) {
         const request = read(D, 5)
-        replay = { request, result: JSON.stringify(((await api.call({ type: "execute", request: request as never })) as Extract<ApiOutcome, { kind: "result" }>).result) }
+        replay = { request, result: JSON.stringify((await api.execute(request as never)).result) }
       }
       results[`${String(total)}+${String(unread)}`] = point
-      api.close()
+      await api.close()
       assert.equal((await ttt(home, "daemon", "stop")).code, 0)
     }
 
@@ -94,7 +97,7 @@ test("ACC-35 history growth, unread backlog, twelve writers and a held reader ke
     const writer = openWriter(join(home, "plans.sqlite"))
     const mail = new MailboxOperations(writer, { configRevision: store.configRevision })
     for (const [op, input] of [["notices", { bindings: BINDINGS, max: 100 }], ["inbox", { actor: B }]] as const) {
-      mail.query((query(op, input) as { query: object }).query, undefined, { clock: { bootId: "b", uptimeMs: 0, wallMs: Date.now() }, socket: "s", live: [] })
+      mail.query(query(op, input), undefined, { clock: { bootId: "b", uptimeMs: 0, wallMs: Date.now() }, socket: "s", live: [] })
     }
     mail.execute(read(B, 10, true))
     mail.execute({ ...head(), op: "ack-all", input: { actor: C, note: null, audit: null, previousRequestId: null } })
@@ -116,24 +119,28 @@ test("ACC-35 history growth, unread backlog, twelve writers and a held reader ke
     const held = new DatabaseSync(path, { readOnly: true })
     held.exec("begin; select count(*) from messages;")
     const walBefore = await size(`${path}-wal`)
-    const callers = await Promise.all(Array.from({ length: 12 }, () => DaemonConnection.open(home)))
+    const callers = await Promise.all(Array.from({ length: 12 }, () => connectDaemon({ kind: "unix", socketPath: socketPath(home) })))
     const outcomes = { committed: 0, busy: 0, other: [] as string[], latency: [] as number[] }
     await Promise.all(callers.map(async(caller, index) => {
       for (let i = 0; i < 25; i += 1) {
         const begin = performance.now()
-        const outcome = await caller.call({ type: "execute", request: message(index < 4 ? B : C, (index < 4 ? "x" : "y").repeat(index < 4 ? 1_000_000 : 500)) as never })
+        try {
+          await caller.execute(message(index < 4 ? B : C, (index < 4 ? "x" : "y").repeat(index < 4 ? 1_000_000 : 500)) as never)
+          outcomes.committed += 1
+        } catch(error) {
+          if (error instanceof OperationError && error.code === "BUSY") outcomes.busy += 1
+          else outcomes.other.push(error instanceof Error ? error.message : String(error))
+        }
         outcomes.latency.push(performance.now() - begin)
-        if (outcome.kind === "result" || (outcome.kind === "error" && outcome.code === "BUSY")) outcomes[outcome.kind === "result" ? "committed" : "busy"] += 1
-        else outcomes.other.push(outcome.kind)
       }
     }))
     const walHeld = await size(`${path}-wal`)
     held.close()
-    const twenty = async(): Promise<number> => { for (let i = 0; i < 20; i += 1) await api.call({ type: "execute", request: message(D, "after release") as never }); return size(`${path}-wal`) }
+    const twenty = async(): Promise<number> => { for (let i = 0; i < 20; i += 1) await api.execute(message(D, "after release") as never); return size(`${path}-wal`) }
     const [walReleased, walReused] = [await twenty(), await twenty()]
-    const big = await api.call({ type: "execute", request: read(B, 12, true) as never }) as Extract<ApiOutcome, { kind: "result" }>
+    const big = await api.execute(read(B, 12, true) as never)
     const selected = (big.result as { data: { items: unknown[]; remaining: number } }).data
-    const again = await api.call({ type: "execute", request: replay!.request as never }) as Extract<ApiOutcome, { kind: "result" }>
+    const again = await api.execute(replay!.request as never)
     for (const caller of callers) caller.close()
     api.close()
     assert.deepEqual([outcomes.other, outcomes.committed + outcomes.busy], [[], 300])

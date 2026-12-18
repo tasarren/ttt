@@ -1,17 +1,12 @@
-import { assertNewName, canonicalJson } from "@ttt/board"
+import { CliError, assertNewName, canonicalJson, checkName, errorMessage, parseCommandArgs, pickSession, usageError } from "@ttt/core"
+import type { RetainedResultV1 } from "@ttt/core"
+import { callerEnv, loadClientSettings } from "@ttt/daemon"
 import { Tmux } from "@ttt/tmux"
-import type { RetainedResultV1 } from "@ttt/board"
 
-import { parseCommandArgs } from "../args.ts"
-import { checkName, CliError, errorMessage, usageError } from "../cli-error.ts"
+import { directoryOf, nativeContext, registrationOf, withBase } from "../context.ts"
 import type { Context, Handler } from "../context.ts"
 import { actorInput, dispatch } from "./messages.ts"
-import { directoryOf, registrationOf, withBase } from "../context.ts"
 import { COMMAND_USAGE } from "./usage.ts"
-import { loadClientSettings } from "../daemon/start.ts"
-import { pickSession } from "../session-name.ts"
-import { callerEnv } from "../settings.ts"
-import { chatSession } from "../tmux-context.ts"
 
 const USAGE = COMMAND_USAGE["teammate"] ?? ""
 const LIST_OPTIONS = { session: { type: "string" }, all: { type: "boolean", default: false }, offline: { type: "boolean", default: false },
@@ -40,7 +35,7 @@ export async function listTeammates(argv: string[], binPath: string): Promise<vo
   return withBase(client, new Tmux(settings.tmux), binPath, async(ctx) => {
     const session = values.all ? null : values.session ?? await pickSession(undefined,
       settings.tmux.enabled ? await ctx.tmux.identity.detect(settings.currentPane).catch(() => undefined) : undefined,
-      await chatSession(client, ctx.tmux, binPath))
+      (await nativeContext(ctx))?.session)
     await list(ctx, session, values)
   })
 }

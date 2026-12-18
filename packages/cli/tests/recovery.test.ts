@@ -9,12 +9,10 @@ import { DatabaseSync } from "node:sqlite"
 import { Writable } from "node:stream"
 import { test, vi } from "vitest"
 
-import { canonicalJson } from "@ttt/board"
+import { canonicalJson } from "@ttt/core"
 import { setTimeout as sleep } from "node:timers/promises"
-import { retrySaved } from "../src/client/invoke.ts"
-import { RecoveryOutput } from "../src/client/output.ts"
-import { RecoveryStore } from "../src/client/recovery.ts"
-import { DaemonConnection } from "../src/client/connection.ts"
+import { socketPath } from "@ttt/daemon"
+import { RecoveryOutput, RecoveryStore, connectDaemon, invokeWithRecovery } from "@ttt/daemon-client"
 import { ALICE, BOB, connect, dispose, seededHome, send, status, ttt } from "./fixtures/daemon.ts"
 
 type Show = { local: { kind: string; reason?: string }; server: { kind: string; current?: string } }
@@ -36,11 +34,14 @@ test("saved envelopes survive lost output, list/show never dispatch, and retry r
 
     const store = { incarnation, configRevision: status(await ttt(home, "daemon", "start")).configRevision }
     const request = send(store, "\uFEFFsaved body")
-    const lost = await DaemonConnection.open(home)
+    const lost = await connectDaemon({ kind: "unix", socketPath: socketPath(home) })
     const closed = new RecoveryOutput(new Writable({ write(_chunk, _encoding, done) { done(new Error("stdout closed")) } }))
-    await assert.rejects(retrySaved({ store: recovery, connection: lost, output: closed, saved: await recovery.publish(request) }), /not delivered; recovery record retained/)
+    await assert.rejects(invokeWithRecovery({
+      client: lost, store: recovery, request, output: closed,
+      render: (reply) => `${JSON.stringify(reply)}\n`,
+    }), /stdout closed/)
     closed.close()
-    lost.close()
+    await lost.close()
     const path = join(home, "recovery", incarnation, `${request.requestId}.json`)
     assert.equal(await readFile(path, "utf8"), canonicalJson(request), "lost output keeps the exact canonical envelope")
     assert.equal((await stat(path)).mode & 0o777, 0o600)
@@ -103,11 +104,11 @@ test("ACC-24 waits: one live claimant, disconnect release, mutual-wait refusal, 
     assert.equal((await raw(rivals[2]!, "send", asking(ALICE, BOB)))["outcome"], "committed", "Bob's any-mail wait does not refuse")
     assert.equal((await raw(rivals[2]!, "read", { actor: BOB, max: 10, latest: false, only: null, audit: null }) as { result: { data: { items: unknown[] } } }).result.data.items.length, 2)
     for (const r of rivals) r.end()
-    const twice = await DaemonConnection.open(home)
-    const parked = twice.call({ type: "watch", timeoutMs: 200 })
-    assert.equal((await twice.call({ type: "watch", timeoutMs: 200 }) as { code?: string }).code, "INVALID_REQUEST", "a second parked watch is a settled error, not a broken connection")
-    assert.equal((await parked).kind, "wake")
-    twice.close()
+    const twice = await connectDaemon({ kind: "unix", socketPath: socketPath(home) })
+    const parked = twice.watch(200)
+    await assert.rejects(twice.watch(200), /INVALID_REQUEST/)
+    assert.equal(await parked, "timeout")
+    await twice.close()
     assert.equal(status(await ttt(home, "daemon", "status")).state, "ready", "the dropped watch left no stuck job")
 
   } finally { await dispose(home) }
@@ -124,7 +125,7 @@ test("a failed envelope publication dispatches nothing and keeps its staging evi
     caller: { mode: "explicit" }, op: "send", input: { actor: ALICE, targets: [BOB], body: "fault", subject: null,
       priority: "normal", replyExpected: false, replaceKey: null, ttlSeconds: null, audit: null } }
   // context.ts execute publishes before it dispatches, so a failed publication never reaches the daemon.
-  await assert.rejects(store.publish(request), /injected link/)
+  await assert.rejects(store.publish(request as never), /injected link/)
   const folder = join(home, "recovery", incarnation)
   const names = await readdir(folder)
   assert.equal(names.filter((name) => name.endsWith(".json")).length, 0, "no published claim")
