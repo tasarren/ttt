@@ -297,7 +297,7 @@ test("ACC-48/51 a chat ID decides the caller; join refuses a held name without -
     // TASK-50: a rename from the joined chat follows the pane teammate's live pane (window and stamp).
     assert.match(await run(inPane("s4"), "teammate", "rename", "Ay"), /renamed A to Ay/)
     assert.equal((await raw(socket, "display-message", "-p", "-t", pane, "#{window_name} #{@ttt_agent}")).trim(), "Ay Ay")
-    assert.match(await run(inPane("s3"), "teammate", "rename", "Cee"), /renamed claude-s3 to Cee.*\n# no live tmux pane to update\n$/)
+    assert.match(await run(inPane("s3"), "teammate", "rename", "Cee"), /renamed claude-s3 to Cee; claude-s3 stays reserved for you\n$/)
     assert.equal((await raw(socket, "display-message", "-p", "-t", pane, "#{window_name} #{@ttt_agent}")).trim(), "Ay Ay")
     // ACC-51: the chat ID decides inside the pane too; a plain shell gets TTT_CHAT.
     await run(inPane(""), "send", "Demo:Ann", "--", "for-ann")
@@ -342,12 +342,12 @@ test("T2/T3 session create, --tmux attach, join binding, rename, session and tea
     const joined = await tttEnv(home, { ...env, TMUX_PANE: pane, CLAUDE_CODE_SESSION_ID: "c1" }, "join", "--name", "Ann")
     assert.equal(joined.stdout, "joined as A:Ann\n", joined.stderr)
     assert.deepEqual(bound(), [{ name: "A", tmux: 1 }, { name: "Biz", tmux: 1 }])
-    // Rename: board session, then the bound tmux session by ID; a taken tmux name is refused first.
+    // 2B: board-only session rename refuses a conflicting board session name.
     const taken = await tttEnv(home, env, "session", "rename", "Biz", "A")
-    assert.deepEqual([taken.code, taken.stderr], [1, "ttt: tmux session already exists: A\n"])
+    assert.deepEqual([taken.code, taken.stderr], [1, "ttt: SESSION_CONFLICT\n"])
     assert.equal(await run("session", "rename", "Biz", "Shop"), "renamed session Biz to Shop\n")
     assert.match(await raw(socket, "list-sessions", "-F", "#{session_name}"), /^A\nShop\n$/)
-    assert.equal(await run("session", "list"), "NAME  TEAMMATES  TMUX\nA     1          yes\nShop  0          yes\n")
+    assert.equal(await run("session", "list"), "NAME  TEAMMATES\nA     1\nShop  0\n")
     // T3: a chat-only teammate, a live pane and a closed pane; --all and --json for another session too.
     const seat = async(window: string): Promise<string> => {
       const id = (await raw(socket, "new-window", "-d", "-t", "A:", "-n", window, "-P", "-F", "#{pane_id}", "dd of=/dev/null status=none")).trim()

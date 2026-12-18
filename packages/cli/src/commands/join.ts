@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
-import { readFile } from "node:fs/promises"
+import { readFile, rm } from "node:fs/promises"
 
 import { cliCommand } from "@ttt/cli-kit"
 import {
@@ -10,6 +10,7 @@ import {
   RuntimeBindingKind,
   assertNewName,
   checkName,
+  outsideMarker,
   pickSession,
   usageError,
 } from "@ttt/core"
@@ -72,7 +73,11 @@ async function join(ctx: CliContext, given: string | undefined, values: JoinOpti
     }
   }
 
-  const session = await pickSession(given, callerSession === undefined ? undefined : { session: callerSession, paneId: "" }, joined?.name)
+  const session = await pickSession(
+    given,
+    callerSession === undefined ? undefined : { session: callerSession, paneId: settings.currentPane ?? "" },
+    joined?.name,
+  )
   const teammate = values.name ?? defaultName(chat.harness, chat.chat)
   checkName(() => {
     assertNewName(session, "session name")
@@ -120,6 +125,7 @@ async function join(ctx: CliContext, given: string | undefined, values: JoinOpti
     throw error
   }
 
+  await rm(outsideMarker(settings.home, chat.harness, chat.chat), { force: true })
   ctx.bus.emit(CliEvent.ChatJoined, {
     actor: data.actor,
     bindingId: data.bindingId,

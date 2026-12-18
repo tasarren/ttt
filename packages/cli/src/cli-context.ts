@@ -153,7 +153,7 @@ export async function createCallerContext(registry: ModuleRegistry, binPath: str
     }
   }
   await closeContext(base)
-  throw new CliError(`${none} (no caller resolver matched; check tmux.enabled)`, 2)
+  throw new CliError(`${none} (tmux is disabled by tmux.enabled: false or missing on PATH)`, 2)
 }
 
 export async function nativeContext(base: CliContext): Promise<CliContext | null> {

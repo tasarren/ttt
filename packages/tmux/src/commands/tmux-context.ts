@@ -16,6 +16,8 @@ export interface TmuxVerbContext {
   records: RecordsClient
   /** Registers a pane this verb created as its own teammate (`register` operation, never retained). */
   register: (claim: RegistrationClaimV1) => Promise<void>
+  /** Binds a newly created tmux session to its board session (`session-create` operation, never retained). */
+  bindSession: (name: string, claim: RegistrationClaimV1) => Promise<string>
   tmux: Tmux
   /** `--session`, else the `pickSession` order down to the project name. */
   session: string
@@ -49,7 +51,26 @@ export async function createTmuxContext(ctx: CommandContext, sessionOverride: st
       op: "register", input: { actor: { sessionId: randomUUID(), teammateId: randomUUID() } },
       registration: { actor: claim, targets: [] } })
   }
-  return { settings: ctx.settings, records, register, tmux, session, self, binPath: ctx.binPath, version: TTT_VERSION }
+  const bindSession = async(name: string, claim: RegistrationClaimV1): Promise<string> => {
+    const status = await client.status()
+    if (status.application.kind !== "ready") throw new CliError("daemon store is not ready", 4)
+    const reply = await client.execute({
+      v: 1,
+      inputVersion: 1,
+      resultVersion: 1,
+      requestId: randomUUID(),
+      incarnation: status.application.incarnation,
+      configRevision: ctx.snapshot?.configRevision ?? status.configRevision,
+      caller: { mode: "explicit" },
+      op: "session-create",
+      input: { actor: { sessionId: randomUUID(), teammateId: randomUUID() }, name },
+      registration: { actor: claim, targets: [] },
+    })
+    const result = reply.result
+    if (result.op === "session-create") return result.data.session.name
+    return name
+  }
+  return { settings: ctx.settings, records, register, bindSession, tmux, session, self, binPath: ctx.binPath, version: TTT_VERSION }
 }
 
 /**

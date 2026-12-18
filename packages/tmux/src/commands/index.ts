@@ -1,5 +1,6 @@
 import { cliCommand, commandBody } from "@ttt/cli-kit"
 import type { CommandScope } from "@ttt/cli-kit"
+import { CliError, errorMessage } from "@ttt/core"
 import type { CommandContext } from "@ttt/core"
 import type { Command } from "commander"
 
@@ -16,7 +17,7 @@ import { restore } from "./restore.ts"
 import { save } from "./save.ts"
 import { wait } from "./screen.ts"
 import { createSession } from "./setup.ts"
-import { createTmuxContext } from "./tmux-context.ts"
+import { createTmuxContext, seatClaim } from "./tmux-context.ts"
 import type { TmuxVerbContext } from "./tmux-context.ts"
 import { tree } from "./tree.ts"
 import { press, type } from "./typing.ts"
@@ -84,14 +85,25 @@ export function buildTmuxCommand(scope: CommandScope): Command {
     .option("--around <pattern>")
     .option("--context <count>")
   verb("create-session", "usage: ttt tmux create-session NAME [--layout L] [--profile P] [--cwd DIR]",
-    (ctx, command) => {
+    async(ctx, command) => {
+      const name = String(command.args[0])
       const options = command.opts<{ layout?: string; profile?: string; cwd?: string }>()
-      return createSession(ctx, {
-        name: String(command.args[0]),
+      await createSession(ctx, {
+        name,
         ...(options.layout !== undefined ? { layout: options.layout } : {}),
         ...(options.profile !== undefined ? { profile: options.profile } : {}),
         ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
       })
+      try {
+        const pane = (await ctx.tmux.inventory.listAllPanes()).find((item) => item.session === name)
+        if (pane === undefined) throw new Error(`tmux session ${name} has no pane`)
+        const boundName = await ctx.bindSession(name, await seatClaim(ctx.tmux, pane.pane, name, "session"))
+        process.stdout.write(`session ${boundName} bound to tmux session ${name}\n`)
+      } catch(error) {
+        await ctx.tmux.sessions.kill(name).catch(() => undefined)
+        if (error instanceof CliError) throw error
+        throw new CliError(`tmux session ${name} removed: ${errorMessage(error)}`, 1)
+      }
     })
     .argument("<name>")
     .option("--layout <layout>")

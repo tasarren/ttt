@@ -180,9 +180,8 @@ function createTmuxBindingProvider(
 }
 
 /**
- * A caller with no chat ID: its registered tmux pane. Stamps its own pane internally without
- * needing `cli.seat.claimed`. The stamped name, else a naming default with no routing meaning:
- * the window name when no live agent in the session holds it, else `WINDOW-N`.
+ * A caller with no chat ID: its registered tmux pane. Does NOT stamp `@ttt_agent` eagerly — a refused command
+ * must never stamp the seat. Stamping happens only once a claim commits (`CliEvent.CommandFinished` when `claimed`).
  */
 const callerResolver: CallerResolver = async(env, ctx) => {
   if (env.currentPane === undefined) return null
@@ -197,8 +196,8 @@ const callerResolver: CallerResolver = async(env, ctx) => {
     .get({ scope: OptionScope.Pane, target: detected.paneId, key: UserOption.Agent })
     .catch(() => undefined)
   let resolvedName = stamped
-  const allPanes = await tmux.inventory.listAllPanes().catch(() => [])
   if (resolvedName === undefined) {
+    const allPanes = await tmux.inventory.listAllPanes().catch(() => [])
     const takenNames = new Set(
       allPanes
         .filter((pane) => pane.session === detected.session)
@@ -207,7 +206,6 @@ const callerResolver: CallerResolver = async(env, ctx) => {
     resolvedName = takenNames.has(detected.windowName)
       ? generateSeatName(detected.windowName, takenNames)
       : detected.windowName
-    await tmux.panes.stamp(detected.paneId, allPanes, { agent: resolvedName }).catch(() => undefined)
   }
   return {
     session: detected.session,
@@ -227,6 +225,7 @@ function registerCliSubscribers(bus: EventBus<CliEventMap>, ctx: CommandContext)
   const subscribers = new TmuxCliSubscribers(tmux, ctx.settings, {
     timing: ctx.settings.tmux,
     badges: ctx.settings.tmux.badges,
+    context: ctx,
   })
   subscribers.register(bus)
 }

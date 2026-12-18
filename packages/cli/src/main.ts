@@ -151,7 +151,7 @@ export class TttApp {
 
   private program(): Command {
     const scopes: CliScopes = { caller: (run) => this.callerScope(run), base: (run) => this.baseScope(run) }
-    const standalone: CommandScope = (run) => run(this.standaloneContext())
+    const standalone: CommandScope = (run) => this.standaloneScope(run)
     const program = cliCommand("ttt", USAGE)
       .version(TTT_VERSION, "--version")
       .helpCommand(false)
@@ -252,10 +252,11 @@ export class TttApp {
     })
   }
 
-  /** Lazy standalone context for admin/setup/hook commands: never opens a daemon connection eagerly. */
-  private standaloneContext(): CommandContext {
+  /** Lazy standalone scope for admin/setup/hook commands: opens a daemon connection only when `ctx.connect()` is called. */
+  private async standaloneScope(run: (ctx: CommandContext) => Promise<void>): Promise<void> {
     const env = callerEnv()
-    return {
+    let opened: CliContext | undefined
+    const ctx: CommandContext = {
       settings: { ...defaultRuntimeSettings(), ...env },
       snapshot: null,
       binPath: this.binPath,
@@ -270,6 +271,61 @@ export class TttApp {
       stdout: process.stdout,
       stderr: process.stderr,
       stdin: process.stdin,
+      connect: async() => {
+        if (opened !== undefined) return
+        const client = await loadClientSettings(env, this.binPath)
+        const registry = await this.buildRegistry(client.settings, env)
+        const base: CliContext = {
+          settings: client.settings,
+          snapshot: { configRevision: client.configRevision, instanceId: client.instanceId },
+          binPath: this.binPath,
+          session: "",
+          senderName: "",
+          via: "standalone",
+          claim: null,
+          actor: null,
+          api: null,
+          client: null,
+          records: null,
+          directory: null,
+          claimed: false,
+          bus: ctx.bus,
+          registry,
+          stdout: ctx.stdout,
+          stderr: ctx.stderr,
+          stdin: ctx.stdin,
+        }
+        registry.registerCliSubscribers(ctx.bus, base)
+        await openApi(base)
+        if (env.chats.length === 0 && env.currentPane !== undefined) {
+          for (const resolver of registry.callerResolvers()) {
+            const resolved = await resolver(env, base).catch(() => null)
+            if (resolved !== null) {
+              base.session = resolved.session
+              base.senderName = resolved.senderName
+              base.via = resolved.via
+              base.claim = resolved.claim
+              base.actor = resolved.actor
+              break
+            }
+          }
+        }
+        opened = base
+        ctx.settings = base.settings
+        ctx.snapshot = base.snapshot
+        ctx.session = base.session
+        ctx.senderName = base.senderName
+        ctx.claim = base.claim
+        ctx.actor = base.actor
+        ctx.client = base.client
+        ctx.records = base.records
+      },
+    }
+    try {
+      await run(ctx)
+      await ctx.bus.flush()
+    } finally {
+      if (opened !== undefined) await closeContext(opened)
     }
   }
 

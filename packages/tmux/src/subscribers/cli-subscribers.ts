@@ -1,5 +1,5 @@
 import { CliEvent, errorMessage, RuntimeBindingKind } from "@ttt/core"
-import type { CallerEnv, CliEventMap, TmuxEvidenceV1, TmuxTimingOptions } from "@ttt/core"
+import type { CallerEnv, CliEventMap, CommandContext, TmuxEvidenceV1, TmuxTimingOptions } from "@ttt/core"
 import type { EventBus } from "@ttt/events"
 
 import { OptionScope, UserOption } from "../options.ts"
@@ -33,12 +33,18 @@ export class TmuxCliSubscribers {
   private readonly env: CallerEnv
   private readonly timing: TmuxTimingOptions
   private readonly badges: boolean
+  private readonly context: CommandContext | undefined
 
-  constructor(tmux: Tmux, env: CallerEnv, options: { timing: TmuxTimingOptions; badges?: boolean }) {
+  constructor(
+    tmux: Tmux,
+    env: CallerEnv,
+    options: { timing: TmuxTimingOptions; badges?: boolean; context?: CommandContext },
+  ) {
     this.tmux = tmux
     this.env = env
     this.timing = options.timing
     this.badges = options.badges ?? true
+    this.context = options.context
   }
 
   register(bus: EventBus<CliEventMap>): void {
@@ -61,8 +67,8 @@ export class TmuxCliSubscribers {
       const currentAgent = await this.tmux.options
         .get({ scope: OptionScope.Pane, target: currentPane, key: UserOption.Agent })
         .catch(() => undefined)
-      if (currentAgent !== undefined && currentAgent !== payload.teammate) return
-      const formattedLabel = labelText(payload.kind, payload.teammate, payload.title)
+      if (currentAgent !== undefined && payload.teammate !== "" && currentAgent !== payload.teammate) return
+      const formattedLabel = payload.teammate === "" ? "" : labelText(payload.kind, payload.teammate, payload.title)
       await this.tmux.panes.label(currentPane, formattedLabel === "" ? null : formattedLabel).catch(() => undefined)
     })
 
@@ -76,6 +82,10 @@ export class TmuxCliSubscribers {
       const allPanes = await this.tmux.inventory.listAllPanes().catch(() => null)
       if (allPanes === null) return
       await this.tmux.panes.stamp(currentPane, allPanes, { agent: payload.actor.teammate }).catch(() => undefined)
+      const ownPane = allPanes.find((pane) => pane.pane === currentPane)
+      if (ownPane !== undefined && ownPane.window === payload.previousName) {
+        await this.tmux.windows.rename(ownPane.windowId, payload.actor.teammate).catch(() => undefined)
+      }
     })
 
     bus.on(CliEvent.TeammateLeft, async({ payload }) => {
@@ -94,6 +104,12 @@ export class TmuxCliSubscribers {
     })
 
     bus.on(CliEvent.CommandFinished, async({ payload }) => {
+      if (this.context?.claimed === true && this.context.senderName !== "" && isPaneId(this.env.currentPane)) {
+        const allPanes = await this.tmux.inventory.listAllPanes().catch(() => null)
+        if (allPanes !== null) {
+          await this.tmux.panes.stamp(this.env.currentPane, allPanes, { agent: this.context.senderName }).catch(() => undefined)
+        }
+      }
       if (!payload.mutating || !this.badges || payload.directory === undefined || payload.session === "") return
       await this.syncBadges(payload.session, payload.directory).catch(async(error: unknown) => {
         // No tmux session for this board session (chat outside tmux): nothing to badge, nothing to report.

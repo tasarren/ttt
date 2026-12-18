@@ -8,8 +8,6 @@ import {
   assertName,
   canonicalJson,
   checkName,
-  parseHarnesses,
-  shippedHarnesses,
 } from "@ttt/core"
 import type {
   ConfigSectionParser,
@@ -107,6 +105,8 @@ const SerializedHarnessSchema = z.strictObject({
   note: z.string().optional(),
 })
 
+const EMPTY_HARNESS_SETTINGS: HarnessSettings = { declared: {}, source: "shipped" }
+
 export function defaultRuntimeSettings(): RuntimeSettings {
   return {
     readMax: 10,
@@ -114,7 +114,7 @@ export function defaultRuntimeSettings(): RuntimeSettings {
     wait: { seconds: 120, maxSeconds: 300, maxIdle: 5 },
     capture: { lines: 40, maxLines: 500 },
     tmux: { ...DEFAULT_TMUX_TIMING, enabled: "auto", badges: true },
-    harnesses: shippedHarnesses(),
+    harnesses: EMPTY_HARNESS_SETTINGS,
     wake: { enabled: true, warnSeconds: 300 },
   }
 }
@@ -409,6 +409,33 @@ function parseIntSetting(value: unknown, file: string, path: string, fallback: n
   return value
 }
 
+function toRegExp(value: unknown): RegExp {
+  if (value instanceof RegExp) return value
+  const pattern = value as { source: string; flags: string }
+  return new RegExp(pattern.source, pattern.flags)
+}
+
+function hydrateHarnessSlice(raw: unknown): HarnessSettings {
+  if (!isHarnessSettings(raw)) return EMPTY_HARNESS_SETTINGS
+  const declared: Record<string, ResolvedHarness> = {}
+  for (const [name, entry] of Object.entries(raw.declared)) {
+    const ready = toRegExp(entry.ready)
+    const limited = entry.limited === undefined ? undefined : toRegExp(entry.limited)
+    declared[name] = {
+      name: entry.name,
+      bin: entry.bin,
+      ready,
+      ...(limited === undefined ? {} : { limited }),
+      ...(entry.note === undefined ? {} : { note: entry.note }),
+    }
+  }
+  return {
+    declared,
+    ...(raw.defaultName === undefined ? {} : { defaultName: raw.defaultName }),
+    source: raw.source,
+  }
+}
+
 function isHarnessSettings(value: unknown): value is HarnessSettings {
   return typeof value === "object" && value !== null && "declared" in value && "source" in value
 }
@@ -450,9 +477,9 @@ export function applySettings(
     ? parseTmuxSection(moduleSlices["tmux"], defaults.tmux, file, 2)
     : parseTmuxSection(root["tmux"], defaults.tmux, file, 2)
 
-  const harnesses = isHarnessSettings(moduleSlices["harnesses"])
-    ? moduleSlices["harnesses"]
-    : parseHarnesses(root["harnesses"], file)
+  const harnesses = moduleSlices["harnesses"] !== undefined
+    ? hydrateHarnessSlice(moduleSlices["harnesses"])
+    : defaults.harnesses
 
   const remote = parseRemoteSection(root["remote"], file, 2)
   const settings: RuntimeSettings = {

@@ -9,9 +9,11 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { test } from "vitest"
 
 import { ModuleRegistry } from "@ttt/core"
+import type { ConfigSectionParser } from "@ttt/core"
 import { DaemonConfig, HomeOwnership, ROOT_KEYS, SECTION_KEYS, callerEnv, defaultRuntimeSettings, loadClientSettings, socketPath } from "@ttt/daemon"
 import { RecoveryStore, connectDaemon } from "@ttt/daemon-client"
-import { ENTRY_KEYS } from "@ttt/harnesses"
+import { ENTRY_KEYS, parseHarnessesJson } from "@ttt/harnesses"
+import { parseTmuxConfig } from "@ttt/tmux"
 import { createBaseContext, openApi } from "../src/cli-context.ts"
 import { connect, dispose, pids, released, seededHome, send, status, tempHome, ttt, tttEnv, ALICE, BOB } from "./fixtures/daemon.ts"
 
@@ -358,18 +360,22 @@ test("config.schema.json names every setting the parser knows, with its defaults
   }
   const home = await tempHome()
   try {
+    const parsers = new Map<string, ConfigSectionParser>([
+      ["tmux", parseTmuxConfig],
+      ["harnesses", parseHarnessesJson],
+    ])
     await writeFile(join(home, "config.jsonc"), JSON.stringify({ $schema: "https://example.invalid/config.schema.json", notifySeconds: 3, readMax: 7 }))
-    const loaded = await DaemonConfig.load(home)
+    const loaded = await DaemonConfig.load(home, parsers)
     assert.deepEqual([loaded.settings.readMax, loaded.deprecated], [7, ["notifySeconds"]])
     assert.equal(loaded.settings.harnesses.source, "shipped")
     assert.deepEqual(Object.keys(loaded.settings.harnesses.declared).sort(), ["claude", "codex", "opencode", "opencode2"])
 
     await writeFile(join(home, "config.jsonc"), JSON.stringify({ harnesses: { opencode2: { default: true } } }))
-    const presetLoaded = await DaemonConfig.load(home)
+    const presetLoaded = await DaemonConfig.load(home, parsers)
     assert.equal(presetLoaded.settings.harnesses.defaultName, "opencode2")
     const oc2 = presetLoaded.settings.harnesses.declared["opencode2"]
     assert.ok(oc2 !== undefined)
     assert.equal(oc2.bin, "opencode2")
-    assert.equal(oc2.ready.source, "Ask anything\\u2026")
+    assert.equal(oc2.ready.source, "Ask anything\u2026")
   } finally { await rm(home, { recursive: true, force: true }) }
 })

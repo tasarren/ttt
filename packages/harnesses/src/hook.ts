@@ -57,7 +57,7 @@ interface ParsedHookInput {
   sessionTitle?: unknown
 }
 
-const PLACEHOLDER_ACTOR: ActorRef = { sessionId: "", teammateId: "" }
+const placeholderActor = (): ActorRef => ({ sessionId: randomUUID(), teammateId: randomUUID() })
 
 /**
  * Owns the `ttt hook` `CommandDef` migrated from `packages/cli/src/commands/hook.ts`.
@@ -67,6 +67,7 @@ const PLACEHOLDER_ACTOR: ActorRef = { sessionId: "", teammateId: "" }
 export class HookRunner {
   private readonly registry: HarnessRegistry
   private readonly claude: ClaudeHarness
+  private readonly metadata = new WeakMap<NonNullable<CommandContext["client"]>, Promise<{ incarnation: string; configRevision: string }>>()
 
   constructor(registry: HarnessRegistry, claude: ClaudeHarness) {
     this.registry = registry
@@ -181,6 +182,25 @@ export class HookRunner {
     return true
   }
 
+  private async liveMeta(ctx: CommandContext): Promise<{ incarnation: string; configRevision: string }> {
+    const client = ctx.client
+    if (client === null) throw new Error("daemon client unavailable")
+    let pending = this.metadata.get(client)
+    if (pending === undefined) {
+      pending = client.status().then((status) => {
+        if (status.application.kind !== "ready") {
+          throw new Error(`daemon application unavailable: ${status.application.code}`)
+        }
+        return {
+          incarnation: status.application.incarnation,
+          configRevision: ctx.snapshot?.configRevision ?? status.configRevision,
+        }
+      })
+      this.metadata.set(client, pending)
+    }
+    return pending
+  }
+
   private async queryStore<T>(
     ctx: CommandContext,
     query:
@@ -189,37 +209,39 @@ export class HookRunner {
       | { op: "last-chat"; input: { kind: ChatKind; descriptor: string } },
   ): Promise<T> {
     if (ctx.client === null) throw new Error("daemon client unavailable")
+    const meta = await this.liveMeta(ctx)
     const observed: ObservedResultV1 = await ctx.client.query({
       v: 1,
       queryVersion: 1,
-      callId: `hook-${randomUUID()}`,
-      incarnation: "",
+      callId: randomUUID(),
+      incarnation: meta.incarnation,
       ...query,
     })
     return observed.data as T
   }
 
-  private async execute(ctx: CommandContext, request: RequestV1): Promise<{ result: RetainedResultV1; bodies: Map<string, Buffer> }> {
+  private async execute(
+    ctx: CommandContext,
+    payload: Omit<RequestV1, "v" | "inputVersion" | "resultVersion" | "requestId" | "incarnation" | "configRevision" | "caller">,
+  ): Promise<{ result: RetainedResultV1; bodies: Map<string, Buffer> }> {
     if (ctx.client === null) throw new Error("daemon client unavailable")
+    const meta = await this.liveMeta(ctx)
+    const request = {
+      v: 1,
+      inputVersion: 1,
+      resultVersion: 1,
+      requestId: randomUUID(),
+      incarnation: meta.incarnation,
+      configRevision: meta.configRevision,
+      caller: { mode: "explicit" },
+      ...payload,
+    } as RequestV1
     const bodies = new Map<string, Buffer>()
     const reply = await ctx.client.execute(request, (messageId, bytes) => {
       const previous = bodies.get(messageId)
       bodies.set(messageId, previous === undefined ? bytes : Buffer.concat([previous, bytes]))
     })
     return { result: reply.result, bodies }
-  }
-
-  private makeRequest(ctx: CommandContext, payload: Omit<RequestV1, "v" | "inputVersion" | "resultVersion" | "requestId" | "incarnation" | "configRevision" | "caller">): RequestV1 {
-    return {
-      v: 1,
-      inputVersion: 1,
-      resultVersion: 1,
-      requestId: `hook-${randomUUID()}`,
-      incarnation: "",
-      configRevision: ctx.snapshot?.configRevision ?? "",
-      caller: { mode: "explicit" },
-      ...payload,
-    } as RequestV1
   }
 
   private async notice(
@@ -239,9 +261,7 @@ export class HookRunner {
     let directory = await this.queryStore<DirectoryDataV1>(ctx, { op: "directory", input: { session: null } })
     let binding = chat !== ""
       ? directory.bindings.find((item) => item.kind === harness && item.descriptor === chat)
-      : ctx.actor === null
-        ? undefined
-        : directory.bindings.find((item) => item.teammateId === ctx.actor?.teammateId && item.kind === "tmux")
+      : this.findTmuxBinding(directory, ctx)
 
     if (binding === undefined && rejoin && outside !== "" && (CHAT_KINDS as readonly string[]).includes(harness)) {
       if (await this.resumeChat(ctx, harness, chat) === null) {
@@ -277,16 +297,33 @@ export class HookRunner {
     return mail + warningsText
   }
 
+  private findTmuxBinding(directory: DirectoryDataV1, ctx: CommandContext): DirectoryDataV1["bindings"][number] | undefined {
+    let teammateId = ctx.actor?.teammateId
+    if (teammateId === undefined) {
+      const sessionName = (ctx.claim?.session ?? ctx.session).toLowerCase()
+      const teammateName = (ctx.claim?.teammate ?? ctx.senderName).toLowerCase()
+      if (sessionName !== "" && teammateName !== "") {
+        const session = directory.sessions.find((item) => item.key === sessionName)
+        const teammate = session === undefined
+          ? undefined
+          : directory.teammates.find((item) => item.sessionId === session.id && item.key === teammateName)
+        teammateId = teammate?.id
+      }
+    }
+    if (teammateId === undefined) return undefined
+    return directory.bindings.find((item) => item.teammateId === teammateId && item.kind === "tmux")
+  }
+
   private async loadWarnings(ctx: CommandContext, actor: ActorRef, bindingId: string, maxBytes: number): Promise<string> {
     if (!ctx.settings.wake.enabled || maxBytes <= 0) return ""
-    const executed = await this.execute(ctx, this.makeRequest(ctx, {
+    const executed = await this.execute(ctx, {
       op: "warnings",
       input: { actor, warnSeconds: ctx.settings.wake.warnSeconds, bindingId, maxBytes },
-    }))
+    })
     const data = (executed.result as Extract<RetainedResultV1, { op: "warnings" }>).data
     if (data.warnings.length === 0) return ""
     return data.warnings
-      .map((warning) => `ttt: wake failed for ${warning.recipient.session}:${warning.recipient.teammate} (${warning.messageId})\n`)
+      .map((warning) => `ttt: could not wake ${warning.recipient.teammate} for ${warning.messageId}; it waits for ${warning.recipient.teammate}'s next prompt\n`)
       .join("")
   }
 
@@ -301,10 +338,10 @@ export class HookRunner {
     if (teammate === undefined || session === undefined) return ""
 
     const actor: ActorRef = { sessionId: session.id, teammateId: teammate.id }
-    const executed = await this.execute(ctx, this.makeRequest(ctx, {
+    const executed = await this.execute(ctx, {
       op: "read",
       input: { actor, max: 1000, latest: false, only: null, audit: null },
-    }))
+    })
     const data = (executed.result as Extract<RetainedResultV1, { op: "read" }>).data
     if (data.items.length === 0) return ""
     return `${formatWakeBatch(data.items.map((item) => item.message), executed.bodies, session.name, data.remaining)}\n`
@@ -352,10 +389,10 @@ export class HookRunner {
       const binding = directory.bindings.find((item) => item.kind === harness && item.descriptor === chat)
       const held = directory.teammates.find((item) => item.id === binding?.teammateId)
       if (held !== undefined) {
-        await this.execute(ctx, this.makeRequest(ctx, {
+        await this.execute(ctx, {
           op: "leave",
           input: { actor: { sessionId: held.sessionId, teammateId: held.id }, handoff: null, chat },
-        }))
+        })
       }
     }
 
@@ -380,10 +417,10 @@ export class HookRunner {
     const route = await this.registry.discoverRoute(harness, ctx.settings, chat)
     const bootId = await readFile("/proc/sys/kernel/random/boot_id", "utf8").then((id) => id.trim(), () => null)
     try {
-      const executed = await this.execute(ctx, this.makeRequest(ctx, {
+      const executed = await this.execute(ctx, {
         op: "join",
         input: {
-          actor: PLACEHOLDER_ACTOR,
+          actor: placeholderActor(),
           session: last.teammate.session,
           teammate: last.teammate.teammate,
           harness,
@@ -392,7 +429,7 @@ export class HookRunner {
           route: route === null ? null : canonicalJson(route),
           bootId,
         },
-      }))
+      })
       return (executed.result as Extract<RetainedResultV1, { op: "join" }>).data.actor
     } catch {
       return null

@@ -110,7 +110,7 @@ test("identity follows TMUX_PANE, never ancestry; a second pane is its own seat;
   assert.match(await ttt("B", "read"), /^T\d{8}-\d+ · A-2 T\d{8}-\d+\.1 · [^]*pane probe/)
   await ttt("B", "send", "A-2", "--", "second seat probe")
   await shows(second, "ttt: 1 new from B(1);")
-  assert.equal(await ttt("A-2", "whoami"), `session: work\nname: A-2\nwindow: A\npane: ${second}`)
+  assert.equal(await ttt("A-2", "whoami"), "session: work\nname: A-2")
   const wide = await ttt("B", "send", "--all", "--no-reply", "--", "all hands")
   assert.match(wide, /-> A, A-2$/)
   // A window with no registered agent is not a target: no first-pane stand-in.
