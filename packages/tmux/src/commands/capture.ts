@@ -1,4 +1,5 @@
-import { CliError, boundedInt, usageError } from "@ttt/core"
+import { boundedInt } from "@ttt/cli-kit"
+import { CliError, usageError } from "@ttt/core"
 
 import { resolveAgent } from "../index.ts"
 import type { TmuxVerbContext } from "./tmux-context.ts"

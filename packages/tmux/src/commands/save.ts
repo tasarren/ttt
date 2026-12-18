@@ -5,7 +5,7 @@ import { promisify } from "node:util"
 import type { TreePane, TreeWindow } from "../index.ts"
 
 import { parseSessionRecordText } from "@ttt/core"
-import { layoutRecord, serializeLayout } from "../layout.ts"
+import { LayoutCodec } from "../layout.ts"
 import type { Layout, LayoutPane, LayoutWindow } from "../layout.ts"
 import type { HarnessSettings } from "@ttt/core"
 import type { TmuxVerbContext } from "./tmux-context.ts"
@@ -38,8 +38,9 @@ export async function save(ctx: TmuxVerbContext, name: string, options: { force?
     }))
     windows.push({ name: window.name, ...(panes.length > 1 ? { layout: geometry } : {}), panes })
   }
-  const text = serializeLayout({ ...layout, windows })
-  const saved = await ctx.records.saveLayout(name, layoutRecord(text, `layout ${name}`), options.force === true)
+  const codec = new LayoutCodec()
+  const text = codec.serialize({ ...layout, windows })
+  const saved = await ctx.records.saveLayout(name, codec.toRecord(text, `layout ${name}`), options.force === true)
   process.stdout.write(`saved ${windows.length} window${windows.length === 1 ? "" : "s"} to layout ${name} (revision ${String(saved.revision)})\n`)
   if (guessed > 0) process.stdout.write(`ttt: ${guessed} pane${guessed === 1 ? "" : "s"} had no @ttt_command; saved the process name with "source": "process", check them before restoring.\n`)
 }

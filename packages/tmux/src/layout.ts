@@ -76,19 +76,52 @@ export interface LayoutRecord {
   sourceSession?: string
 }
 
-/** Validate JSONC text and keep it byte-exact while deriving the canonical model. */
-export function layoutRecord(text: string, file: string): LayoutRecord {
-  const layout = parseLayout(text, file)
-  return {
-    version: 1,
-    content: text,
-    data: canonicalJson(layout),
-    ...(layout.session === undefined ? {} : { sourceSession: layout.session }),
+/** Cohesive codec for parsing, validating, recording, and serializing JSONC tmux layouts. */
+export class LayoutCodec {
+  /** Validate JSONC text and keep it byte-exact while deriving the canonical model. */
+  toRecord(text: string, file: string): LayoutRecord {
+    const layout = this.parse(text, file)
+    return {
+      version: 1,
+      content: text,
+      data: canonicalJson(layout),
+      ...(layout.session === undefined ? {} : { sourceSession: layout.session }),
+    }
   }
-}
 
-export function serializeLayout(layout: Layout): string {
-  return `${JSON.stringify(layout, null, 2)}\n`
+  serialize(layout: Layout): string {
+    return `${JSON.stringify(layout, null, 2)}\n`
+  }
+
+  /** Strict: unknown keys, wrong types, duplicate window names, and pane/cell mismatches are exit-2 errors naming the path. */
+  parse(text: string, file: string): Layout {
+    const errors: ParseError[] = []
+    const rawLayout: unknown = parse(text, errors, { allowTrailingComma: true })
+    if (errors[0]) throw new CliError(`${file}: ${printParseErrorCode(errors[0].error)} at offset ${errors[0].offset}`, 2)
+
+    const parsedRoot = LayoutRootSchema.safeParse(rawLayout)
+    if (!parsedRoot.success) {
+      throwLayoutSchemaError(parsedRoot.error, file, "layout")
+    }
+
+    const root = parsedRoot.data
+    const windows = root.windows.map((rawWindow, index) => parseWindow(rawWindow, file, `windows[${index}]`))
+    const seenWindowNames = new Set<string>()
+    for (const windowEntry of windows) {
+      if (seenWindowNames.has(windowEntry.name)) {
+        throw new CliError(`${file}: window name ${windowEntry.name} appears twice`, 2)
+      }
+      seenWindowNames.add(windowEntry.name)
+    }
+
+    return {
+      version: 1,
+      ...(root.session !== undefined ? { session: root.session } : {}),
+      ...(root.cwd !== undefined ? { cwd: expandHome(root.cwd) } : {}),
+      profile: root.profile ?? "agents",
+      windows,
+    }
+  }
 }
 
 /** Publish exact saved/imported text to a user path; refuse an existing destination without `force`. */
@@ -134,36 +167,6 @@ function throwLayoutSchemaError(error: z.ZodError, file: string, sectionPath: st
   if (field === "agent") throw new CliError(`${file}: ${sectionPath}.agent must be true, false, or an agent name`, 2)
   if (field === "source") throw new CliError(`${file}: ${sectionPath}.source may only be "process" or "tree"`, 2)
   throw new CliError(`${file}: ${sectionPath}.${field} must be a non-empty string`, 2)
-}
-
-/** Strict: unknown keys, wrong types, duplicate window names, and pane/cell mismatches are exit-2 errors naming the path. */
-export function parseLayout(text: string, file: string): Layout {
-  const errors: ParseError[] = []
-  const rawLayout: unknown = parse(text, errors, { allowTrailingComma: true })
-  if (errors[0]) throw new CliError(`${file}: ${printParseErrorCode(errors[0].error)} at offset ${errors[0].offset}`, 2)
-
-  const parsedRoot = LayoutRootSchema.safeParse(rawLayout)
-  if (!parsedRoot.success) {
-    throwLayoutSchemaError(parsedRoot.error, file, "layout")
-  }
-
-  const root = parsedRoot.data
-  const windows = root.windows.map((rawWindow, index) => parseWindow(rawWindow, file, `windows[${index}]`))
-  const seenWindowNames = new Set<string>()
-  for (const windowEntry of windows) {
-    if (seenWindowNames.has(windowEntry.name)) {
-      throw new CliError(`${file}: window name ${windowEntry.name} appears twice`, 2)
-    }
-    seenWindowNames.add(windowEntry.name)
-  }
-
-  return {
-    version: 1,
-    ...(root.session !== undefined ? { session: root.session } : {}),
-    ...(root.cwd !== undefined ? { cwd: expandHome(root.cwd) } : {}),
-    profile: root.profile ?? "agents",
-    windows,
-  }
 }
 
 function parseWindow(rawWindow: unknown, file: string, windowPath: string): LayoutWindow {

@@ -1,6 +1,7 @@
 import { WaitOutcome } from "../index.ts"
 
-import { boundedInt, CliError, errorMessage, usageError } from "@ttt/core"
+import { boundedInt } from "@ttt/cli-kit"
+import { CliError, errorMessage, usageError } from "@ttt/core"
 import type { TmuxVerbContext } from "./tmux-context.ts"
 import { resolvePaneTarget } from "./target.ts"
 

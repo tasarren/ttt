@@ -1,7 +1,8 @@
 import { SplitDirection, WaitOutcome } from "../index.ts"
 import type { LivePane } from "../index.ts"
 
-import { boundedInt, CliError, errorMessage, usageError } from "@ttt/core"
+import { boundedInt } from "@ttt/cli-kit"
+import { CliError, errorMessage, usageError } from "@ttt/core"
 import type { HarnessSettings, ResolvedHarness } from "@ttt/core"
 import { seatClaim } from "./tmux-context.ts"
 import type { TmuxVerbContext } from "./tmux-context.ts"

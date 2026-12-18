@@ -1,7 +1,7 @@
 import { basename } from "node:path"
 
 import { CliError, usageError } from "@ttt/core"
-import { layoutRecord, writeExportedText } from "../layout.ts"
+import { LayoutCodec, writeExportedText } from "../layout.ts"
 import type { TmuxVerbContext } from "./tmux-context.ts"
 import { readTransferFile } from "./transfer.ts"
 
@@ -23,7 +23,7 @@ export async function listLayouts(ctx: TmuxVerbContext, options: { json?: boolea
 /** `ttt tmux layout import`: validates the JSONC file and stores its exact bytes under NAME (default: the file stem). */
 export async function importLayout(ctx: TmuxVerbContext, path: string, options: { name?: string; force?: boolean }): Promise<void> {
   const text = await readTransferFile(path)
-  const record = layoutRecord(text, path)
+  const record = new LayoutCodec().toRecord(text, path)
   const name = options.name ?? basename(path).replace(/\.jsonc?$/, "")
   if (name === "" || name === basename(path)) throw usageError("use --name NAME for a file without a .jsonc extension")
   const saved = await ctx.records.saveLayout(name, record, options.force === true)

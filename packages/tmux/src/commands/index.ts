@@ -1,5 +1,6 @@
-import { cliCommand, commandBody } from "@ttt/core"
-import type { CommandContext, CommandScope } from "@ttt/core"
+import { cliCommand, commandBody } from "@ttt/cli-kit"
+import type { CommandScope } from "@ttt/cli-kit"
+import type { CommandContext } from "@ttt/core"
 import type { Command } from "commander"
 
 import { capture } from "./capture.ts"
@@ -9,18 +10,21 @@ import { LAYOUT_USAGE, exportLayout, importLayout, listLayouts } from "./layout.
 import { close, create, respawn } from "./lifecycle.ts"
 import type { CreateOptions } from "./lifecycle.ts"
 import { normalizeWindow } from "./normalize-window.ts"
+import { quiet } from "./quiet.ts"
 import { RECORD_USAGE, exportRecord, importRecord } from "./record.ts"
 import { restore } from "./restore.ts"
 import { save } from "./save.ts"
 import { wait } from "./screen.ts"
+import { createSession } from "./setup.ts"
 import { createTmuxContext } from "./tmux-context.ts"
 import type { TmuxVerbContext } from "./tmux-context.ts"
 import { tree } from "./tree.ts"
 import { press, type } from "./typing.ts"
 
 export const TMUX_USAGE = `  ttt tmux create [--window NAME] [--shell|--harness [NAME]]   ttt tmux create --help for options
+  ttt tmux create-session NAME [--layout L] [--profile P] [--cwd DIR]
   ttt tmux close NAME                           ttt tmux close --pane TARGET
-  ttt tmux respawn NAME [-- COMMAND]
+  ttt tmux respawn NAME [-- COMMAND]            ttt tmux quiet [--off]
   ttt tmux capture TARGET [--lines COUNT] [--raw] [--grep PATTERN] [--around PATTERN] [--context COUNT]
   ttt tmux type TARGET -- TEXT                  ttt tmux press TARGET KEY   (C-c interrupts)
   ttt tmux wait TARGET --for PATTERN [--timeout SECONDS]
@@ -79,6 +83,22 @@ export function buildTmuxCommand(scope: CommandScope): Command {
     .option("--grep <pattern>")
     .option("--around <pattern>")
     .option("--context <count>")
+  verb("create-session", "usage: ttt tmux create-session NAME [--layout L] [--profile P] [--cwd DIR]",
+    (ctx, command) => {
+      const options = command.opts<{ layout?: string; profile?: string; cwd?: string }>()
+      return createSession(ctx, {
+        name: String(command.args[0]),
+        ...(options.layout !== undefined ? { layout: options.layout } : {}),
+        ...(options.profile !== undefined ? { profile: options.profile } : {}),
+        ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+      })
+    })
+    .argument("<name>")
+    .option("--layout <layout>")
+    .option("--profile <profile>")
+    .option("--cwd <dir>")
+  verb("quiet", "usage: ttt tmux quiet [--off]", (ctx, command) => quiet(ctx, command.opts<{ off?: boolean }>()))
+    .option("--off")
   verb("save", "usage: ttt tmux save NAME [--force]", (ctx, command) => save(ctx, String(command.args[0]), command.opts()))
     .argument("<name>")
     .option("--force")

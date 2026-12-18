@@ -2,7 +2,7 @@ import { NORMALIZE_HOOK, PROFILES } from "../index.ts"
 import type { SetupReport } from "../index.ts"
 import { assertName, checkName, CliError, errorMessage, serializeSessionRecord, sessionRecordData, usageError } from "@ttt/core"
 
-import { parseLayout } from "../layout.ts"
+import { LayoutCodec } from "../layout.ts"
 import type { TmuxVerbContext } from "./tmux-context.ts"
 import { buildLayout, LayoutBuildError } from "./build.ts"
 import type { BuildReport } from "./build.ts"
@@ -20,7 +20,7 @@ export async function createSession(ctx: TmuxVerbContext, input: CreateSessionIn
   const layoutName = input.layout
   const stored = layoutName === undefined ? undefined : await ctx.records.readLayout(layoutName)
   if (layoutName !== undefined && stored === undefined) throw usageError(`no layout named ${layoutName} (run: ttt tmux layout list)`)
-  const layout = stored === undefined ? undefined : parseLayout(stored.data, `layout ${stored.name}`)
+  const layout = stored === undefined ? undefined : new LayoutCodec().parse(stored.data, `layout ${stored.name}`)
   if (layout) {
     for (const window of layout.windows) {
       for (const [index, pane] of window.panes.entries()) {
