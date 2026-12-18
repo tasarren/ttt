@@ -91,7 +91,7 @@ tmux:
 ${TMUX_USAGE}
 
 message options:
-  --no-reply      the recipient does not need to reply; it is settled once read
+  --fyi           for your information only; does not wake an idle chat
   --urgent        notify the target now; read the full message with ttt read
   --ttl SECONDS   unread receipts lapse to superseded after SECONDS (1..2592000)
   --file PATH     read the message body from PATH

@@ -48,7 +48,7 @@ test("every root command and nested tmux verb answers --help locally without a r
   }
   await assert.rejects(cli(home, {}, "send", "--bogus", "B"), refused(2, /unknown option/))
   assert.deepEqual((await readdir(home)).sort(), before, "help and refusals write nothing")
-  assert.equal((await readMessagePayload({ reply: true }, ["--help"])).body, "--help")
+  assert.equal((await readMessagePayload({}, ["--help"])).body, "--help")
 })
 
 const CAROL = "00000000-0000-4000-8000-000000000004"
@@ -121,9 +121,9 @@ test("ACC-42 thread list: filters, paging, JSON, untitled fallback and receipt n
     const thread = (id: string): string => queryDb<{ t: string }>(home, "select thread_id as t from messages where id = ?", id)[0]!.t
     assert.deepEqual([thread(again), thread(group) === loose], [loose, false])
     // Idle threads close by themselves after 24 h unless a reply is owed; a one-message FYI is not open work.
-    const fyi = messageIdOf(await alice("send", "Carol", "--no-reply", "--", "fyi"), home)
+    const fyi = messageIdOf(await alice("send", "Carol", "--fyi", "--", "fyi"), home)
     assert.equal(ids(await threads(home, "--state", "open")).includes(fyi), false)
-    await caller(home, "Alpha:Bob")("thread", plan, "reply", "--no-reply", "--", "noted")
+    await caller(home, "Alpha:Bob")("thread", plan, "reply", "--fyi", "--", "noted")
     await daemonTtt(home, "daemon", "stop")
     const old = new DatabaseSync(join(home, "ttt.sqlite"))
     try {

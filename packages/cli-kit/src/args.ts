@@ -4,9 +4,9 @@ import type { Command } from "commander"
 
 import { BODY_LIMIT, CliError, MessagePriority, REQUEST_LIMIT, errorMessage, usageError } from "@ttt/core"
 
-/** Options every message-sending command accepts; `--no-reply` arrives as `reply: false`. */
+/** Options every message-sending command accepts; `--fyi` marks a message as FYI-only (no reply expected). */
 export interface MessageOptions {
-  reply: boolean
+  fyi?: boolean
   urgent?: boolean
   file?: string
   ttl?: string
@@ -17,7 +17,7 @@ export interface MessageOptions {
 /** Adds the shared message options to COMMAND. */
 export function withMessageOptions(command: Command): Command {
   return command
-    .option("--no-reply", "the recipient does not need to reply")
+    .option("--fyi", "for your information only; does not wake an idle chat")
     .option("--urgent", "notify the target now")
     .option("--file <path>", "read the message body from PATH")
     .option("--ttl <seconds>", "unread receipts lapse after SECONDS")
@@ -70,7 +70,7 @@ export async function readMessagePayload(
 
   return {
     body,
-    replyExpected: values.reply,
+    replyExpected: values.fyi !== true,
     priority: values.urgent ? MessagePriority.Urgent : MessagePriority.Normal,
     ...(ttlMs !== undefined ? { ttlMs } : {}),
   }

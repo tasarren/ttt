@@ -56,7 +56,7 @@ afterAll(async() => {
 test("mail flow: one thread per pair, short IDs, headers, thread verbs, cancel and refusals", async() => {
   const id = sent(await ttt("A", "send", "B", "--", "hello from A"))
   const thread = id.slice(0, -2)
-  assert.equal(await ttt("A", "send", "B", "--no-reply", "--", "second message"), `queued ${thread}.2 -> B`, "a plain send reuses the open pair thread")
+  assert.equal(await ttt("A", "send", "B", "--fyi", "--", "second message"), `queued ${thread}.2 -> B`, "a plain send reuses the open pair thread")
   await shows(panes["B"]!, "ttt: 2 new from A(2)")
   assert.equal(await option("work:B", "@ttt_unread"), "2")
   const head = (n: number, tail = ""): string => `${thread} · A ${thread}\\.${n} · \\d\\d:\\d\\d \\(\\d+s ago\\)${tail}`
@@ -74,13 +74,13 @@ test("mail flow: one thread per pair, short IDs, headers, thread verbs, cancel a
   stored.close()
   assert.match(await ttt("A", "thread", oldId, "--full"), /hello from A\n {2}B: read /, "a stored ttt-... ID still works")
   const body = "urgent-body: keep \"quotes\", $(cmd) and `ticks`\n\nline two"
-  const urgent = sent(await ttt("A", "send", "B", "--urgent", "--no-reply", "--", body))
+  const urgent = sent(await ttt("A", "send", "B", "--urgent", "--fyi", "--", body))
   await shows(panes["B"]!, "ttt: URGENT from A(1)")
   assert.match(await ttt("A", "thread", urgent), /^ {2}B: unread .* n /m)
   assert.ok((await ttt("B", "read", "--peek")).includes(body))
   assert.match(await ttt("B", "read", "--headers-only"), new RegExp(`^${thread} · A ${urgent.replace(".", "\\.")} [^\\n]*\\n {2}urgent-body[^]*ttt: headers only; 1 message still unread\\.$`))
   assert.ok((await ttt("B", "read")).includes(body))
-  const retract = sent(await ttt("A", "send", "B", "--no-reply", "--", "please ignore"))
+  const retract = sent(await ttt("A", "send", "B", "--fyi", "--", "please ignore"))
   assert.equal(await ttt("A", "cancel", retract), `cancelled ${retract} -> B`)
   assert.match(await ttt("B", "read"), /^ttt: no unread messages \(1 cancelled\)\.$/)
   assert.match(await ttt("A", "thread", retract), /^ {2}B: cancelled\b[^]*\bby A\b/m)
@@ -104,14 +104,14 @@ test("identity follows TMUX_PANE, never ancestry; a second pane is its own seat;
   panes["A-2"] = second
   await assert.rejects(ttt("A-2", "send", "ZZZ", "--", "x"), /unknown target: ZZZ/)
   assert.equal(await option(second, "@ttt_agent"), "", "a refused command never stamps the seat")
-  await ttt("A-2", "send", "B", "--no-reply", "--", "pane probe")
+  await ttt("A-2", "send", "B", "--fyi", "--", "pane probe")
   await until(async() => option(second, "@ttt_agent"), (name) => name === "A-2")
   assert.equal(await option(panes["A"]!, "@ttt_agent"), "A")
   assert.match(await ttt("B", "read"), /^T\d{8}-\d+ · A-2 T\d{8}-\d+\.1 · [^]*pane probe/)
   await ttt("B", "send", "A-2", "--", "second seat probe")
   await shows(second, "ttt: 1 new from B(1);")
   assert.equal(await ttt("A-2", "whoami"), "session: work\nname: A-2")
-  const wide = await ttt("B", "send", "--all", "--no-reply", "--", "all hands")
+  const wide = await ttt("B", "send", "--all", "--fyi", "--", "all hands")
   assert.match(wide, /-> A, A-2$/)
   // A window with no registered agent is not a target: no first-pane stand-in.
   await tmux("new-window", "-d", "-t", "work", "-n", "EMPTY", "dd of=/dev/null status=none")
@@ -127,10 +127,10 @@ test("identity follows TMUX_PANE, never ancestry; a second pane is its own seat;
   assert.equal((await shows(panes["EMPTY"], "ttt: 1 new from B(1)")).match(/ttt: 1 new from B/g)?.length, 1)
   await tmux("kill-window", "-t", "work:EMPTY")
   // The daemon settles an overdue unread receipt by itself; status names it before and after.
-  const short = sent(await ttt("A", "send", "B", "--ttl", "1", "--no-reply", "--", "short-lived"))
+  const short = sent(await ttt("A", "send", "B", "--ttl", "1", "--fyi", "--", "short-lived"))
   assert.match(await until(async() => ttt("A", "thread", short), (text) => /^ {2}B: superseded /m.test(text)), /^ {2}B: superseded .*expired$/m)
   await ttt("B", "tmux", "quiet")
-  const gui = sent(await ttt("A", "send", "B", "--urgent", "--no-reply", "--", "gui now"))
+  const gui = sent(await ttt("A", "send", "B", "--urgent", "--fyi", "--", "gui now"))
   assert.match(await ttt("A", "thread", gui), /^ {2}B: unread {2}q /m)
   await tmux("set-option", "-p", "-t", panes["B"]!, "-u", "@ttt_gui")
   await ttt("B", "read")
@@ -161,7 +161,7 @@ test("tmux.enabled false refuses tmux work before any effect; joined chats join,
     // TASK-49: joined chats need no tmux at all (disabled and no binary on PATH): join, send, read, hook.
     const chat = (id: string): NodeJS.ProcessEnv => ({ TTT_HOME: off, PATH: "", TMUX: "", TMUX_PANE: "", CODEX_THREAD_ID: id })
     for (const [id, name] of [["c1", "A"], ["c2", "B"]] as const) await call("A", ["join", "Off", "--name", name], chat(id))
-    await call("A", ["send", "B", "--no-reply", "--", "no tmux"], chat("c1"))
+    await call("A", ["send", "B", "--fyi", "--", "no tmux"], chat("c1"))
     const hook = async(id: string): Promise<{ stdout: string }> => {
       const run = exec(process.execPath, [BIN, "hook", "codex"], { env: { ...process.env, ...chat(id) } })
       run.child.stdin?.end(JSON.stringify({ session_id: id }))

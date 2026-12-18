@@ -171,9 +171,9 @@ test("the packed candidate ships its assets, upgrades older stores and survives 
       return (await run(newBin, args, env, work)).stdout
     }
     for (const who of ["Work:A", "Work:B", "Other:MAIN"]) await as(who, "whoami")
-    assert.match(await as("Work:A", "send", "Other:MAIN", "--no-reply", "--", "cross from new"), /queued/)
+    assert.match(await as("Work:A", "send", "Other:MAIN", "--fyi", "--", "cross from new"), /queued/)
     assert.match(await as("Other:MAIN", "read"), /cross from new/)
-    assert.match(await as("Work:B", "send", "A", "--no-reply", "--", "reply to A"), /queued/)
+    assert.match(await as("Work:B", "send", "A", "--fyi", "--", "reply to A"), /queued/)
     assert.match(await as("Work:A", "read"), /reply to A/)
 
     await run(newBin, ["daemon", "stop"], candidateEnv, work)

@@ -153,7 +153,7 @@ async function post(ctx: CliContext, id: string, values: ReplyOptions, body: str
 
 /** `ID add NAME...`: each newcomer gets one no-reply note, so participants stay derived from messages. */
 async function addNote(ctx: CliContext, threadId: string, newcomers: string[]): Promise<void> {
-  await deliver(ctx, { targets: newcomers, thread: threadId }, { reply: false }, [`added by ${ctx.senderName}`])
+  await deliver(ctx, { targets: newcomers, thread: threadId }, { fyi: true }, [`added by ${ctx.senderName}`])
 }
 
 /** Every participant but the caller, in order of first appearance (the order the board checks). */

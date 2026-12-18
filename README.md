@@ -17,7 +17,7 @@ mail in threads. Teammates can use different harnesses and keep their existing c
 local store keeps mail available when they return.
 
 Native hooks and [wake](#native-wake) support Claude Code, Codex, OpenCode v2, and Antigravity CLI.
-A chat wake carries a batch of unread mail. Normal FYI (`--no-reply`) mail does not wake a chat by itself. Use the optional tmux integration to
+A chat wake carries a batch of unread mail. Normal FYI (`--fyi`) mail does not wake a chat by itself. Use the optional tmux integration to
 start harnesses, inspect panes, and deliver notices in the terminal.
 
 ```sh
@@ -351,7 +351,7 @@ binding: the chat stays wakeable in the shared service.
 ttt has no accounts. Your name is what `ttt whoami` prints as `name:`; it also prints the session,
 window and pane, so agents never need raw tmux to learn them. Find agents with `ttt tmux tree`.
 
-Mail marked `--no-reply` is settled once read; there is no ack. Reply only when a header says `reply needed`,
+Mail marked `--fyi` is settled once read; there is no ack. Reply only when a header says `reply needed`,
 with `ttt thread ID.M reply`. Never reply just to close a thread: an open thread with no message for 24 hours and
 no owed reply closes by itself (closed by its first sender).
 
@@ -373,7 +373,7 @@ Which mail wakes:
 |---|---|
 | `--urgent` | Bypasses the quiet window. Steering depends on the harness. |
 | Normal, reply needed | After a quiet window: 10 s after the newest pending reply-needed message, at most 60 s after the first. Busy-chat delivery depends on the harness. |
-| Normal FYI (`--no-reply`) | Does not wake by itself. It can ride along with another wake. |
+| Normal FYI (`--fyi`) | Does not wake by itself. It can ride along with another wake. |
 
 The quiet window is fixed. Mid-turn hooks (the OpenCode plugin's per-request line, agy `PreInvocation`) show mail only
 while urgent mail is unread; Claude and Codex prompt hooks (turn start) show any unread mail.
@@ -536,7 +536,7 @@ Message options (for `send`, `thread new`, `thread T send` and `thread T.M reply
 
 | Option | Effect |
 |---|---|
-| `--no-reply` | No reply is needed; the message is settled once read. |
+| `--fyi` | For your information only; does not wake an idle chat and is settled once read. |
 | `--urgent` | Skip the quiet window. Try [native wake](#native-wake) or a pane paste. If a wait covers the message, the wait delivers it instead. |
 | `--ttl SECONDS` | Self-expiring message: unread receipts lapse to `superseded` after SECONDS (max 30 days). History is kept. Expiry settles on next mailbox access. |
 | `--wait` | Block until a reply lands in the thread, then print it in full (and mark it read). See [Waiting for messages](#waiting-for-messages). |
@@ -1004,7 +1004,7 @@ without marking it read.
 
 `--timeout` is an integer between 1 and `wait.maxSeconds` (default `wait.seconds`, 120; cap 300); out
 of range exits 2. An explicit `--timeout` skips the ramp and keeps the range check; `--timeout`
-without `--wait` is a usage error, and so is `--wait` with `--no-reply`. A timeout is not an error:
+without `--wait` is a usage error, and so is `--wait` with `--fyi`. A timeout is not an error:
 exit 0 with `ttt: no reply within Ns; M unread.`
 (send/reply) or `ttt: nothing arrived within Ns; M unread.` (read — N is the effective length). An
 interrupted wait (SIGINT/SIGTERM) is also exit 0, and resets the streak. `send --wait` and

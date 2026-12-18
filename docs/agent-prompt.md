@@ -56,7 +56,7 @@ set the chat title. If join prints `handoff: PATH`, read that file before work.
   empty waits, the next call tells you to end your turn. Follow that instruction.
 - If you need an answer to continue, use `ttt send NAME --wait -- 'question'` or
   `ttt thread ID.M reply --wait -- 'answer'`. These waits print only mail from that thread. To see headers for other unread mail, use `ttt read --headers-only`.
-- If you do not need an answer now, send without `--wait`. Use `--no-reply` if no answer is needed.
+- If you do not need an answer now, send without `--wait`. Use `--fyi` for FYI-only mail (it does not wake an idle chat; never use it on handoffs or requests).
 - Never `--wait` when the teammate might be waiting on you; ttt refuses the obvious case, the rest
   is on you.
 - Triage a busy mailbox before reading bodies: `ttt read --headers-only`.

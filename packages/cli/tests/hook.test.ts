@@ -119,7 +119,7 @@ test("ACC-49/50 ttt hook prints one bounded notice for the resolved caller only,
     assert.ok(!existsSync(idle))
     // FYI mail never injects or continues; normal reply-needed mail stays out of the turn and Stop continues once.
     const toG = async(...args: string[]) => { assert.equal((await tttEnv(home, { ...outside, CLAUDE_CODE_SESSION_ID: "b" }, "send", "Demo:G", ...args)).code, 0) }
-    await toG("--no-reply", "--", "fyi-g")
+    await toG("--fyi", "--", "fyi-g")
     assert.deepEqual([await agy("PreInvocation"), await agy("Stop")], [{}, {}], "FYI alone stays silent")
     await toG("--", "to-g")
     assert.deepEqual(await agy("PreInvocation"), {}, "normal mail never mid-turn")

@@ -307,7 +307,7 @@ test("ACC-48/51 a chat ID decides the caller; join refuses a held name without -
     // T8: a sender from another session reads as SESSION:NAME.
     const forAnn = /^T\d{8}-\d+ · A:Ay (T\S+) · [^]*for-ann/.exec(await run(inPane("s2"), "read"))?.[1] ?? assert.fail("A:Ay label")
     assert.match(await run(inPane("s2"), "thread", forAnn), /· A:Ay, Ann · 1 message\n[^]*\n {2}Ann: read /)
-    await run(inPane("s2"), "send", "A:Ay", "--no-reply", "--", "back")
+    await run(inPane("s2"), "send", "A:Ay", "--fyi", "--", "back")
     assert.match(await run(inPane(""), "read"), /^T\d{8}-\d+ · Demo:Ann T\S+ · [^]*back/)
     const shell = await run({ ...chat(""), TTT_CHAT: "" }, "join", "Demo", "--name", "Sh")
     const id = /^export TTT_CHAT=(\S+)\n# joined as Demo:Sh\n$/.exec(shell)?.[1]
@@ -369,10 +369,10 @@ test("T2/T3 session create, --tmux attach, join binding, rename, session and tea
     assert.doesNotMatch(await run2(bee, "teammate", "list"), /Old/)
     assert.match(await run2(bee, "teammate", "list", "--offline"), /\nOld {3}left {4}- {8}-\n$/)
     assert.equal(await run("teammate", "list", "--session", "Shop"), "no online teammates; ttt teammate list --offline shows offline and left ones\n")
-    const wide = await run2(bee, "send", "--all", "--no-reply", "--", "hi")
+    const wide = await run2(bee, "send", "--all", "--fyi", "--", "hi")
     assert.match(wide, /Ann/)
     assert.doesNotMatch(wide, /Old/)
-    assert.match(await run2(bee, "send", "Old", "--no-reply", "--", "later"), /-> Old/)
+    assert.match(await run2(bee, "send", "Old", "--fyi", "--", "later"), /-> Old/)
   } finally { await dispose(home) }
 })
 
@@ -515,7 +515,7 @@ test("ACC-45 renames keep mail, threads and replies on the ID and reserve one pr
     assert.match(refused.stderr, new RegExp(`RENAMED: mike is now alex \\(${String(mike?.["id"])}\\)`))
     assert.match(await ok(as("mike", "read")), /queued/)
     const [root] = rows("select id from messages")
-    await ok(as("mike", "thread", String(root?.["id"]), "reply", "--no-reply", "--", "on it"))
+    await ok(as("mike", "thread", String(root?.["id"]), "reply", "--fyi", "--", "on it"))
     assert.deepEqual(rows("select sender_id, thread_id from messages order by store_seq").map((row) => row["sender_id"] === mike?.["id"] ? "alex" : "ann"), ["ann", "alex"])
 
     const conflict = await as("ann", "teammate", "rename", "mike")

@@ -96,7 +96,7 @@ export async function deliver(
 ): Promise<MessageViewV1> {
   const payload = await readMessagePayload(values, bodyWords)
   if (values.timeout !== undefined && !values.wait) throw usageError("--timeout needs --wait")
-  if (values.wait === true && !values.reply) throw usageError("--wait needs a reply; drop --no-reply")
+  if (values.wait === true && values.fyi === true) throw usageError("--wait needs a reply; drop --fyi")
   const waitSeconds = values.wait === true
     ? boundedInt(values.timeout, "--timeout", ctx.settings.wait.seconds, ctx.settings.wait.maxSeconds)
     : undefined

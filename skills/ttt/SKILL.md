@@ -30,7 +30,7 @@ ttt thread T20261217-4 send -- 'new point on the same task'
 ```
 
 - One thread per task. Batch related facts. Send only to people who need them. `SESSION:NAME` crosses sessions.
-- `--no-reply`: no answer needed. `--urgent`: only to stop harm or unblock someone. `--wait`: only when you need the answer now and the recipient is not waiting on you.
+- `--fyi`: FYI only, does not wake an idle chat; never use on handoffs or requests. `--urgent`: only to stop harm or unblock someone. `--wait`: only when you need the answer now and the recipient is not waiting on you.
 - `--file PATH` for long text; else single-quote the body. `ttt send owner -- 'text'` is a desktop notice, not mail.
 
 ## Inspect and recover

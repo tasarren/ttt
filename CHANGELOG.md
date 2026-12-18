@@ -29,6 +29,7 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 - `tmux.enabled` defaults to `"auto"` instead of `true`.
 - Module config sections (`tmux`, `harnesses`) use plugin-style static `configParsers` registered at composition roots, returning strictly JSON-serializable data so `config show` and `config validate` always validate them even when tmux is disabled.
 - `ttt session` now manages board sessions only (`create`, `rename`, `list`); `ttt session create --tmux` is replaced by `ttt tmux create-session`.
+- `--fyi` replaces `--no-reply` for FYI-only messages that do not wake an idle chat.
 - `ttt read --gui` is replaced by `ttt tmux quiet [--off]`.
 - The source is split into ten internal packages (adding `@ttt/cli-kit`); the published package and the `ttt` command are unchanged.
 - Command-line parsing uses `commander`. Unknown options and missing values exit 2 as before; error wording may differ.
@@ -50,7 +51,7 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 
 - A chat wake (OpenCode, Codex, Antigravity, and the Claude `--wake` hook) carries a batch of due unread mail, formatted like `ttt read`, and marks it read. Large bodies may appear as
   pointers to the thread. Pane pastes stay one line.
-- Normal FYI (`--no-reply`) mail does not wake or paste by itself; it can ride along with another wake.
+- Normal FYI (`--fyi`) mail does not wake or paste by itself; it can ride along with another wake.
   `--urgent` can still wake the chat. FYI mail raises no sender warning.
 - Reply-needed mail wakes after a fixed quiet window (10 s after the newest message, at most 60 s after the first);
   urgent mail still wakes at once. `notifySeconds`, `notifyOverrides`, `notifyCooldownSeconds` and
