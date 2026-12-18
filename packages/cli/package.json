@@ -8,6 +8,7 @@
   },
   "devDependencies": {
     "@ttt/board": "workspace:*",
+    "@ttt/cli-kit": "workspace:*",
     "@ttt/core": "workspace:*",
     "@ttt/daemon": "workspace:*",
     "@ttt/daemon-client": "workspace:*",

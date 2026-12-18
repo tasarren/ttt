@@ -11,6 +11,10 @@
     ".": {
       "types": "./src/index.ts",
       "import": "./src/index.ts"
+    },
+    "./schemas": {
+      "types": "./src/schemas.ts",
+      "import": "./src/schemas.ts"
     }
   },
   "scripts": {
@@ -18,7 +22,6 @@
   },
   "dependencies": {
     "@ttt/events": "workspace:*",
-    "commander": "catalog:runtime",
     "jsonc-parser": "catalog:runtime",
     "zod": "catalog:runtime"
   }

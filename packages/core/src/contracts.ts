@@ -1,5 +1,3 @@
-import type { Command } from "commander"
-
 import type { EventBus, EventEnvelope, Unsubscribe } from "@ttt/events"
 
 import type { CliEventMap, DaemonEventMap } from "./events.ts"
@@ -77,8 +75,6 @@ export interface RecordsClient {
 export interface ResolvedCaller {
   session: string
   senderName: string
-  windowName: string
-  senderPane: string
   via: string
   claim: RegistrationClaimV1 | null
   actor: ActorRef | null
@@ -91,8 +87,6 @@ export interface CommandContext {
   binPath: string
   session: string
   senderName: string
-  windowName: string
-  senderPane: string
   actor: ActorRef | null
   claim: RegistrationClaimV1 | null
   claimed: boolean
@@ -108,15 +102,6 @@ export interface CommandContext {
   adoptClaims?: (resolved: ResolvedRefsV1) => Promise<void>
 }
 
-/** Runs one command action inside a context the composition root opens and closes around it. */
-export type CommandScope<Context extends CommandContext = CommandContext> = (run: (ctx: Context) => Promise<void>) => Promise<void>
-
-/** A CLI command a module exports: its Commander subtree, whose actions run inside the root's scope. */
-export interface CommandDef {
-  readonly name: string
-  build(scope: CommandScope): Command
-}
-
 /** Callbacks supplied by the daemon scheduler to a module's delivery handler. */
 export interface DeliveryHandlerContext {
   readonly signal?: AbortSignal
@@ -130,22 +115,28 @@ export interface DeliveryHandlerContext {
   release?(kind: "tmux" | "antigravity", descriptor: string): Promise<DeliveryResult>
 }
 
-export type PaneDeliveryHandler = (
-  attempt: DeliveryAttempt,
-  ctx: DeliveryHandlerContext,
-) => Promise<DeliveryResult>
-
-export type WakeDeliveryHandler = (
-  attempt: DeliveryAttempt,
-  ctx: DeliveryHandlerContext,
-) => Promise<DeliveryResult>
+/** Unified binding capability implemented by `@ttt/harnesses` (priority 1) and `@ttt/tmux` (priority 2). */
+export interface BindingProvider {
+  readonly kind: string
+  /** Lower numbers run first when ordering providers (native harnesses = 1, tmux = 2). */
+  readonly priority?: number
+  deliver?(attempt: DeliveryAttempt, ctx: DeliveryHandlerContext): Promise<DeliveryResult>
+  isGone?(descriptor: SeatDescriptor): Promise<boolean>
+  describe?(target: string, ctx: CommandContext): Promise<string | null>
+  discoverRoute?(settings: Settings, chat: string): Promise<string | null> | string | null
+  isScratchTarget?(target: string): boolean
+}
 
 export type CallerResolver = (
   env: CallerEnv,
   ctx: CommandContext,
 ) => Promise<ResolvedCaller | null>
 
-export type SeatProbe = (descriptor: SeatDescriptor) => Promise<boolean>
+/**
+ * Parses one top-level settings section (e.g. `"tmux"`, `"harnesses"`).
+ * MUST return strictly JSON-serializable data so `op: "config"` can serialize it without loss.
+ */
+export type ConfigSectionParser = (raw: unknown, file: string) => unknown
 
 export interface DaemonSubscriberContext {
   readonly bus: EventBus<DaemonEventMap>
@@ -155,31 +146,25 @@ export interface DaemonSubscriberContext {
 
 /** Registration host passed into `TttModule.register` by the daemon or CLI composition root. */
 export interface ModuleHost {
-  registerCommand(command: CommandDef): void
+  registerBindingProvider(provider: BindingProvider): void
   registerCallerResolver(resolver: CallerResolver): void
-  registerPaneDelivery(handler: PaneDeliveryHandler): void
-  registerWakeDelivery(handler: WakeDeliveryHandler): void
-  registerSeatProbe(probe: SeatProbe): void
+  registerConfigParser(section: string, parser: ConfigSectionParser): void
   readonly cliBus?: EventBus<CliEventMap>
   readonly daemonBus?: EventBus<DaemonEventMap>
 }
 
 /**
  * Pluggable feature module contract (`@ttt/board`, `@ttt/engine`, `@ttt/tmux`, `@ttt/harnesses`, `@ttt/daemon`).
- * Combines EventBus pub/sub registration with typed optional capability hooks for operations that need
- * return values or AbortSignal coordination.
+ * Combines EventBus pub/sub registration with the simplified capability hooks:
+ * `bindingProviders`, `callerResolvers`, `configParsers` (plus `commands` on `CliModule` in `@ttt/cli-kit`).
  */
 export interface TttModule {
   readonly name: string
   readonly optional?: boolean
   isEnabled?(settings: RuntimeSettings, env?: CallerEnv): boolean | Promise<boolean>
-  readonly commands?: readonly CommandDef[]
+  readonly bindingProviders?: readonly BindingProvider[]
   readonly callerResolver?: CallerResolver
-  readonly deliveryHandlers?: {
-    readonly pane?: PaneDeliveryHandler
-    readonly wake?: WakeDeliveryHandler
-  }
-  readonly seatProbe?: SeatProbe
+  readonly configParsers?: Readonly<Record<string, ConfigSectionParser>>
   registerCliSubscribers?(bus: EventBus<CliEventMap>, ctx: CommandContext): void
   registerDaemonSubscribers?(bus: EventBus<DaemonEventMap>, ctx: DaemonSubscriberContext): void
   register?(host: ModuleHost): void | Promise<void>
@@ -192,74 +177,67 @@ export interface TttModule {
  */
 export class ModuleRegistry implements ModuleHost {
   private readonly loaded: TttModule[] = []
-  private readonly commandMap = new Map<string, CommandDef>()
+  private readonly providers: BindingProvider[] = []
   private readonly resolvers: CallerResolver[] = []
-  private paneHandler: PaneDeliveryHandler | undefined
-  private wakeHandler: WakeDeliveryHandler | undefined
-  private readonly probes: SeatProbe[] = []
+  private readonly parsers = new Map<string, ConfigSectionParser>()
 
   add(mod: TttModule): void {
     this.loaded.push(mod)
-    if (mod.commands !== undefined) {
-      for (const command of mod.commands) {
-        this.registerCommand(command)
+    if (mod.bindingProviders !== undefined) {
+      for (const provider of mod.bindingProviders) {
+        this.registerBindingProvider(provider)
       }
     }
     if (mod.callerResolver !== undefined) this.registerCallerResolver(mod.callerResolver)
-    if (mod.deliveryHandlers?.pane !== undefined) this.registerPaneDelivery(mod.deliveryHandlers.pane)
-    if (mod.deliveryHandlers?.wake !== undefined) this.registerWakeDelivery(mod.deliveryHandlers.wake)
-    if (mod.seatProbe !== undefined) this.registerSeatProbe(mod.seatProbe)
+    if (mod.configParsers !== undefined) {
+      for (const [section, parser] of Object.entries(mod.configParsers)) {
+        this.registerConfigParser(section, parser)
+      }
+    }
   }
 
-  registerCommand(command: CommandDef): void {
-    if (this.commandMap.has(command.name)) {
-      throw new Error(`duplicate command registration: ${command.name}`)
-    }
-    this.commandMap.set(command.name, command)
+  registerBindingProvider(provider: BindingProvider): void {
+    this.providers.push(provider)
+    this.providers.sort((left, right) => (left.priority ?? Number.MAX_SAFE_INTEGER) - (right.priority ?? Number.MAX_SAFE_INTEGER))
   }
 
   registerCallerResolver(resolver: CallerResolver): void {
     this.resolvers.push(resolver)
   }
 
-  registerPaneDelivery(handler: PaneDeliveryHandler): void {
-    this.paneHandler = handler
-  }
-
-  registerWakeDelivery(handler: WakeDeliveryHandler): void {
-    this.wakeHandler = handler
-  }
-
-  registerSeatProbe(probe: SeatProbe): void {
-    this.probes.push(probe)
+  registerConfigParser(section: string, parser: ConfigSectionParser): void {
+    if (this.parsers.has(section)) {
+      throw new Error(`duplicate config parser registration: ${section}`)
+    }
+    this.parsers.set(section, parser)
   }
 
   modules(): readonly TttModule[] {
     return this.loaded
   }
 
-  command(name: string): CommandDef | undefined {
-    return this.commandMap.get(name)
+  bindingProviders(): readonly BindingProvider[] {
+    return this.providers
   }
 
-  commands(): readonly CommandDef[] {
-    return Array.from(this.commandMap.values())
+  bindingProvider(kind: string): BindingProvider | undefined {
+    return this.providers.find((provider) => provider.kind === kind)
   }
 
   callerResolvers(): readonly CallerResolver[] {
     return this.resolvers
   }
 
-  paneDeliveryHandler(): PaneDeliveryHandler | undefined {
-    return this.paneHandler
+  configParsers(): ReadonlyMap<string, ConfigSectionParser> {
+    return this.parsers
   }
 
-  wakeDeliveryHandler(): WakeDeliveryHandler | undefined {
-    return this.wakeHandler
+  configParser(section: string): ConfigSectionParser | undefined {
+    return this.parsers.get(section)
   }
 
-  seatProbes(): readonly SeatProbe[] {
-    return this.probes
+  isScratchTarget(target: string): boolean {
+    return this.providers.some((provider) => provider.isScratchTarget?.(target) === true)
   }
 
   registerCliSubscribers(bus: EventBus<CliEventMap>, ctx: CommandContext): void {

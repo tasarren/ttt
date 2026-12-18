@@ -141,6 +141,9 @@ importers:
       '@ttt/board':
         specifier: workspace:*
         version: link:../board
+      '@ttt/cli-kit':
+        specifier: workspace:*
+        version: link:../cli-kit
       '@ttt/core':
         specifier: workspace:*
         version: link:../core
@@ -172,14 +175,20 @@ importers:
         specifier: catalog:runtime
         version: 3.3.1
 
+  packages/cli-kit:
+    dependencies:
+      '@ttt/core':
+        specifier: workspace:*
+        version: link:../core
+      commander:
+        specifier: catalog:runtime
+        version: 15.1.0
+
   packages/core:
     dependencies:
       '@ttt/events':
         specifier: workspace:*
         version: link:../events
-      commander:
-        specifier: catalog:runtime
-        version: 15.1.0
       jsonc-parser:
         specifier: catalog:runtime
         version: 3.3.1
@@ -192,6 +201,9 @@ importers:
       '@ttt/board':
         specifier: workspace:*
         version: link:../board
+      '@ttt/cli-kit':
+        specifier: workspace:*
+        version: link:../cli-kit
       '@ttt/core':
         specifier: workspace:*
         version: link:../core
@@ -242,6 +254,9 @@ importers:
 
   packages/engine:
     dependencies:
+      '@ttt/cli-kit':
+        specifier: workspace:*
+        version: link:../cli-kit
       '@ttt/core':
         specifier: workspace:*
         version: link:../core
@@ -269,6 +284,9 @@ importers:
 
   packages/harnesses:
     dependencies:
+      '@ttt/cli-kit':
+        specifier: workspace:*
+        version: link:../cli-kit
       '@ttt/core':
         specifier: workspace:*
         version: link:../core
@@ -287,6 +305,9 @@ importers:
 
   packages/tmux:
     dependencies:
+      '@ttt/cli-kit':
+        specifier: workspace:*
+        version: link:../cli-kit
       '@ttt/core':
         specifier: workspace:*
         version: link:../core

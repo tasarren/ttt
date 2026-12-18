@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@ttt/board": "workspace:*",
+    "@ttt/cli-kit": "workspace:*",
     "@ttt/core": "workspace:*",
     "@ttt/engine": "workspace:*",
     "@ttt/events": "workspace:*",

@@ -1,16 +1,5 @@
-import { z } from "zod"
-
 import { canonicalJson } from "../constants.ts"
 import { CliError, errorMessage } from "../errors.ts"
-
-const SessionRecordSchema = z.object({
-  version: z.literal(1),
-  session: z.string().min(1),
-  profile: z.string().min(1),
-  hookBin: z.string().min(1),
-  layout: z.string().min(1).optional(),
-  createdAt: z.string().min(1),
-})
 
 /** What `ttt session create --tmux` or `ttt tmux restore` wrote for a session; read back by `doctor` and as `save` defaults. */
 export interface SessionRecord {
@@ -42,27 +31,38 @@ export function sessionRecordData(record: SessionRecord): string {
   return canonicalJson(record)
 }
 
+function requiredString(record: Record<string, unknown>, field: string, filePath: string): string {
+  const value = record[field]
+  if (typeof value !== "string" || value.length === 0) {
+    throw new CliError(`${filePath}: ${field} must be a non-empty string`, 2)
+  }
+  return value
+}
+
+// ponytail: plain runtime check keeps `zod` out of `@ttt/core`'s root barrel (TASK-90/92 can relocate to owning package).
 function parseSessionRecord(rawRecord: unknown, filePath: string): SessionRecord {
-  const parsed = SessionRecordSchema.safeParse(rawRecord)
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0]
-    const field = issue?.path[0]
-    if (field === "version") {
-      throw new CliError(`${filePath}: version must be 1`, 2)
-    }
-    if (typeof field === "string") {
-      throw new CliError(`${filePath}: ${field} must be a non-empty string`, 2)
-    }
+  if (typeof rawRecord !== "object" || rawRecord === null || Array.isArray(rawRecord)) {
     throw new CliError(`${filePath}: must be an object`, 2)
   }
+  const record = rawRecord as Record<string, unknown>
+  if (record["version"] !== 1) {
+    throw new CliError(`${filePath}: version must be 1`, 2)
+  }
+  const session = requiredString(record, "session", filePath)
+  const profile = requiredString(record, "profile", filePath)
+  const hookBin = requiredString(record, "hookBin", filePath)
+  const createdAt = requiredString(record, "createdAt", filePath)
+  const layout = record["layout"]
+  if (layout !== undefined && (typeof layout !== "string" || layout.length === 0)) {
+    throw new CliError(`${filePath}: layout must be a non-empty string`, 2)
+  }
 
-  const data = parsed.data
   return {
-    version: data.version,
-    session: data.session,
-    profile: data.profile,
-    hookBin: data.hookBin,
-    ...(data.layout !== undefined ? { layout: data.layout } : {}),
-    createdAt: data.createdAt,
+    version: 1,
+    session,
+    profile,
+    hookBin,
+    ...(layout !== undefined ? { layout } : {}),
+    createdAt,
   }
 }

@@ -21,6 +21,7 @@
     }
   },
   "dependencies": {
+    "@ttt/cli-kit": "workspace:*",
     "@ttt/core": "workspace:*",
     "@ttt/events": "workspace:*",
     "commander": "catalog:runtime",

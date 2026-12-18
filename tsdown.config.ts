@@ -42,8 +42,6 @@ export default defineConfig([
     clean: false,
     dts: true,
     outputOptions: { chunkFileNames: "[name].mjs" },
-    // ponytail: Commander (CommonJS, never tree-shaken) rides the shared core chunk that `./client` also loads,
-    // like zod. Move core's command builders to their own entry when a `@ttt/core` subpath export is allowed.
-    deps: { alwaysBundle: [/^@ttt\//, "ws", "commander"], onlyBundle: false },
+    deps: { alwaysBundle: [/^@ttt\//, "ws"], onlyBundle: false },
   },
 ])

@@ -1,6 +1,6 @@
 import { Command, CommanderError } from "commander"
 
-import { usageError } from "./errors.ts"
+import { usageError } from "@ttt/core"
 
 /** Commander outcomes that finish a request instead of failing it: help or the version was printed. */
 const PRINTED: ReadonlySet<string> = new Set(["commander.help", "commander.helpDisplayed", "commander.version"])

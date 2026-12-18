@@ -1,9 +1,7 @@
-import { z } from "zod"
-
 import { assertName } from "./constants.ts"
 import { CliError, checkName, errorMessage } from "./errors.ts"
 import type { HarnessSettings, ResolvedHarness } from "./types.ts"
-import { HarnessName, HarnessNameSchema } from "./vocabularies.ts"
+import { HarnessName } from "./vocabularies.ts"
 
 /**
  * What ttt knows about a harness (an agent program that runs in a pane): how to start it and
@@ -37,21 +35,21 @@ export const HARNESS_PRESETS: Readonly<Record<HarnessName, HarnessPreset>> = {
   },
 }
 
+const KNOWN_HARNESSES: ReadonlySet<string> = new Set(Object.values(HarnessName))
+
 export function harnessPreset(name: string): HarnessPreset | undefined {
-  const parsed = HarnessNameSchema.safeParse(name)
-  return parsed.success ? HARNESS_PRESETS[parsed.data] : undefined
+  return KNOWN_HARNESSES.has(name) ? HARNESS_PRESETS[name as HarnessName] : undefined
 }
 
 export const ENTRY_KEYS = ["bin", "ready", "limited", "default"] as const
+const ALLOWED_ENTRY_KEYS: ReadonlySet<string> = new Set(ENTRY_KEYS)
 
-const HarnessEntrySchema = z.strictObject({
-  bin: z.string().min(1).optional(),
-  ready: z.string().min(1).optional(),
-  limited: z.string().min(1).optional(),
-  default: z.boolean().optional(),
-})
-
-const HarnessSectionSchema = z.record(z.string(), z.unknown())
+interface ParsedHarnessEntry {
+  bin?: string
+  ready?: string
+  limited?: string
+  default?: boolean
+}
 
 /** Without a section: every shipped preset is allowed, none is the default. */
 export function shippedHarnesses(): HarnessSettings {
@@ -76,20 +74,34 @@ function compilePattern(patternText: string, file: string, settingPath: string):
   }
 }
 
-function formatEntryError(error: z.ZodError, file: string, entryPath: string): never {
-  const issue = error.issues[0]
-  if (issue?.code === "unrecognized_keys") {
-    const unknownKey = issue.keys[0] ?? ""
-    throw new CliError(`${file}: unknown setting "${entryPath}.${unknownKey}"`, 2)
+// ponytail: plain runtime check keeps `zod` out of `@ttt/core`'s root barrel until TASK-88 moves harnesses to `@ttt/harnesses`.
+function parseHarnessEntry(rawEntry: unknown, file: string, entryPath: string): ParsedHarnessEntry {
+  if (typeof rawEntry !== "object" || rawEntry === null || Array.isArray(rawEntry)) {
+    throw new CliError(`${file}: ${entryPath} must be an object`, 2)
   }
-  const field = issue?.path[0]
-  if (field === "default") {
-    throw new CliError(`${file}: ${entryPath}.default must be true or false`, 2)
+  const record = rawEntry as Record<string, unknown>
+  for (const key of Object.keys(record)) {
+    if (!ALLOWED_ENTRY_KEYS.has(key)) {
+      throw new CliError(`${file}: unknown setting "${entryPath}.${key}"`, 2)
+    }
   }
-  if (typeof field === "string") {
-    throw new CliError(`${file}: ${entryPath}.${field} must be a non-empty string`, 2)
+  const result: ParsedHarnessEntry = {}
+  for (const field of ["bin", "ready", "limited"] as const) {
+    const fieldValue = record[field]
+    if (fieldValue !== undefined) {
+      if (typeof fieldValue !== "string" || fieldValue.length === 0) {
+        throw new CliError(`${file}: ${entryPath}.${field} must be a non-empty string`, 2)
+      }
+      result[field] = fieldValue
+    }
   }
-  throw new CliError(`${file}: ${entryPath} must be an object`, 2)
+  if (record["default"] !== undefined) {
+    if (typeof record["default"] !== "boolean") {
+      throw new CliError(`${file}: ${entryPath}.default must be true or false`, 2)
+    }
+    result.default = record["default"]
+  }
+  return result
 }
 
 /**
@@ -98,24 +110,18 @@ function formatEntryError(error: z.ZodError, file: string, entryPath: string): n
  */
 export function parseHarnesses(value: unknown, file: string): HarnessSettings {
   if (value === undefined) return shippedHarnesses()
-  const sectionResult = HarnessSectionSchema.safeParse(value)
-  if (!sectionResult.success) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new CliError(`${file}: harnesses must be an object`, 2)
   }
 
   const declared: Record<string, ResolvedHarness> = {}
   const defaultNames: string[] = []
 
-  for (const [name, rawEntry] of Object.entries(sectionResult.data)) {
+  for (const [name, rawEntry] of Object.entries(value as Record<string, unknown>)) {
     const entryPath = `harnesses.${name}`
     checkName(() => { assertName(name, "harness name") }, file)
 
-    const parsedEntry = HarnessEntrySchema.safeParse(rawEntry)
-    if (!parsedEntry.success) {
-      formatEntryError(parsedEntry.error, file, entryPath)
-    }
-
-    const entry = parsedEntry.data
+    const entry = parseHarnessEntry(rawEntry, file, entryPath)
     const preset = harnessPreset(name)
     const bin = entry.bin ?? preset?.command
     if (bin === undefined) {

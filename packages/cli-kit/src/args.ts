@@ -2,8 +2,7 @@ import { createReadStream } from "node:fs"
 import { resolve } from "node:path"
 import type { Command } from "commander"
 
-import { BODY_LIMIT, MessagePriority, REQUEST_LIMIT } from "./constants.ts"
-import { CliError, errorMessage, usageError } from "./errors.ts"
+import { BODY_LIMIT, CliError, MessagePriority, REQUEST_LIMIT, errorMessage, usageError } from "@ttt/core"
 
 /** Options every message-sending command accepts; `--no-reply` arrives as `reply: false`. */
 export interface MessageOptions {
