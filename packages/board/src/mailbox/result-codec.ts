@@ -1,3 +1,5 @@
+import { z } from "zod"
+
 import {
   BULK_LIMIT,
   FRAME_UUID,
@@ -8,12 +10,11 @@ import {
   RESULT_LIMIT,
   ReceiptState,
   RequestOp,
+  ThreadState,
   canonicalJson,
 } from "@ttt/core"
 import type {
   BodyReferenceV1,
-  BodyV1,
-  BulkCursorV1,
   IdentityViewV1,
   MessageHeaderV1,
   MessageViewV1,
@@ -21,105 +22,367 @@ import type {
   ReceiptViewV1,
   RequestV1,
   RetainedResultV1,
-  SessionViewV1,
   ThreadSummaryV1,
-  WaitDeadlineV1,
-  WaitViewV1,
 } from "@ttt/core"
 import {
-  anyId,
-  array,
-  boolean,
-  choice,
-  digest,
+  anyIdSchema,
+  digestSchema,
   fail,
-  messageId,
-  nullable,
-  optional,
+  isoStampSchema,
+  messageIdSchema,
   parseJson,
-  parseObject,
-  sequence,
-  stamp,
-  text,
-  unique,
-  uuid,
+  parseWithOperationError,
+  safeIntSchema,
+  uuidSchema,
+  wellFormedTextSchema,
 } from "@ttt/engine"
 
-import { RequestParser } from "./request-parser.ts"
+const MessageKindSchema = z.enum(MessageKind)
+const MessagePrioritySchema = z.enum(MessagePriority)
+const ReceiptStateSchema = z.enum(ReceiptState)
+const RequestOpSchema = z.enum(RequestOp)
+const ThreadStateSchema = z.enum(ThreadState)
 
-const MESSAGE_FIELDS = [
-  "messageId", "threadId", "creatorSessionId", "sender", "recipients", "timestamp", "kind", "priority", "replyExpected", "inReplyTo", "subject",
-  "replaceKey", "expiresAt",
-] as const
+const ResultKindSchema = z.enum(["snapshot", "body-refs"])
+const SelectionModeSchema = z.enum(["oldest", "latest"])
+const WaitStateSchema = z.enum(["active", "arrived", "timed-out", "interrupted"])
+const WaitPolicyModeSchema = z.enum(["default", "explicit"])
+const WaitOutcomeModeSchema = z.enum(["waiting", "idle-exit"])
+const CancelStateSchema = z.enum(["cancelled", "read", "acked", "superseded", "missing"])
 
-const RECEIPT_FIELDS = [
-  "messageId", "recipientId", "seq", "state", "enqueuedAt", "notifiedAt", "readAt", "readBy", "ackedAt", "ackedBy", "ackNote", "cancelledAt",
-  "cancelledBy", "supersededAt", "supersededBy",
-] as const
+const ActorRefSchema = z.strictObject({
+  sessionId: uuidSchema,
+  teammateId: uuidSchema,
+})
 
-const parser = new RequestParser()
+const AuditObjectSchema = z.strictObject({
+  session: wellFormedTextSchema,
+  window: wellFormedTextSchema,
+}).nullable()
 
-type CancelCursor = BulkCursorV1<{ storeSeq: number; position: number }>
+const IdentityViewSchema = z.strictObject({
+  sessionId: uuidSchema,
+  teammateId: uuidSchema,
+  session: wellFormedTextSchema,
+  teammate: wellFormedTextSchema,
+})
+
+const SessionViewSchema = z.strictObject({
+  id: uuidSchema,
+  name: wellFormedTextSchema,
+})
+
+const InlineBodySchema = z.strictObject({
+  kind: z.literal("inline"),
+  text: wellFormedTextSchema,
+})
+
+const ReferenceBodySchema = z.strictObject({
+  kind: z.literal("reference"),
+  messageId: messageIdSchema,
+  bytes: safeIntSchema(0),
+  sha256: digestSchema,
+})
+
+const BodyViewSchema = z.discriminatedUnion("kind", [InlineBodySchema, ReferenceBodySchema])
+
+const UniqueRecipientsSchema = z.array(IdentityViewSchema).superRefine((recipients, context) => {
+  if (new Set(recipients.map((recipient) => recipient.teammateId)).size !== recipients.length) {
+    context.addIssue({ code: "custom", message: "duplicate reference" })
+  }
+})
+
+const MessageBaseShape = {
+  messageId: messageIdSchema,
+  threadId: messageIdSchema,
+  creatorSessionId: uuidSchema.nullable(),
+  sender: IdentityViewSchema,
+  recipients: UniqueRecipientsSchema,
+  timestamp: isoStampSchema,
+  kind: MessageKindSchema,
+  priority: MessagePrioritySchema,
+  replyExpected: z.boolean({ error: "expected boolean" }),
+  inReplyTo: wellFormedTextSchema.nullable(),
+  subject: wellFormedTextSchema.nullable(),
+  replaceKey: wellFormedTextSchema.nullable(),
+  expiresAt: isoStampSchema.nullable(),
+  // v0.2.4 short-ID fields: either all three are present or none are.
+  ref: wellFormedTextSchema.nullable().optional(),
+  threadRef: wellFormedTextSchema.nullable().optional(),
+  threadName: wellFormedTextSchema.nullable().optional(),
+}
+
+function refineShortFields(
+  value: { ref?: string | null | undefined; threadRef?: string | null | undefined; threadName?: string | null | undefined },
+  context: z.RefinementCtx,
+): void {
+  const presentCount = [value.ref !== undefined, value.threadRef !== undefined, value.threadName !== undefined]
+    .filter(Boolean).length
+  if (presentCount !== 0 && presentCount !== 3) {
+    context.addIssue({ code: "custom", message: "short ID fields must appear together" })
+  }
+}
+
+const MessageViewSchema = z.strictObject({
+  ...MessageBaseShape,
+  body: BodyViewSchema,
+}).superRefine((message, context) => {
+  refineShortFields(message, context)
+  if (message.body.kind === "reference" && message.body.messageId !== message.messageId) {
+    context.addIssue({ code: "custom", message: "reference body message ID mismatch" })
+  }
+})
+
+const MessageHeaderSchema = z.strictObject({
+  ...MessageBaseShape,
+  preview: wellFormedTextSchema,
+  previewTruncated: z.boolean({ error: "expected boolean" }),
+}).superRefine(refineShortFields)
+
+const ThreadSummarySchema = z.strictObject({
+  threadId: messageIdSchema,
+  ref: wellFormedTextSchema.nullable(),
+  creatorSessionId: uuidSchema.nullable(),
+  subject: wellFormedTextSchema.nullable(),
+  state: ThreadStateSchema,
+  closedAt: isoStampSchema.nullable(),
+  closedBy: IdentityViewSchema.nullable(),
+  rootSender: IdentityViewSchema.nullable(),
+})
+
+const ReceiptViewSchema = z.strictObject({
+  messageId: messageIdSchema,
+  recipientId: uuidSchema,
+  seq: safeIntSchema(Number.MIN_SAFE_INTEGER).nullable(),
+  state: ReceiptStateSchema,
+  enqueuedAt: isoStampSchema,
+  notifiedAt: isoStampSchema.nullable(),
+  readAt: isoStampSchema.nullable(),
+  readBy: AuditObjectSchema,
+  ackedAt: isoStampSchema.nullable(),
+  ackedBy: AuditObjectSchema,
+  ackNote: wellFormedTextSchema.nullable(),
+  cancelledAt: isoStampSchema.nullable(),
+  cancelledBy: AuditObjectSchema,
+  supersededAt: isoStampSchema.nullable(),
+  supersededBy: wellFormedTextSchema.nullable(),
+})
+
+const WaitDeadlineSchema = z.strictObject({
+  bootId: wellFormedTextSchema,
+  uptimeMs: safeIntSchema(0),
+  wallMs: safeIntSchema(0),
+})
+
+const SendWaitViewSchema = z.strictObject({
+  waitId: uuidSchema,
+  durationMs: safeIntSchema(1),
+  deadline: WaitDeadlineSchema,
+})
+
+const ReplacedRefSchema = z.strictObject({
+  messageId: messageIdSchema,
+  recipientId: uuidSchema,
+})
+
+const AckCursorSchema = z.strictObject({
+  rootRequestId: uuidSchema,
+  upper: safeIntSchema(0),
+  after: safeIntSchema(1),
+}).superRefine((cursor, context) => {
+  if (cursor.after > cursor.upper) {
+    context.addIssue({ code: "custom", message: "cursor after exceeds upper" })
+  }
+}).nullable()
+
+const CancelCursorSchema = z.strictObject({
+  rootRequestId: uuidSchema,
+  upper: safeIntSchema(0),
+  after: z.strictObject({
+    storeSeq: safeIntSchema(1),
+    position: safeIntSchema(0),
+  }),
+}).superRefine((cursor, context) => {
+  if (cursor.after.storeSeq > cursor.upper) {
+    context.addIssue({ code: "custom", message: "cursor storeSeq exceeds upper" })
+  }
+}).nullable()
+
+const ThreadUpdateDataSchema = z.strictObject({
+  thread: ThreadSummarySchema,
+  changed: z.boolean({ error: "expected boolean" }),
+})
+
+const RegisterDataSchema = z.strictObject({
+  actor: IdentityViewSchema,
+})
+
+const JoinDataSchema = z.strictObject({
+  actor: IdentityViewSchema,
+  bindingId: uuidSchema,
+  changed: z.boolean({ error: "expected boolean" }),
+  handoff: wellFormedTextSchema.nullable(),
+})
+
+const LeaveDataSchema = z.strictObject({
+  actor: IdentityViewSchema,
+  panes: z.array(wellFormedTextSchema),
+  changed: z.boolean({ error: "expected boolean" }),
+})
+
+const RenameDataSchema = z.strictObject({
+  actor: IdentityViewSchema,
+  previousName: wellFormedTextSchema.nullable(),
+  changed: z.boolean({ error: "expected boolean" }),
+})
+
+const SessionCreateDataSchema = z.strictObject({
+  session: SessionViewSchema,
+  changed: z.boolean({ error: "expected boolean" }),
+})
+
+const SessionRenameDataSchema = z.strictObject({
+  session: SessionViewSchema,
+  previous: wellFormedTextSchema,
+  tmux: z.strictObject({
+    socketPath: wellFormedTextSchema,
+    sessionId: wellFormedTextSchema,
+  }).nullable(),
+  changed: z.boolean({ error: "expected boolean" }),
+})
+
+const WarningsDataSchema = z.strictObject({
+  actor: IdentityViewSchema,
+  warnings: z.array(z.strictObject({
+    messageId: anyIdSchema,
+    recipient: IdentityViewSchema,
+  })),
+})
+
+const WaitDataSchema = z.strictObject({
+  actor: IdentityViewSchema,
+  waitId: uuidSchema,
+  outcome: WaitOutcomeModeSchema,
+  policy: WaitPolicyModeSchema,
+  durationMs: safeIntSchema(1),
+  deadline: WaitDeadlineSchema.nullable(),
+  emptyStreak: safeIntSchema(0),
+}).superRefine((data, context) => {
+  if ((data.outcome === "waiting") !== (data.deadline !== null)) {
+    context.addIssue({ code: "custom", message: "wait outcome and deadline mismatch" })
+  }
+})
+
+const WaitViewDataSchema = z.strictObject({
+  actor: IdentityViewSchema,
+  waitId: uuidSchema,
+  state: WaitStateSchema,
+  generation: safeIntSchema(0),
+  arrivalRequestId: uuidSchema.nullable(),
+  reason: wellFormedTextSchema.nullable(),
+}).superRefine((data, context) => {
+  if ((data.state === "arrived") !== (data.arrivalRequestId !== null)) {
+    context.addIssue({ code: "custom", message: "wait state and arrivalRequestId mismatch" })
+  }
+  if (data.reason !== null && data.state !== "interrupted") {
+    context.addIssue({ code: "custom", message: "only interrupted waits carry a reason" })
+  }
+})
+
+const SendDataSchema = z.strictObject({
+  message: MessageViewSchema,
+  receipts: z.array(ReceiptViewSchema),
+  replaced: z.array(ReplacedRefSchema),
+  wait: SendWaitViewSchema.optional(),
+})
+
+const ReadItemSchema = z.strictObject({
+  message: MessageViewSchema,
+  receipt: ReceiptViewSchema,
+})
+
+const ReadDataSchema = z.strictObject({
+  actor: IdentityViewSchema,
+  items: z.array(ReadItemSchema),
+  empty: z.boolean({ error: "expected boolean" }),
+  remaining: safeIntSchema(0),
+  cancelled: safeIntSchema(0),
+  selection: SelectionModeSchema,
+})
+
+const AckDataSchema = z.strictObject({
+  receipt: ReceiptViewSchema,
+}).superRefine((data, context) => {
+  if (data.receipt.state !== ReceiptState.Acked) {
+    context.addIssue({ code: "custom", message: "ack receipt must be acked" })
+  }
+})
+
+const AckAllDataSchema = z.strictObject({
+  actor: IdentityViewSchema,
+  receipts: z.array(ReceiptViewSchema),
+  skipped: z.array(messageIdSchema).optional(),
+  cursor: AckCursorSchema,
+})
+
+const CancelItemSchema = z.strictObject({
+  messageId: messageIdSchema,
+  recipientId: uuidSchema,
+  state: CancelStateSchema,
+  changed: z.boolean({ error: "expected boolean" }),
+}).superRefine((item, context) => {
+  if (item.changed && item.state !== "cancelled") {
+    context.addIssue({ code: "custom", message: "only cancelled items may be marked changed" })
+  }
+})
+
+const CancelDataSchema = z.strictObject({
+  actor: IdentityViewSchema,
+  items: z.array(CancelItemSchema),
+  cursor: CancelCursorSchema,
+})
+
+const ResultEnvelopeSchema = z.strictObject({
+  resultVersion: z.unknown(),
+  op: z.unknown(),
+  kind: z.unknown(),
+  data: z.unknown(),
+})
+
 type SendResult = Extract<RetainedResultV1, { op: "send" | "reply" | "broadcast" }>
 type ReadResult = Extract<RetainedResultV1, { op: "read" }>
 
+function assertUnique<T>(items: T[], keyOf: (item: T) => string): T[] {
+  if (new Set(items.map(keyOf)).size !== items.length) {
+    fail(OperationCode.InvalidRequest, "duplicate reference")
+  }
+  return items
+}
+
 /**
- * Closed decoding and encoding rules for retained results and the views inside them. Every decoder refuses unknown
- * fields and wrong types; a retained result also has to agree with the request that produced it.
+ * Closed Zod v4 decoding and encoding rules for retained results and the views inside them.
+ * Every decoder refuses unknown fields and wrong types; a retained result also has to agree
+ * with the request that produced it.
  */
 export class ResultCodec {
-  // Arrow properties: these decoders are passed as callbacks to `nullable`/`array`.
   readonly identityView = (value: unknown): IdentityViewV1 => {
-    const fields = parseObject(value, ["sessionId", "teammateId", "session", "teammate"])
-    const ref = parser.actorRef({ sessionId: fields["sessionId"], teammateId: fields["teammateId"] })
-    return { ...ref, session: text(fields["session"]), teammate: text(fields["teammate"]) }
+    return parseWithOperationError(IdentityViewSchema, value)
   }
 
   message(value: unknown): MessageViewV1 {
-    const fields = parseObject(value, [...MESSAGE_FIELDS, ...this.shortFields(value), "body"])
-    const result: MessageViewV1 = { ...this.messageFields(fields), body: this.bodyView(fields["body"]) }
-    if (result.body.kind === "reference" && result.body.messageId !== result.messageId) fail(OperationCode.InvalidRequest)
-    return result
+    return parseWithOperationError(MessageViewSchema, value) as MessageViewV1
   }
 
   messageHeader(value: unknown): MessageHeaderV1 {
-    const fields = parseObject(value, [...MESSAGE_FIELDS, ...this.shortFields(value), "preview", "previewTruncated"])
-    return { ...this.messageFields(fields), preview: text(fields["preview"]), previewTruncated: boolean(fields["previewTruncated"]) }
+    return parseWithOperationError(MessageHeaderSchema, value) as MessageHeaderV1
   }
 
   threadSummary(value: unknown): ThreadSummaryV1 {
-    const fields = parseObject(value, ["threadId", "ref", "creatorSessionId", "subject", "state", "closedAt", "closedBy", "rootSender"])
-    return {
-      threadId: messageId(fields["threadId"]),
-      ref: nullable(fields["ref"], text),
-      creatorSessionId: nullable(fields["creatorSessionId"], uuid),
-      subject: nullable(fields["subject"], text),
-      state: choice(fields["state"], ["open", "closed"]),
-      closedAt: nullable(fields["closedAt"], stamp),
-      closedBy: nullable(fields["closedBy"], this.identityView),
-      rootSender: nullable(fields["rootSender"], this.identityView),
-    }
+    return parseWithOperationError(ThreadSummarySchema, value)
   }
 
   readonly receipt = (value: unknown): ReceiptViewV1 => {
-    const fields = parseObject(value, RECEIPT_FIELDS)
-    return {
-      messageId: messageId(fields["messageId"]),
-      recipientId: uuid(fields["recipientId"]),
-      seq: nullable(fields["seq"], (seq) => sequence(seq, Number.MIN_SAFE_INTEGER)),
-      state: choice(fields["state"], Object.values(ReceiptState)),
-      enqueuedAt: stamp(fields["enqueuedAt"]),
-      notifiedAt: nullable(fields["notifiedAt"], stamp),
-      readAt: nullable(fields["readAt"], stamp),
-      readBy: parser.audit(fields["readBy"]),
-      ackedAt: nullable(fields["ackedAt"], stamp),
-      ackedBy: parser.audit(fields["ackedBy"]),
-      ackNote: nullable(fields["ackNote"], text),
-      cancelledAt: nullable(fields["cancelledAt"], stamp),
-      cancelledBy: parser.audit(fields["cancelledBy"]),
-      supersededAt: nullable(fields["supersededAt"], stamp),
-      supersededBy: nullable(fields["supersededBy"], text),
-    }
+    return parseWithOperationError(ReceiptViewSchema, value)
   }
 
   /** Read/peek order key: timestamp, coalesced recipient sequence, message ID. */
@@ -207,250 +470,121 @@ export class ResultCodec {
     throw new OperationError(OperationCode.IncompatibleResult, "invalid retained result", { cause: error })
   }
 
-  private sessionView(value: unknown): SessionViewV1 {
-    const fields = parseObject(value, ["id", "name"])
-    return { id: uuid(fields["id"]), name: text(fields["name"]) }
-  }
-
-  private bodyView(value: unknown): BodyV1 {
-    if (typeof value !== "object" || value === null) fail(OperationCode.InvalidRequest)
-    const kind = (value as Record<string, unknown>)["kind"]
-    if (kind === "inline") {
-      const fields = parseObject(value, ["kind", "text"])
-      return { kind, text: text(fields["text"]) }
-    }
-    const fields = parseObject(value, ["kind", "messageId", "bytes", "sha256"])
-    if (kind !== "reference") fail(OperationCode.InvalidRequest)
-    return { kind, messageId: messageId(fields["messageId"]), bytes: sequence(fields["bytes"]), sha256: digest(fields["sha256"]) }
-  }
-
-  /** The v0.2.4 short-ID fields: all three or none (results retained before). */
-  private shortFields(value: unknown): string[] {
-    return optional(value, "ref").length === 0 ? [] : ["ref", "threadRef", "threadName"]
-  }
-
-  private messageFields(fields: Record<string, unknown>): Omit<MessageViewV1, "body"> {
-    const short = Object.hasOwn(fields, "ref")
-      ? { ref: nullable(fields["ref"], text), threadRef: nullable(fields["threadRef"], text), threadName: nullable(fields["threadName"], text) }
-      : {}
-    return {
-      ...short,
-      messageId: messageId(fields["messageId"]),
-      threadId: messageId(fields["threadId"]),
-      creatorSessionId: nullable(fields["creatorSessionId"], uuid),
-      sender: this.identityView(fields["sender"]),
-      recipients: unique(array(fields["recipients"], this.identityView), (recipient) => recipient.teammateId),
-      timestamp: stamp(fields["timestamp"]),
-      kind: choice(fields["kind"], Object.values(MessageKind)),
-      priority: choice(fields["priority"], Object.values(MessagePriority)),
-      replyExpected: boolean(fields["replyExpected"]),
-      inReplyTo: nullable(fields["inReplyTo"], text),
-      subject: nullable(fields["subject"], text),
-      replaceKey: nullable(fields["replaceKey"], text),
-      expiresAt: nullable(fields["expiresAt"], stamp),
-    }
-  }
-
-  private ackCursor(value: unknown): BulkCursorV1<number> | null {
-    if (value === null) return null
-    const fields = parseObject(value, ["rootRequestId", "upper", "after"])
-    const upper = sequence(fields["upper"])
-    return { rootRequestId: uuid(fields["rootRequestId"]), upper, after: sequence(fields["after"], 1, upper) }
-  }
-
-  private cancelCursor(value: unknown): CancelCursor | null {
-    if (value === null) return null
-    const fields = parseObject(value, ["rootRequestId", "upper", "after"])
-    const upper = sequence(fields["upper"])
-    const after = parseObject(fields["after"], ["storeSeq", "position"])
-    return {
-      rootRequestId: uuid(fields["rootRequestId"]),
-      upper,
-      after: { storeSeq: sequence(after["storeSeq"], 1, upper), position: sequence(after["position"]) },
-    }
-  }
-
-  private readonly waitDeadline = (value: unknown): WaitDeadlineV1 => {
-    const fields = parseObject(value, ["bootId", "uptimeMs", "wallMs"])
-    return { bootId: text(fields["bootId"]), uptimeMs: sequence(fields["uptimeMs"]), wallMs: sequence(fields["wallMs"]) }
-  }
-
   private decode(value: unknown): RetainedResultV1 {
-    const envelope = parseObject(parseJson(value), ["resultVersion", "op", "kind", "data"])
-    if (envelope["resultVersion"] !== 1) fail(OperationCode.UnsupportedVersion)
-    const kind = choice(envelope["kind"], ["snapshot", "body-refs"])
-    const op = choice(envelope["op"], Object.values(RequestOp))
-    const raw = envelope["data"]
-    const identity = this.identityView
+    const envelope = parseWithOperationError(ResultEnvelopeSchema, parseJson(value))
+    if (envelope.resultVersion !== 1) fail(OperationCode.UnsupportedVersion)
+    const kind = parseWithOperationError(ResultKindSchema, envelope.kind)
+    const op = parseWithOperationError(RequestOpSchema, envelope.op)
+    const raw = envelope.data
+
     switch (op) {
-      case RequestOp.ThreadUpdate: {
-        const data = parseObject(raw, ["thread", "changed"])
-        return { resultVersion: 1, op, kind, data: { thread: this.threadSummary(data["thread"]), changed: boolean(data["changed"]) } }
-      }
-      case RequestOp.Register: {
-        const data = parseObject(raw, ["actor"])
-        return { resultVersion: 1, op, kind, data: { actor: identity(data["actor"]) } }
-      }
-      case RequestOp.Join: {
-        const data = parseObject(raw, ["actor", "bindingId", "changed", "handoff"])
-        const joined = {
-          actor: identity(data["actor"]),
-          bindingId: uuid(data["bindingId"]),
-          changed: boolean(data["changed"]),
-          handoff: nullable(data["handoff"], text),
-        }
-        return { resultVersion: 1, op, kind, data: joined }
-      }
-      case RequestOp.Leave: {
-        const data = parseObject(raw, ["actor", "panes", "changed"])
-        return { resultVersion: 1, op, kind, data: { actor: identity(data["actor"]), panes: array(data["panes"], text), changed: boolean(data["changed"]) } }
-      }
-      case RequestOp.Rename: {
-        const data = parseObject(raw, ["actor", "previousName", "changed"])
-        const renamed = { actor: identity(data["actor"]), previousName: nullable(data["previousName"], text), changed: boolean(data["changed"]) }
-        return { resultVersion: 1, op, kind, data: renamed }
-      }
-      case RequestOp.SessionCreate: {
-        const data = parseObject(raw, ["session", "changed"])
-        return { resultVersion: 1, op, kind, data: { session: this.sessionView(data["session"]), changed: boolean(data["changed"]) } }
-      }
-      case RequestOp.SessionRename: return { resultVersion: 1, op, kind, data: this.sessionRenameData(raw) }
-      case RequestOp.Warnings: {
-        const data = parseObject(raw, ["actor", "warnings"])
-        const warnings = array(data["warnings"], (item) => {
-          const warning = parseObject(item, ["messageId", "recipient"])
-          return { messageId: anyId(warning["messageId"]), recipient: identity(warning["recipient"]) }
-        })
-        return { resultVersion: 1, op, kind, data: { actor: identity(data["actor"]), warnings } }
-      }
-      case RequestOp.Wait: return { resultVersion: 1, op, kind, data: this.waitData(raw) }
+      case RequestOp.ThreadUpdate:
+        return { resultVersion: 1, op, kind, data: parseWithOperationError(ThreadUpdateDataSchema, raw) }
+      case RequestOp.Register:
+        return { resultVersion: 1, op, kind, data: parseWithOperationError(RegisterDataSchema, raw) }
+      case RequestOp.Join:
+        return { resultVersion: 1, op, kind, data: parseWithOperationError(JoinDataSchema, raw) }
+      case RequestOp.Leave:
+        return { resultVersion: 1, op, kind, data: parseWithOperationError(LeaveDataSchema, raw) }
+      case RequestOp.Rename:
+        return { resultVersion: 1, op, kind, data: parseWithOperationError(RenameDataSchema, raw) }
+      case RequestOp.SessionCreate:
+        return { resultVersion: 1, op, kind, data: parseWithOperationError(SessionCreateDataSchema, raw) }
+      case RequestOp.SessionRename:
+        return { resultVersion: 1, op, kind, data: parseWithOperationError(SessionRenameDataSchema, raw) }
+      case RequestOp.Warnings:
+        return { resultVersion: 1, op, kind, data: parseWithOperationError(WarningsDataSchema, raw) }
+      case RequestOp.Wait:
+        return { resultVersion: 1, op, kind, data: parseWithOperationError(WaitDataSchema, raw) }
       case RequestOp.WaitClaim:
-      case RequestOp.WaitFinish: return { resultVersion: 1, op, kind, data: this.waitViewData(raw) }
+      case RequestOp.WaitFinish:
+        return { resultVersion: 1, op, kind, data: parseWithOperationError(WaitViewDataSchema, raw) }
       case RequestOp.Send:
       case RequestOp.Reply:
-      case RequestOp.Broadcast: return { resultVersion: 1, op, kind, data: this.sendData(raw, op) }
-      case RequestOp.Read: return { resultVersion: 1, op, kind, data: this.readData(raw) }
-      case RequestOp.Ack: {
-        const data = parseObject(raw, ["receipt"])
-        const receipt = this.receipt(data["receipt"])
-        if (receipt.state !== ReceiptState.Acked) fail(OperationCode.InvalidRequest)
-        return { resultVersion: 1, op, kind, data: { receipt } }
-      }
-      case RequestOp.AckAll: return { resultVersion: 1, op, kind, data: this.ackAllData(raw) }
-      case RequestOp.Cancel: return { resultVersion: 1, op, kind, data: this.cancelData(raw) }
+      case RequestOp.Broadcast:
+        return { resultVersion: 1, op, kind, data: this.validateSendData(raw, op) }
+      case RequestOp.Read:
+        return { resultVersion: 1, op, kind, data: this.validateReadData(raw) }
+      case RequestOp.Ack:
+        return { resultVersion: 1, op, kind, data: parseWithOperationError(AckDataSchema, raw) }
+      case RequestOp.AckAll:
+        return { resultVersion: 1, op, kind, data: this.validateAckAllData(raw) }
+      case RequestOp.Cancel:
+        return { resultVersion: 1, op, kind, data: this.validateCancelData(raw) }
     }
   }
 
-  private sessionRenameData(raw: unknown): Extract<RetainedResultV1, { op: "session-rename" }>["data"] {
-    const data = parseObject(raw, ["session", "previous", "tmux", "changed"])
-    const tmux = nullable(data["tmux"], (value) => {
-      const fields = parseObject(value, ["socketPath", "sessionId"])
-      return { socketPath: text(fields["socketPath"]), sessionId: text(fields["sessionId"]) }
-    })
-    return { session: this.sessionView(data["session"]), previous: text(data["previous"]), tmux, changed: boolean(data["changed"]) }
-  }
-
-  private waitData(raw: unknown): Extract<RetainedResultV1, { op: "wait" }>["data"] {
-    const data = parseObject(raw, ["actor", "waitId", "outcome", "policy", "durationMs", "deadline", "emptyStreak"])
-    const outcome = choice(data["outcome"], ["waiting", "idle-exit"])
-    const deadline = nullable(data["deadline"], this.waitDeadline)
-    if ((outcome === "waiting") !== (deadline !== null)) fail(OperationCode.InvalidRequest)
-    return {
-      actor: this.identityView(data["actor"]),
-      waitId: uuid(data["waitId"]),
-      outcome,
-      policy: choice(data["policy"], ["default", "explicit"]),
-      durationMs: sequence(data["durationMs"], 1),
-      deadline,
-      emptyStreak: sequence(data["emptyStreak"]),
-    }
-  }
-
-  private waitViewData(raw: unknown): WaitViewV1 {
-    const data = parseObject(raw, ["actor", "waitId", "state", "generation", "arrivalRequestId", "reason"])
-    const state = choice(data["state"], ["active", "arrived", "timed-out", "interrupted"])
-    const arrivalRequestId = nullable(data["arrivalRequestId"], uuid)
-    const reason = nullable(data["reason"], text)
-    if ((state === "arrived") !== (arrivalRequestId !== null)) fail(OperationCode.InvalidRequest)
-    if (reason !== null && state !== "interrupted") fail(OperationCode.InvalidRequest)
-    const generation = sequence(data["generation"])
-    return { actor: this.identityView(data["actor"]), waitId: uuid(data["waitId"]), state, generation, arrivalRequestId, reason }
-  }
-
-  private sendData(raw: unknown, op: SendResult["op"]): SendResult["data"] {
-    const hasWait = typeof raw === "object" && raw !== null && Object.hasOwn(raw, "wait")
-    const data = parseObject(raw, ["message", "receipts", "replaced", ...(hasWait ? ["wait"] : [])])
-    const message = this.message(data["message"])
-    const receipts = unique(array(data["receipts"], this.receipt), (receipt) => receipt.recipientId)
+  private validateSendData(raw: unknown, op: SendResult["op"]): SendResult["data"] {
+    const data = parseWithOperationError(SendDataSchema, raw)
+    const message = data.message as MessageViewV1
+    const receipts = assertUnique(data.receipts, (receipt) => receipt.recipientId)
     const expectedKind = op === RequestOp.Send ? MessageKind.Message : op
-    const receiptsMatch = receipts.every((receipt, index) => receipt.messageId === message.messageId
+    const receiptsMatch = receipts.every((receipt, index) => (
+      receipt.messageId === message.messageId
       && receipt.recipientId === message.recipients[index]?.teammateId
-      && receipt.state === ReceiptState.Unread)
-    if (message.kind !== expectedKind || receipts.length !== message.recipients.length || !receiptsMatch) fail(OperationCode.InvalidRequest)
-    const replaced = unique(array(data["replaced"], (value) => {
-      const ref = parseObject(value, ["messageId", "recipientId"])
-      return { messageId: messageId(ref["messageId"]), recipientId: uuid(ref["recipientId"]) }
-    }), (ref) => `${ref.messageId}/${ref.recipientId}`)
-    if (!hasWait) return { message, receipts, replaced }
-    const wait = parseObject(data["wait"], ["waitId", "durationMs", "deadline"])
-    const waitView = { waitId: uuid(wait["waitId"]), durationMs: sequence(wait["durationMs"], 1), deadline: this.waitDeadline(wait["deadline"]) }
-    return { message, receipts, replaced, wait: waitView }
+      && receipt.state === ReceiptState.Unread
+    ))
+    if (message.kind !== expectedKind || receipts.length !== message.recipients.length || !receiptsMatch) {
+      fail(OperationCode.InvalidRequest)
+    }
+    const replaced = assertUnique(data.replaced, (ref) => `${ref.messageId}/${ref.recipientId}`)
+    if (data.wait === undefined) return { message, receipts, replaced }
+    return { message, receipts, replaced, wait: data.wait }
   }
 
-  private readData(raw: unknown): ReadResult["data"] {
-    const data = parseObject(raw, ["actor", "items", "empty", "remaining", "cancelled", "selection"])
-    const actor = this.identityView(data["actor"])
-    const items = unique(array(data["items"], (value) => {
-      const item = parseObject(value, ["message", "receipt"])
-      const message = this.message(item["message"])
-      const receipt = this.receipt(item["receipt"])
-      const addressed = message.recipients.some((recipient) => recipient.teammateId === actor.teammateId)
-      const readByActor = receipt.messageId === message.messageId && receipt.recipientId === actor.teammateId
-        && receipt.state === ReceiptState.Read && receipt.readAt !== null
+  private validateReadData(raw: unknown): ReadResult["data"] {
+    const data = parseWithOperationError(ReadDataSchema, raw)
+    const items = assertUnique(data.items, (item) => item.message.messageId) as ReadResult["data"]["items"]
+    for (const item of items) {
+      const addressed = item.message.recipients.some((recipient) => recipient.teammateId === data.actor.teammateId)
+      const readByActor = item.receipt.messageId === item.message.messageId
+        && item.receipt.recipientId === data.actor.teammateId
+        && item.receipt.state === ReceiptState.Read
+        && item.receipt.readAt !== null
       if (!readByActor || !addressed) fail(OperationCode.InvalidRequest)
-      return { message, receipt }
-    }), (item) => item.message.messageId)
-    const empty = boolean(data["empty"])
+    }
     const keys = items.map((item) => this.pageKey(item.message, item.receipt.seq ?? 0))
-    if (empty !== (items.length === 0) || !this.chronological(keys)) fail(OperationCode.InvalidRequest)
+    if (data.empty !== (items.length === 0) || !this.chronological(keys)) fail(OperationCode.InvalidRequest)
     return {
-      actor,
+      actor: data.actor,
       items,
-      empty,
-      remaining: sequence(data["remaining"]),
-      cancelled: sequence(data["cancelled"]),
-      selection: choice(data["selection"], ["oldest", "latest"]),
+      empty: data.empty,
+      remaining: data.remaining,
+      cancelled: data.cancelled,
+      selection: data.selection,
     }
   }
 
-  private ackAllData(raw: unknown): Extract<RetainedResultV1, { op: "ack-all" }>["data"] {
-    // Results retained before v0.2.3 have no `skipped` list.
-    const data = parseObject(raw, ["actor", "receipts", ...optional(raw, "skipped"), "cursor"])
-    const actor = this.identityView(data["actor"])
-    const receipts = unique(array(data["receipts"], this.receipt), (receipt) => receipt.messageId)
-    // An absent list stays absent so a retained result re-encodes to its stored bytes.
-    const skipped = data["skipped"] === undefined ? {} : { skipped: unique(array(data["skipped"], messageId), (id) => id) }
-    const foreign = receipts.some((receipt) => receipt.recipientId !== actor.teammateId || receipt.state !== ReceiptState.Acked)
-    if (receipts.length > BULK_LIMIT || (skipped.skipped?.length ?? 0) > BULK_LIMIT || foreign) fail(OperationCode.InvalidRequest)
-    return { actor, receipts, ...skipped, cursor: this.ackCursor(data["cursor"]) }
+  private validateAckAllData(raw: unknown): Extract<RetainedResultV1, { op: "ack-all" }>["data"] {
+    const data = parseWithOperationError(AckAllDataSchema, raw)
+    const receipts = assertUnique(data.receipts, (receipt) => receipt.messageId)
+    const skipped = data.skipped === undefined ? undefined : assertUnique(data.skipped, (id) => id)
+    const foreign = receipts.some((receipt) => receipt.recipientId !== data.actor.teammateId || receipt.state !== ReceiptState.Acked)
+    if (receipts.length > BULK_LIMIT || (skipped?.length ?? 0) > BULK_LIMIT || foreign) {
+      fail(OperationCode.InvalidRequest)
+    }
+    return {
+      actor: data.actor,
+      receipts,
+      ...(skipped === undefined ? {} : { skipped }),
+      cursor: data.cursor,
+    }
   }
 
-  private cancelData(raw: unknown): Extract<RetainedResultV1, { op: "cancel" }>["data"] {
-    const data = parseObject(raw, ["actor", "items", "cursor"])
-    const items = unique(array(data["items"], (value) => {
-      const item = parseObject(value, ["messageId", "recipientId", "state", "changed"])
-      const state = choice(item["state"], ["cancelled", "read", "acked", "superseded", "missing"])
-      const changed = boolean(item["changed"])
-      if (changed && state !== "cancelled") fail(OperationCode.InvalidRequest)
-      return { messageId: messageId(item["messageId"]), recipientId: uuid(item["recipientId"]), state, changed }
-    }), (item) => `${item.messageId}/${item.recipientId}`)
+  private validateCancelData(raw: unknown): Extract<RetainedResultV1, { op: "cancel" }>["data"] {
+    const data = parseWithOperationError(CancelDataSchema, raw)
+    const items = assertUnique(data.items, (item) => `${item.messageId}/${item.recipientId}`)
     if (items.length > BULK_LIMIT) fail(OperationCode.InvalidRequest)
-    return { actor: this.identityView(data["actor"]), items, cursor: this.cancelCursor(data["cursor"]) }
+    return {
+      actor: data.actor,
+      items,
+      cursor: data.cursor,
+    }
   }
 
   /** Whether a decoded retained result is exactly what REQUEST committed at COMMITTEDAT. */
   private agrees(result: RetainedResultV1, request: RequestV1, committedAt: string): boolean {
-    const actor = request.input.actor
+    const actor = ActorRefSchema.parse(request.input.actor)
     const sameActor = (view: IdentityViewV1): boolean => view.teammateId === actor.teammateId && view.sessionId === actor.sessionId
     switch (result.op) {
       case RequestOp.Send:

@@ -2,21 +2,19 @@ import { z } from "zod"
 
 import {
   BODY_LIMIT,
-  BroadcastAudienceSchema,
+  BroadcastAudience,
+  CHAT_KINDS,
   CallerMode,
   CancelSelectionKind,
-  ChatKindSchema,
   FRAME_UUID,
-  MessagePrioritySchema,
+  MessagePriority,
   OperationCode,
   REQUEST_LIMIT,
   RESULT_LIMIT,
-  ReplyAudienceSchema,
+  ReplyAudience,
   RequestOp,
-  RequestOpSchema,
   ThreadAction,
-  ThreadActionSchema,
-  WaitOutcomeSchema,
+  WaitOutcome,
   canonicalJson,
 } from "@ttt/core"
 import type {
@@ -42,6 +40,14 @@ import {
   uuidSchema,
   wellFormedTextSchema,
 } from "@ttt/engine"
+
+const BroadcastAudienceSchema = z.enum(BroadcastAudience)
+const ChatKindSchema = z.enum(CHAT_KINDS)
+const MessagePrioritySchema = z.enum(MessagePriority)
+const ReplyAudienceSchema = z.enum(ReplyAudience)
+const RequestOpSchema = z.enum(RequestOp)
+const ThreadActionSchema = z.enum(ThreadAction)
+const WaitOutcomeSchema = z.enum(WaitOutcome)
 
 /** One wait may last at most a day; a longer one is a configuration error, not a wait. */
 const WAIT_SECONDS_LIMIT = 86_400

@@ -18,6 +18,7 @@ import type { ActorRef, BulkCursorV1, ReceiptViewV1, RegistrationV1, RequestV1, 
 import { deliveries, fail, mailboxSequences, messageRecipients, messages, receipts, sequence, stamp, threads } from "@ttt/engine"
 import type { BoardTransaction } from "@ttt/engine"
 
+import { DeliveryRepository } from "../repositories/delivery-repository.ts"
 import { IdentityRepository } from "../repositories/identity-repository.ts"
 import type { AppliedRegistration } from "../repositories/identity-repository.ts"
 import { NoticeRepository } from "../repositories/notice-repository.ts"
@@ -279,9 +280,9 @@ export class MailboxOperations {
       bodySha256: createHash("sha256").update(input.body).digest("hex"),
     }).run()
     const nowMs = Date.parse(now)
-    const notices = new NoticeRepository(tx)
+    const deliveryRepo = new DeliveryRepository(tx)
     // Batches are captured before any receipt is written.
-    const batches = input.targets.map((target) => (input.priority === MessagePriority.Urgent ? nowMs : notices.deliveryBatch(target.teammateId, nowMs)))
+    const batches = input.targets.map((target) => (input.priority === MessagePriority.Urgent ? nowMs : deliveryRepo.deliveryBatch(target.teammateId, nowMs)))
     for (const [position, target] of input.targets.entries()) {
       const previous = tx.select().from(mailboxSequences).where(eq(mailboxSequences.teammateId, target.teammateId)).get()
       const seq = previous?.nextSeq ?? 1

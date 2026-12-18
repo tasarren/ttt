@@ -25,13 +25,13 @@ export type BackupManifest = {
 /** A verified backup: the manifest, its exact text and the absolute database path it describes. */
 export type VerifiedBackup = { manifest: BackupManifest; manifestSha256: string; databasePath: string; manifestPath: string }
 
-export function flushPath(path: string): void {
+function flushPath(path: string): void {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
   try { fsyncSync(fd) } finally { closeSync(fd) }
 }
 
 /** UTF-8 text of a regular file of at most `limit` bytes, opened without following a final symlink. */
-export function readSmallFile(path: string, limit: number): string {
+function readSmallFile(path: string, limit: number): string {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const stat = fstatSync(fd)
@@ -41,7 +41,7 @@ export function readSmallFile(path: string, limit: number): string {
 }
 
 /** Size and SHA-256 of a regular file, read without following a final symlink. */
-export function fileDigest(path: string): { bytes: number; sha256: string } {
+function fileDigest(path: string): { bytes: number; sha256: string } {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
   try {
     const hash = createHash("sha256")

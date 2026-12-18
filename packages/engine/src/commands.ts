@@ -3,15 +3,16 @@ import { readdir } from "node:fs/promises"
 import { join } from "node:path"
 import { createInterface } from "node:readline/promises"
 
+import { cliCommand } from "@ttt/cli-kit"
+import type { CliModule, CommandDef } from "@ttt/cli-kit"
 import {
   CliError,
-  cliCommand,
   errorMessage,
   isErrno,
   storePath,
   usageError,
 } from "@ttt/core"
-import type { CommandContext, CommandDef, TttModule } from "@ttt/core"
+import type { CommandContext } from "@ttt/core"
 
 import { StoreBackup, restorePath } from "./backup.ts"
 import { LegacyImporter } from "./import.ts"
@@ -185,14 +186,14 @@ async function migrate(deps: EngineCommandDeps, ctx: CommandContext, options: Mi
   }
 }
 
-export function createEngineModule(deps: EngineCommandDeps = {}): TttModule {
+export function createEngineModule(deps: EngineCommandDeps = {}): CliModule {
   return {
     name: "engine",
     commands: [createDbCommand(deps), createMigrateCommand(deps)],
   }
 }
 
-export const engineModule: TttModule = createEngineModule()
+export const engineModule: CliModule = createEngineModule()
 
 async function reportUntransferred(home: string, stdout: NodeJS.WritableStream): Promise<void> {
   const layouts = (await names(join(home, "layouts"))).filter((name) => name.endsWith(".jsonc"))

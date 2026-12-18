@@ -5,7 +5,7 @@ import { digest, fail, messageId, operationResultBodies, operationResults, seque
 import type { BoardDatabase, BoardTransaction } from "@ttt/engine"
 
 import { IdentityRepository } from "../repositories/identity-repository.ts"
-import { NoticeRepository } from "../repositories/notice-repository.ts"
+import { DeliveryRepository } from "../repositories/delivery-repository.ts"
 import { QueryRepository } from "../repositories/query-repository.ts"
 import { ViewBuilder } from "../repositories/view-builder.ts"
 import type { WaitContext } from "../repositories/wait-repository.ts"
@@ -113,7 +113,7 @@ export class MailboxScheduler {
   /** Daemon-scheduler work on the writer: claim, finish or reset active-delivery attempts. */
   delivery(job: DeliveryJob, context: WaitContext): DeliveryResult {
     return this.db.write((tx) => {
-      const { result, changed } = new NoticeRepository(tx).delivery(job, context)
+      const { result, changed } = new DeliveryRepository(tx).delivery(job, context)
       return { value: result, changed }
     })
   }
@@ -122,7 +122,7 @@ export class MailboxScheduler {
   settleExpired(now: string = new Date().toISOString()): number {
     const time = stamp(now)
     return this.db.write((tx) => {
-      const settled = new NoticeRepository(tx).settleExpired(time)
+      const settled = new DeliveryRepository(tx).settleExpired(time)
       return { value: settled, changed: settled > 0 }
     })
   }

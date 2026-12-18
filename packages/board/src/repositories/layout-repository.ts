@@ -1,10 +1,12 @@
 import { and, asc, eq } from "drizzle-orm"
 import { z } from "zod"
 
-import { OperationCode, RecordsOp, RecordsOpSchema, SavedRecordError, SavedRecordErrorCode, assertName, canonicalJson } from "@ttt/core"
+import { OperationCode, RecordsOp, SavedRecordError, SavedRecordErrorCode, assertName, canonicalJson } from "@ttt/core"
 import type { SavedContent, SavedLayout, SavedLayoutInput, SavedSessionRecord } from "@ttt/core"
 import { fail, isoStampSchema, layouts, parseWithOperationError, safeIntSchema, sessionRecords, uuidSchema, wellFormedTextSchema } from "@ttt/engine"
 import type { BoardDatabase } from "@ttt/engine"
+
+const RecordsOpSchema = z.enum(RecordsOp)
 
 type LayoutRow = typeof layouts.$inferSelect
 type SessionRecordRow = typeof sessionRecords.$inferSelect
