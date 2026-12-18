@@ -5,8 +5,8 @@ import type { Duplex } from "node:stream"
 import { join } from "node:path"
 import { Worker } from "node:worker_threads"
 
-import { ControlOp, DaemonEvent, ModuleRegistry, TTT_VERSION, isErrno } from "@ttt/core"
-import type { DaemonEventMap, DeliveryJob, DeliveryResult } from "@ttt/core"
+import { ControlOp, DaemonEvent, ModuleRegistry, RuntimeBindingKind, TTT_VERSION, isErrno } from "@ttt/core"
+import type { DaemonEventMap, DeliveryJob, DeliveryResult, RuntimeSettings } from "@ttt/core"
 import { EventBus, EventSource } from "@ttt/events"
 import {
   API_VERSION,
@@ -21,8 +21,8 @@ import {
   controlProtocol,
 } from "./protocol.ts"
 import type { ApplicationState, ControlRequest, ControlResponse, DeliveryCommand, WorkerInput } from "./protocol.ts"
-import { DaemonConfig } from "./settings.ts"
-import type { LoadedDaemonConfig, RuntimeSettings } from "./settings.ts"
+import type { LoadedDaemonConfig } from "./config/daemon-config.ts"
+import { quietWindow } from "./config/env.ts"
 import { DeliveryScheduler } from "./delivery.ts"
 import { Dispatcher } from "./dispatch.ts"
 import { ClosedPaneSweep } from "./sweep.ts"
@@ -63,10 +63,13 @@ function createDeliveryScheduler(
   registry: ModuleRegistry,
   bus: EventBus<DaemonEventMap>,
 ): DeliveryScheduler | null {
-  const panes = settings.tmux.enabled !== false && registry.paneDeliveryHandler() !== undefined
-  const wake = settings.wake.enabled && registry.wakeDeliveryHandler() !== undefined
+  const providers = registry.bindingProviders()
+  const panes = settings.tmux.enabled !== false && registry.bindingProvider(RuntimeBindingKind.Tmux)?.deliver !== undefined
+  const wake = settings.wake.enabled && providers.some(
+    (provider) => provider.kind !== RuntimeBindingKind.Tmux && provider.deliver !== undefined,
+  )
   if (!panes && !wake) return null
-  return new DeliveryScheduler({ post, registry, bus, panes, wake, window: DaemonConfig.quietWindow() })
+  return new DeliveryScheduler({ post, registry, bus, panes, wake, window: quietWindow() })
 }
 
 /**
@@ -427,7 +430,7 @@ export class DaemonServer {
             const post = (job: DeliveryJob): Promise<DeliveryResult> => this.postDelivery(writer.worker, job)
             this.scheduler = createDeliveryScheduler(this.options.config.settings, post, this.registry, this.bus)
             this.scheduler?.start()
-            this.sweep = new ClosedPaneSweep(post, this.registry)
+            this.sweep = new ClosedPaneSweep(post, this.registry, undefined, this.bus)
             this.sweep.start()
             this.registry.registerDaemonSubscribers(this.bus, {
               bus: this.bus,

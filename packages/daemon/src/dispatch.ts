@@ -1,11 +1,19 @@
 import type { Duplex } from "node:stream"
 import type { Worker } from "node:worker_threads"
-import { CHUNK_LIMIT, OperationCode, REQUEST_LIMIT, RESULT_LIMIT } from "@ttt/core"
-import type { DaemonEventMap, IdentityViewV1, MessageViewV1, ReceiptViewV1 } from "@ttt/core"
+import { CHUNK_LIMIT, DaemonEvent, OperationCode, REQUEST_LIMIT, RESULT_LIMIT } from "@ttt/core"
+import type {
+  DaemonEventMap,
+  IdentityViewV1,
+  MessageViewV1,
+  ReceiptViewV1,
+  SessionViewV1,
+  ThreadAction,
+  ThreadSummaryV1,
+} from "@ttt/core"
 import type { EventBus, EventEnvelope } from "@ttt/events"
 import {
   CHUNK_FRAME_LIMIT, CONNECTION_INPUT_LIMIT, CONNECTION_LIMIT, CONNECTION_JOB_LIMIT, CONTROL_LIMIT, GLOBAL_INPUT_LIMIT, GLOBAL_JOB_LIMIT, GLOBAL_OUTPUT_LIMIT,
-  PROGRESS_TIMEOUT_MS, SOCKET_OUTPUT_LIMIT, WATCH_LIMIT_MS, ControlCode, ControlError, TransportCode, encodeControlResponse, isUuid, parseControlRequest,
+  PROGRESS_TIMEOUT_MS, SOCKET_OUTPUT_LIMIT, WATCH_LIMIT_MS, ControlCode, ControlError, TransportCode, controlProtocol, isUuid,
 } from "./protocol.ts"
 import type { ControlRequest, ControlResponse, JobDone, StreamPlan, WorkerJob } from "./protocol.ts"
 
@@ -322,20 +330,127 @@ export class Dispatcher {
       const op = result["op"]
       const data = result["data"] as Record<string, unknown> | undefined
       if (data === undefined) return
-      if (op === "send" || op === "reply" || op === "broadcast") {
-        bus.emit("daemon.mail.sent", {
-          requestId: typeof parsed["requestId"] === "string" ? parsed["requestId"] : "",
-          op,
-          message: data["message"] as MessageViewV1,
-          receipts: data["receipts"] as ReceiptViewV1[],
-        })
-      } else if (op === "read") {
-        const items = Array.isArray(data["items"]) ? data["items"] as { message: MessageViewV1 }[] : []
-        if (items.length > 0) {
-          bus.emit("daemon.mail.read", {
-            actor: data["actor"] as IdentityViewV1,
-            messageIds: items.map((item) => item.message.messageId),
+      const requestInput = own(work.value, "input")
+
+      switch (op) {
+        case "send":
+        case "reply":
+        case "broadcast":
+          bus.emit(DaemonEvent.MailSent, {
+            requestId: typeof parsed["requestId"] === "string" ? parsed["requestId"] : "",
+            op,
+            message: data["message"] as MessageViewV1,
+            receipts: data["receipts"] as ReceiptViewV1[],
           })
+          break
+        case "read": {
+          const items = Array.isArray(data["items"]) ? data["items"] as { message: MessageViewV1 }[] : []
+          if (items.length > 0) {
+            bus.emit(DaemonEvent.MailRead, {
+              actor: data["actor"] as IdentityViewV1,
+              messageIds: items.map((item) => item.message.messageId),
+            })
+          }
+          break
+        }
+        case "ack": {
+          const receipt = data["receipt"] as ReceiptViewV1 | undefined
+          if (receipt !== undefined) {
+            const rawNote = own(requestInput, "note")
+            const actor = own(requestInput, "actor") as IdentityViewV1 | undefined
+            bus.emit(DaemonEvent.MailAcked, {
+              actor: actor ?? { sessionId: "", session: "", teammateId: receipt.recipientId, teammate: "" },
+              messageIds: [receipt.messageId],
+              note: typeof rawNote === "string" ? rawNote : null,
+            })
+          }
+          break
+        }
+        case "ack-all": {
+          const receipts = Array.isArray(data["receipts"]) ? data["receipts"] as ReceiptViewV1[] : []
+          if (receipts.length > 0) {
+            const rawNote = own(requestInput, "note")
+            bus.emit(DaemonEvent.MailAcked, {
+              actor: data["actor"] as IdentityViewV1,
+              messageIds: receipts.map((receipt) => receipt.messageId),
+              note: typeof rawNote === "string" ? rawNote : null,
+            })
+          }
+          break
+        }
+        case "cancel": {
+          const items = Array.isArray(data["items"])
+            ? data["items"] as { messageId: string; changed: boolean }[]
+            : []
+          const cancelledIds = items.filter((item) => item.changed).map((item) => item.messageId)
+          if (cancelledIds.length > 0) {
+            bus.emit(DaemonEvent.MailCancelled, {
+              actor: data["actor"] as IdentityViewV1,
+              messageIds: cancelledIds,
+            })
+          }
+          break
+        }
+        case "thread-update": {
+          const thread = data["thread"] as ThreadSummaryV1
+          const action = own(requestInput, "action") as ThreadAction | undefined
+          const actor = own(requestInput, "actor") as IdentityViewV1 | undefined
+          if (action !== undefined && actor !== undefined) {
+            bus.emit(DaemonEvent.ThreadUpdated, {
+              actor,
+              threadId: thread.threadId,
+              action,
+              thread,
+            })
+          }
+          break
+        }
+        case "session-create": {
+          const session = data["session"] as SessionViewV1
+          const actor = own(requestInput, "actor") as IdentityViewV1 | undefined
+          bus.emit(DaemonEvent.SessionCreated, {
+            session,
+            ...(actor === undefined ? {} : { actor }),
+          })
+          break
+        }
+        case "session-rename":
+          bus.emit(DaemonEvent.SessionRenamed, {
+            session: data["session"] as SessionViewV1,
+            previousName: typeof data["previous"] === "string" ? data["previous"] : "",
+          })
+          break
+        case "register":
+          bus.emit(DaemonEvent.TeammateJoined, {
+            actor: data["actor"] as IdentityViewV1,
+            bindingId: "",
+            kind: "shell",
+          })
+          break
+        case "join": {
+          const rawKind = own(requestInput, "harness")
+          const rawReplace = own(requestInput, "replace")
+          bus.emit(DaemonEvent.TeammateJoined, {
+            actor: data["actor"] as IdentityViewV1,
+            bindingId: typeof data["bindingId"] === "string" ? data["bindingId"] : "",
+            kind: typeof rawKind === "string" ? rawKind : "shell",
+            ...(typeof rawReplace === "boolean" ? { replaced: rawReplace } : {}),
+          })
+          break
+        }
+        case "rename":
+          bus.emit(DaemonEvent.TeammateRenamed, {
+            actor: data["actor"] as IdentityViewV1,
+            previousName: typeof data["previousName"] === "string" ? data["previousName"] : "",
+          })
+          break
+        case "leave": {
+          const rawHandoff = own(requestInput, "handoff")
+          bus.emit(DaemonEvent.TeammateLeft, {
+            actor: data["actor"] as IdentityViewV1,
+            handoffPresent: typeof rawHandoff === "string" && rawHandoff.length > 0,
+          })
+          break
         }
       }
     } catch {
@@ -348,12 +463,12 @@ export class Dispatcher {
     this.release(conn, size)
     let response: ControlResponse
     let end = false
-    try { response = this.options.control(parseControlRequest(bytes)) } catch(error) {
+    try { response = this.options.control(controlProtocol.parseControlRequest(bytes)) } catch(error) {
       const refusal = error instanceof ControlError ? error : new ControlError(ControlCode.Internal)
       end = refusal.callId === null
       response = { v: 1, callId: refusal.callId, kind: "error", code: refusal.code, instanceId: this.options.instanceId }
     }
-    const frame = encodeControlResponse(response)
+    const frame = controlProtocol.encodeControlResponse(response)
     this.reply(conn, frame.subarray(0, frame.length - 1).toString())
     if (end) this.end(conn)
   }

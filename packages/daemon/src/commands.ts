@@ -1,5 +1,6 @@
-import { cliCommand } from "@ttt/core"
-import type { CommandContext, CommandDef } from "@ttt/core"
+import { cliCommand } from "@ttt/cli-kit"
+import type { CommandDef } from "@ttt/cli-kit"
+import type { CommandContext } from "@ttt/core"
 
 import { daemonStatus, restartDaemon, startDaemon, stopDaemon } from "./start.ts"
 

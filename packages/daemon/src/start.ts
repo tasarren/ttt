@@ -9,11 +9,13 @@ import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
 
 import { CliError, errorMessage, isErrno } from "@ttt/core"
-import { CONTROL_LIMIT, CONTROL_TIMEOUT_MS, START_TIMEOUT_MS, STOP_TIMEOUT_MS, ControlCode, ControlError, DaemonState, isStartupError, parseControlResponse } from "./protocol.ts"
+import { CONTROL_LIMIT, CONTROL_TIMEOUT_MS, START_TIMEOUT_MS, STOP_TIMEOUT_MS, ControlCode, ControlError, DaemonState, controlProtocol } from "./protocol.ts"
 import type { ConfigResponse, ControlRequest, ControlResponse, StatusResponse } from "./protocol.ts"
-import { daemonHome, deserializeRuntimeSettings } from "./settings.ts"
-import type { CallerEnv, Settings } from "./settings.ts"
-import { canonicalHome, probeOwnership, socketPath } from "./ownership.ts"
+import { daemonHome } from "./config/env.ts"
+import type { CallerEnv } from "./config/env.ts"
+import { deserializeRuntimeSettings } from "./config/config-codec.ts"
+import type { Settings } from "./config/config-codec.ts"
+import { HomeOwnership, socketPath } from "./ownership.ts"
 
 const exec = promisify(execFile)
 
@@ -55,7 +57,7 @@ function control(home: string, request: ControlRequest, timeout = CONTROL_TIMEOU
       if (newline < 0) return
       try {
         if (newline !== buffer.length - 1) throw new CliError("extra daemon control data", 4)
-        done(undefined, parseControlResponse(buffer.subarray(0, newline), request.callId))
+        done(undefined, controlProtocol.parseControlResponse(buffer.subarray(0, newline), request.callId))
       } catch(error) {
         done(error instanceof ControlError ? new CliError(`incompatible daemon control: ${error.code}`, 4)
           : error instanceof Error ? error : new Error(String(error)))
@@ -80,17 +82,17 @@ async function configOf(home: string, timeout = CONTROL_TIMEOUT_MS): Promise<Con
 }
 
 export async function daemonStatus(input: string): Promise<DaemonStatus> {
-  const home = await canonicalHome(input, false)
+  const home = await HomeOwnership.canonical(input, false)
   if (home === undefined) return { state: "stopped", home: resolve(input) }
   try { return await status(home) } catch(error) {
     if (!missingEndpoint(error)) throw error
-    const lock = probeOwnership(home)
+    const lock = new HomeOwnership(home).probe()
     return { state: lock === "available" || lock === "missing" ? "stopped" : "unreachable", home }
   }
 }
 
 export async function daemonConfigIfRunning(input: string): Promise<ConfigResponse | null> {
-  const home = await canonicalHome(input, false)
+  const home = await HomeOwnership.canonical(input, false)
   if (home === undefined) return null
   try { return await configOf(home) } catch(error) {
     if (missingEndpoint(error)) return null
@@ -123,7 +125,7 @@ export async function diskConfig(home: string, mode: "show" | "validate", binPat
 async function launch(options: StartOptions, replaceInstanceId: string | null): Promise<StatusResponse> {
   const timeout = replaceInstanceId !== null ? START_TIMEOUT_MS + STOP_TIMEOUT_MS : START_TIMEOUT_MS
   const deadline = performance.now() + timeout
-  const home = await canonicalHome(options.home, true)
+  const home = await HomeOwnership.canonical(options.home, true)
   if (home === undefined) throw new CliError("home unavailable", 4)
   const logs = join(home, "logs")
   await mkdir(logs, { recursive: true, mode: 0o700 })
@@ -148,7 +150,7 @@ async function launch(options: StartOptions, replaceInstanceId: string | null): 
   try {
     supervisor.once("error", (error) => { failed.launch = error })
     supervisor.on("message", (value: unknown) => {
-      if (isStartupError(value, instanceId)) failed.startup = new CliError(value.message, value.exitCode)
+      if (controlProtocol.isStartupError(value, instanceId)) failed.startup = new CliError(value.message, value.exitCode)
     })
     supervisor.unref()
   } finally { closeSync(fd) }
@@ -182,7 +184,7 @@ async function launch(options: StartOptions, replaceInstanceId: string | null): 
 }
 
 export async function startDaemon(options: StartOptions): Promise<StatusResponse> {
-  const home = await canonicalHome(options.home, true)
+  const home = await HomeOwnership.canonical(options.home, true)
   if (home === undefined) throw new CliError("home unavailable", 4)
   try {
     const found = await status(home, 250)
@@ -214,12 +216,12 @@ export async function readyDaemon(binPath: string, expected?: SnapshotRef): Prom
 
 export async function stopDaemon(input: string, expectedInstanceId?: string): Promise<{ state: "stopped"; instanceId: string | null }> {
   const deadline = performance.now() + STOP_TIMEOUT_MS
-  const home = await canonicalHome(input, false)
+  const home = await HomeOwnership.canonical(input, false)
   if (home === undefined) return { state: "stopped", instanceId: null }
   let target: StatusResponse
   try { target = await status(home, Math.min(CONTROL_TIMEOUT_MS, deadline - performance.now())) } catch(error) {
     if (!missingEndpoint(error)) throw error
-    const lock = probeOwnership(home)
+    const lock = new HomeOwnership(home).probe()
     if (lock === "available" || lock === "missing") return { state: "stopped", instanceId: null }
     throw new CliError(`owner is held or unreachable: ${errorMessage(error)}`, 4)
   }
@@ -249,14 +251,14 @@ export async function stopDaemon(input: string, expectedInstanceId?: string): Pr
       if (error instanceof CliError && error.message.startsWith("concurrent daemon owner ")) throw error
       /* Endpoint absence alone never proves release of ownership. */
     }
-    if (probeOwnership(home) === "available") return { state: "stopped", instanceId: target.instanceId }
+    if (new HomeOwnership(home).probe() === "available") return { state: "stopped", instanceId: target.instanceId }
     await delay(25)
   } while (performance.now() < deadline)
   throw new CliError(`shutdown of ${target.instanceId} is incomplete`, 4)
 }
 
 export async function restartDaemon(options: StartOptions): Promise<StatusResponse> {
-  const home = await canonicalHome(options.home, true)
+  const home = await HomeOwnership.canonical(options.home, true)
   if (home === undefined) throw new CliError("home unavailable", 4)
   let previousInstanceId: string | null = null
   try {

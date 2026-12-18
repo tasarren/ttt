@@ -121,19 +121,3 @@ export class HomeOwnership {
     await unlink(path)
   }
 }
-
-export async function canonicalHome(input: string, create: boolean): Promise<string | undefined> {
-  return HomeOwnership.canonical(input, create)
-}
-
-export function acquireOwnership(home: string): () => void {
-  return new HomeOwnership(home).acquire()
-}
-
-export function probeOwnership(home: string): "available" | "held" | "missing" | "uncertain" {
-  return new HomeOwnership(home).probe()
-}
-
-export async function recoverSocket(home: string): Promise<void> {
-  return new HomeOwnership(home).recoverSocket()
-}

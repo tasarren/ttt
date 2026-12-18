@@ -1,5 +1,6 @@
-import { DELIVERY_RECIPIENT_LIMIT, errorMessage } from "@ttt/core"
+import { DELIVERY_RECIPIENT_LIMIT, DeliveryChannel, DeliveryMode, RuntimeBindingKind, errorMessage } from "@ttt/core"
 import type {
+  BindingProvider,
   DaemonEventMap,
   DeliveryAttempt,
   DeliveryHandlerContext,
@@ -26,8 +27,8 @@ export interface DeliverySchedulerOptions {
 }
 
 /**
- * Coordinates active delivery attempts by delegating wake and tmux-paste execution
- * to capability handlers registered in `ModuleRegistry` (zero direct tmux or harness imports).
+ * Coordinates active delivery attempts by delegating execution to ordered
+ * `BindingProvider` capabilities registered in `ModuleRegistry` (zero direct tmux or harness imports).
  */
 export class DeliveryScheduler {
   private readonly options: DeliverySchedulerOptions
@@ -81,14 +82,24 @@ export class DeliveryScheduler {
     }, delay)
   }
 
+  private hasWakeProvider(): boolean {
+    return this.options.registry.bindingProviders().some(
+      (provider) => provider.kind !== RuntimeBindingKind.Tmux && provider.deliver !== undefined,
+    )
+  }
+
+  private hasPaneProvider(): boolean {
+    return this.options.registry.bindingProvider(RuntimeBindingKind.Tmux)?.deliver !== undefined
+  }
+
   private async poll(): Promise<void> {
     try {
       const claim = await this.options.post({
         op: "claim",
         window: this.options.window,
         recipients: DELIVERY_RECIPIENT_LIMIT,
-        panes: this.options.panes && this.options.registry.paneDeliveryHandler() !== undefined,
-        wake: this.options.wake && this.options.registry.wakeDeliveryHandler() !== undefined,
+        panes: this.options.panes && this.hasPaneProvider(),
+        wake: this.options.wake && this.hasWakeProvider(),
       })
       if (claim.op !== "claim") return
       for (const attempt of claim.attempts) {
@@ -104,10 +115,25 @@ export class DeliveryScheduler {
     }
   }
 
-  private async runAttempt(attempt: DeliveryAttempt): Promise<void> {
-    const wakeHandler = this.options.wake && attempt.wake !== null ? this.options.registry.wakeDeliveryHandler() : undefined
-    const paneHandler = this.options.panes && attempt.descriptor !== null ? this.options.registry.paneDeliveryHandler() : undefined
+  private selectProviders(attempt: DeliveryAttempt): Array<{ provider: BindingProvider; channel: DeliveryChannel; bindingId: string }> {
+    const selected: Array<{ provider: BindingProvider; channel: DeliveryChannel; bindingId: string }> = []
+    for (const provider of this.options.registry.bindingProviders()) {
+      if (provider.deliver === undefined) continue
+      const isTmux = provider.kind === RuntimeBindingKind.Tmux
+      if (isTmux) {
+        if (this.options.panes && attempt.descriptor !== null) {
+          selected.push({ provider, channel: DeliveryChannel.Tmux, bindingId: attempt.paneBindingId ?? attempt.bindingId })
+        }
+        continue
+      }
+      if (this.options.wake && attempt.wake !== null && attempt.wake.kind === provider.kind) {
+        selected.push({ provider, channel: DeliveryChannel.Wake, bindingId: attempt.bindingId })
+      }
+    }
+    return selected
+  }
 
+  private async runAttempt(attempt: DeliveryAttempt): Promise<void> {
     const makeCtx = (): DeliveryHandlerContext => ({
       signal: this.controller.signal,
       recheck: async(targetBindingId?: string): Promise<RecheckedAttempt | null> => {
@@ -131,57 +157,24 @@ export class DeliveryScheduler {
       release: async(kind, descriptor): Promise<DeliveryResult> => this.options.post({ op: "release", kind, descriptor }),
     })
 
-    if (wakeHandler !== undefined) {
+    const mode: DeliveryMode = attempt.urgent ? DeliveryMode.Drop : DeliveryMode.Retry
+    for (const { provider, channel, bindingId } of this.selectProviders(attempt)) {
       this.options.bus.emit("daemon.delivery.attempted", {
         token: attempt.token,
-        bindingId: attempt.bindingId,
+        bindingId,
         recipientId: attempt.recipientId,
-        recipient: attempt.recipient,
-        channel: "wake",
-        urgent: attempt.urgent,
-        refs: attempt.refs,
+        channel,
+        mode,
       })
       try {
-        const res = await wakeHandler(attempt, makeCtx())
+        const res = await provider.deliver!(attempt, makeCtx())
         if (res.op === "recheck" && res.attempt === null) return
-        if (res.op === "finish" && res.completed > 0) {
+        if (res.op === "finish" && (channel === DeliveryChannel.Tmux || res.completed > 0)) {
           this.options.bus.emit("daemon.delivery.completed", {
             token: attempt.token,
-            bindingId: attempt.bindingId,
+            bindingId,
             recipientId: attempt.recipientId,
-            recipient: attempt.recipient,
-            channel: "wake",
-            accepted: attempt.refs,
-            retried: res.retried,
-            dropped: res.dropped,
-          })
-          return
-        }
-      } catch(error) {
-        if (!this.stopped) warn(`wake handler error for ${attempt.recipient}: ${errorMessage(error)}`)
-      }
-    }
-
-    if (paneHandler !== undefined) {
-      this.options.bus.emit("daemon.delivery.attempted", {
-        token: attempt.token,
-        bindingId: attempt.paneBindingId ?? attempt.bindingId,
-        recipientId: attempt.recipientId,
-        recipient: attempt.recipient,
-        channel: "tmux",
-        urgent: attempt.urgent,
-        refs: attempt.refs,
-      })
-      try {
-        const res = await paneHandler(attempt, makeCtx())
-        if (res.op === "recheck" && res.attempt === null) return
-        if (res.op === "finish") {
-          this.options.bus.emit("daemon.delivery.completed", {
-            token: attempt.token,
-            bindingId: attempt.paneBindingId ?? attempt.bindingId,
-            recipientId: attempt.recipientId,
-            recipient: attempt.recipient,
-            channel: res.completed > 0 ? "tmux" : "dropped",
+            channel: res.completed > 0 ? channel : DeliveryChannel.Dropped,
             accepted: res.completed > 0 ? attempt.refs : [],
             retried: res.retried,
             dropped: res.dropped,
@@ -189,11 +182,11 @@ export class DeliveryScheduler {
           return
         }
       } catch(error) {
-        if (!this.stopped) warn(`pane handler error for ${attempt.recipient}: ${errorMessage(error)}`)
+        if (!this.stopped) warn(`${provider.kind} delivery error for ${attempt.recipient}: ${errorMessage(error)}`)
       }
     }
 
-    // No handler accepted the attempt; release it for retry or drop.
+    // No provider accepted the attempt; release it for retry or drop.
     const fallback = await this.options.post({
       op: "finish",
       token: attempt.token,
@@ -206,8 +199,7 @@ export class DeliveryScheduler {
         token: attempt.token,
         bindingId: attempt.bindingId,
         recipientId: attempt.recipientId,
-        recipient: attempt.recipient,
-        channel: "dropped",
+        channel: DeliveryChannel.Dropped,
         accepted: [],
         retried: fallback.retried,
         dropped: fallback.dropped,

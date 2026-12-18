@@ -2,15 +2,11 @@ import { z } from "zod"
 
 import {
   ControlCode,
-  ControlCodeSchema,
   ControlOp,
   DaemonState,
-  DaemonStateSchema,
   TransportCode,
   UnavailableCode,
-  UnavailableCodeSchema,
   WorkerRole,
-  WorkerRoleSchema,
 } from "@ttt/core"
 import type {
   ApplicationState,
@@ -20,7 +16,12 @@ import type {
   SerializedRuntimeSettings,
   StatusResponse,
 } from "@ttt/core"
-import { parseSerializedRuntimeSettings } from "./settings.ts"
+import { parseSerializedRuntimeSettings } from "./config/config-codec.ts"
+
+const ControlCodeSchema = z.enum(ControlCode)
+const DaemonStateSchema = z.enum(DaemonState)
+const UnavailableCodeSchema = z.enum(UnavailableCode)
+const WorkerRoleSchema = z.enum(WorkerRole)
 
 const CONTROL_VERSION = 1
 export const CONTROL_LIMIT = 64 * 1024
@@ -226,151 +227,119 @@ function decodeControlJson(bytes: Uint8Array): unknown {
   }
 }
 
-export function parseControlRequest(bytes: Uint8Array): ControlRequest {
-  const decoded = PlainObjectSchema.safeParse(decodeControlJson(bytes))
-  if (!decoded.success) throw new ControlError(ControlCode.Invalid)
-
-  const rawRequest = decoded.data
-  const callId = isUuid(rawRequest["callId"]) ? rawRequest["callId"] : null
-  if (rawRequest["v"] !== CONTROL_VERSION) {
-    throw new ControlError(ControlCode.Unsupported, callId)
-  }
-  if (callId === null) {
-    throw new ControlError(ControlCode.Invalid)
-  }
-
-  const parsed = ControlRequestSchema.safeParse(rawRequest)
-  if (!parsed.success) {
-    throw new ControlError(ControlCode.Invalid, callId)
-  }
-  return parsed.data
-}
-
-export function encodeControlResponse(value: ControlResponse): Buffer {
-  const frame = Buffer.from(`${JSON.stringify(value)}\n`)
-  if (frame.length > CONTROL_LIMIT) throw new ControlError(ControlCode.Invalid)
-  return frame
-}
-
-export function parseControlResponse(bytes: Uint8Array, callId: string): ControlResponse {
-  const decoded = PlainObjectSchema.safeParse(decodeControlJson(bytes))
-  if (!decoded.success) throw new ControlError(ControlCode.Invalid)
-
-  const rawResponse = decoded.data
-  if (rawResponse["v"] !== 1 || rawResponse["callId"] !== callId || !isUuid(rawResponse["instanceId"])) {
-    throw new ControlError(ControlCode.Invalid)
-  }
-
-  switch (rawResponse["kind"]) {
-    case "error": {
-      const parsed = ErrorResponseSchema.safeParse(rawResponse)
-      if (!parsed.success) throw new ControlError(ControlCode.Invalid)
-      return parsed.data
-    }
-    case "stop": {
-      const parsed = StopResponseSchema.safeParse(rawResponse)
-      if (!parsed.success) throw new ControlError(ControlCode.Invalid)
-      return parsed.data
-    }
-    case "status": {
-      const parsed = StatusResponseSchema.safeParse(rawResponse)
-      if (!parsed.success) throw new ControlError(ControlCode.Invalid)
-      if (parsed.data.control.min > CONTROL_VERSION || parsed.data.control.max < CONTROL_VERSION) {
-        throw new ControlError(ControlCode.Unsupported)
-      }
-      return parsed.data
-    }
-    case "config": {
-      const parsed = ConfigResponseSchema.safeParse(rawResponse)
-      if (!parsed.success) throw new ControlError(ControlCode.Invalid)
-      let settings: SerializedRuntimeSettings
-      try {
-        settings = parseSerializedRuntimeSettings(parsed.data.settings)
-      } catch {
-        throw new ControlError(ControlCode.Invalid)
-      }
-      return {
-        v: 1,
-        callId: parsed.data.callId,
-        kind: "config",
-        home: parsed.data.home,
-        instanceId: parsed.data.instanceId,
-        configRevision: parsed.data.configRevision,
-        file: parsed.data.file,
-        settings,
-      }
-    }
-    default:
-      throw new ControlError(ControlCode.Invalid)
-  }
-}
-
-export function isActivation(value: unknown, kind: ActivationMessage["kind"], instanceId: string): value is ActivationMessage {
-  const parsed = ActivationMessageSchema.safeParse(value)
-  return parsed.success && parsed.data.kind === kind && parsed.data.instanceId === instanceId
-}
-
-export function isStartupError(value: unknown, instanceId: string): value is StartupError {
-  const parsed = StartupErrorSchema.safeParse(value)
-  return parsed.success && parsed.data.instanceId === instanceId
-}
-
-function parseWorkerInput(value: unknown): WorkerInput {
-  const parsed = WorkerInputSchema.safeParse(value)
-  if (!parsed.success) throw new ControlError(ControlCode.Invalid)
-  return parsed.data
-}
-
-export function parseWorkerMessage(value: unknown): WorkerMessage {
-  const parsed = WorkerMessageSchema.safeParse(value)
-  if (!parsed.success) throw new ControlError(ControlCode.Invalid)
-  if (parsed.data.kind === "done") {
-    // The stream plan comes from our own worker module; its shape is fixed by `StreamPlan`.
-    return {
-      kind: "done",
-      jobId: parsed.data.jobId,
-      frame: parsed.data.frame,
-      stream: parsed.data.stream as StreamPlan | null,
-    }
-  }
-  return parsed.data
-}
-
 /** Cohesive protocol codec for control socket frames and worker IPC messages. */
 export class ControlProtocol {
   readonly version = CONTROL_VERSION
   readonly limit = CONTROL_LIMIT
 
-  isUuid(value: unknown): value is string {
-    return isUuid(value)
-  }
-
   parseControlRequest(bytes: Uint8Array): ControlRequest {
-    return parseControlRequest(bytes)
+    const decoded = PlainObjectSchema.safeParse(decodeControlJson(bytes))
+    if (!decoded.success) throw new ControlError(ControlCode.Invalid)
+
+    const rawRequest = decoded.data
+    const callId = isUuid(rawRequest["callId"]) ? rawRequest["callId"] : null
+    if (rawRequest["v"] !== CONTROL_VERSION) {
+      throw new ControlError(ControlCode.Unsupported, callId)
+    }
+    if (callId === null) {
+      throw new ControlError(ControlCode.Invalid)
+    }
+
+    const parsed = ControlRequestSchema.safeParse(rawRequest)
+    if (!parsed.success) {
+      throw new ControlError(ControlCode.Invalid, callId)
+    }
+    return parsed.data
   }
 
   encodeControlResponse(value: ControlResponse): Buffer {
-    return encodeControlResponse(value)
+    const frame = Buffer.from(`${JSON.stringify(value)}\n`)
+    if (frame.length > CONTROL_LIMIT) throw new ControlError(ControlCode.Invalid)
+    return frame
   }
 
   parseControlResponse(bytes: Uint8Array, callId: string): ControlResponse {
-    return parseControlResponse(bytes, callId)
+    const decoded = PlainObjectSchema.safeParse(decodeControlJson(bytes))
+    if (!decoded.success) throw new ControlError(ControlCode.Invalid)
+
+    const rawResponse = decoded.data
+    if (rawResponse["v"] !== 1 || rawResponse["callId"] !== callId || !isUuid(rawResponse["instanceId"])) {
+      throw new ControlError(ControlCode.Invalid)
+    }
+
+    switch (rawResponse["kind"]) {
+      case "error": {
+        const parsed = ErrorResponseSchema.safeParse(rawResponse)
+        if (!parsed.success) throw new ControlError(ControlCode.Invalid)
+        return parsed.data
+      }
+      case "stop": {
+        const parsed = StopResponseSchema.safeParse(rawResponse)
+        if (!parsed.success) throw new ControlError(ControlCode.Invalid)
+        return parsed.data
+      }
+      case "status": {
+        const parsed = StatusResponseSchema.safeParse(rawResponse)
+        if (!parsed.success) throw new ControlError(ControlCode.Invalid)
+        if (parsed.data.control.min > CONTROL_VERSION || parsed.data.control.max < CONTROL_VERSION) {
+          throw new ControlError(ControlCode.Unsupported)
+        }
+        return parsed.data
+      }
+      case "config": {
+        const parsed = ConfigResponseSchema.safeParse(rawResponse)
+        if (!parsed.success) throw new ControlError(ControlCode.Invalid)
+        let settings: SerializedRuntimeSettings
+        try {
+          settings = parseSerializedRuntimeSettings(parsed.data.settings)
+        } catch {
+          throw new ControlError(ControlCode.Invalid)
+        }
+        return {
+          v: 1,
+          callId: parsed.data.callId,
+          kind: "config",
+          home: parsed.data.home,
+          instanceId: parsed.data.instanceId,
+          configRevision: parsed.data.configRevision,
+          file: parsed.data.file,
+          settings,
+        }
+      }
+      default:
+        throw new ControlError(ControlCode.Invalid)
+    }
   }
 
   isActivation(value: unknown, kind: ActivationMessage["kind"], instanceId: string): value is ActivationMessage {
-    return isActivation(value, kind, instanceId)
+    const parsed = ActivationMessageSchema.safeParse(value)
+    return parsed.success && parsed.data.kind === kind && parsed.data.instanceId === instanceId
   }
 
   isStartupError(value: unknown, instanceId: string): value is StartupError {
-    return isStartupError(value, instanceId)
+    const parsed = StartupErrorSchema.safeParse(value)
+    return parsed.success && parsed.data.instanceId === instanceId
   }
 
   parseWorkerInput(value: unknown): WorkerInput {
-    return parseWorkerInput(value)
+    const parsed = WorkerInputSchema.safeParse(value)
+    if (!parsed.success) throw new ControlError(ControlCode.Invalid)
+    return parsed.data
   }
 
   parseWorkerMessage(value: unknown): WorkerMessage {
-    return parseWorkerMessage(value)
+    const parsed = WorkerMessageSchema.safeParse(value)
+    if (!parsed.success) throw new ControlError(ControlCode.Invalid)
+    if (parsed.data.kind === "done") {
+      // The stream plan comes from our own worker module; its shape is fixed by `StreamPlan`.
+      return {
+        kind: "done",
+        jobId: parsed.data.jobId,
+        frame: parsed.data.frame,
+        stream: parsed.data.stream as StreamPlan | null,
+      }
+    }
+    return parsed.data
   }
 }
 

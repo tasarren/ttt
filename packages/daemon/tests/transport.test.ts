@@ -1,17 +1,18 @@
 import { randomUUID } from "node:crypto"
-import { mkdir, mkdtemp, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { createServer } from "node:net"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { describe, expect, test } from "vitest"
 
-import { DaemonState, TTT_VERSION, TransportCode, UnavailableCode } from "@ttt/core"
-import type { ControlRequest, ControlResponse, DaemonEventMap } from "@ttt/core"
+import { DaemonEvent, DaemonState, DeliveryChannel, TTT_VERSION, TransportCode, UnavailableCode } from "@ttt/core"
+import type { ConfigSectionParser, ControlRequest, ControlResponse, DaemonEventMap } from "@ttt/core"
 import { connectDaemon } from "@ttt/daemon-client"
 import { EventBus, EventSource } from "@ttt/events"
 import type { EventEnvelope } from "@ttt/events"
 
+import { DaemonConfig } from "../src/config/daemon-config.ts"
 import { Dispatcher } from "../src/dispatch.ts"
 import { RemoteWsServer } from "../src/ws-server.ts"
 
@@ -115,12 +116,11 @@ describe("ACC-81: Unix + Remote WebSocket Bearer auth and live subscribe event s
     const unsubWsAll = await wsFrameClient.subscribe(undefined, (env) => { wsAllEvents.push(env) })
 
     bus.emit("daemon.started", { home, instanceId: INSTANCE_ID, incarnation: randomUUID(), configRevision: CONFIG_REV })
-    bus.emit("daemon.delivery.completed", {
+    bus.emit(DaemonEvent.DeliveryCompleted, {
       token: "tok-1",
       bindingId: randomUUID(),
       recipientId: randomUUID(),
-      recipient: "Planner",
-      channel: "wake",
+      channel: DeliveryChannel.Wake,
       accepted: ["ttt-20261218-150000-deadbeef"],
       retried: 0,
       dropped: 0,
@@ -136,5 +136,30 @@ describe("ACC-81: Unix + Remote WebSocket Bearer auth and live subscribe event s
     unsubUnix()
     unsubWsFiltered()
     unsubWsAll()
+  })
+
+  test("DaemonConfig.load delegates static configParsers and enforces JSON-serializable slices", async(t) => {
+    const scratch = fileURLToPath(new URL("../../../tmp/", import.meta.url))
+    await mkdir(scratch, { recursive: true })
+    const home = await mkdtemp(join(scratch, "ttt-cfg-"))
+    t.onTestFinished(async() => {
+      await rm(home, { recursive: true, force: true })
+    })
+
+    const parsers = new Map<string, ConfigSectionParser>([
+      ["custom", (raw) => (raw === undefined ? { mode: "default" } : raw)],
+    ])
+    const omitted = await DaemonConfig.load(home, parsers)
+    expect(omitted.moduleSlices["custom"]).toEqual({ mode: "default" })
+
+    await writeFile(join(home, "config.jsonc"), JSON.stringify({ custom: { mode: "active", pattern: { source: "^ok$", flags: "" } } }))
+    const loaded = await DaemonConfig.load(home, parsers)
+    expect(loaded.moduleSlices["custom"]).toEqual({ mode: "active", pattern: { source: "^ok$", flags: "" } })
+    expect(JSON.parse(JSON.stringify(loaded.moduleSlices["custom"]))).toEqual(loaded.moduleSlices["custom"])
+
+    const badParsers = new Map<string, ConfigSectionParser>([
+      ["custom", () => undefined],
+    ])
+    await expect(DaemonConfig.load(home, badParsers)).rejects.toThrow(/non-JSON-serializable/)
   })
 })

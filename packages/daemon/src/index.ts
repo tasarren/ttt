@@ -16,31 +16,31 @@ export { ClosedPaneSweep } from "./sweep.ts"
 export { DeliveryScheduler, warn } from "./delivery.ts"
 export type { DeliverySchedulerOptions } from "./delivery.ts"
 export { Dispatcher, WakeReason } from "./dispatch.ts"
-export { candidate, guardian } from "./guardian.ts"
+export { guardian } from "./guardian.ts"
 export type { LaunchOptions } from "./guardian.ts"
-export { HomeOwnership, acquireOwnership, canonicalHome, isBusy, probeOwnership, recoverSocket, socketPath } from "./ownership.ts"
+export { HomeOwnership, isBusy, socketPath } from "./ownership.ts"
 export { RemoteWsServer } from "./ws-server.ts"
 export type { RemoteWsServerOptions } from "./ws-server.ts"
+export { DaemonConfig } from "./config/daemon-config.ts"
+export type { LegacyConfigCopy, LoadedDaemonConfig } from "./config/daemon-config.ts"
 export {
   DEPRECATED_KEYS,
-  DaemonConfig,
   ROOT_KEYS,
   SECTION_KEYS,
-  callerEnv,
-  codexEnv,
-  copyLegacySettings,
-  daemonHome,
   defaultRuntimeSettings,
   deserializeRuntimeSettings,
-  loadDaemonConfig,
-  outsideMarker,
   parseSerializedRuntimeSettings,
-  quietWindow,
   serializeRuntimeSettings,
+} from "./config/config-codec.ts"
+export {
+  callerEnv,
+  codexEnv,
+  daemonHome,
+  outsideMarker,
+  quietWindow,
   setupPaths,
   wakePath,
-} from "./settings.ts"
-export type { LegacyConfigCopy, LoadedDaemonConfig } from "./settings.ts"
+} from "./config/env.ts"
 export {
   API_VERSION,
   CHUNK_FRAME_LIMIT,
@@ -65,12 +65,6 @@ export {
   UnavailableCode,
   WATCH_LIMIT_MS,
   WorkerRole,
-  encodeControlResponse,
-  isActivation,
-  isStartupError,
   isUuid,
-  parseControlRequest,
-  parseControlResponse,
-  parseWorkerMessage,
 } from "./protocol.ts"
 export { DAEMON_USAGE, daemonCommand } from "./commands.ts"
