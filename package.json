@@ -22,7 +22,7 @@
     "opencode-plugin",
     "skills",
     "config.schema.json",
-    "docs/limitations.md",
+    "docs/guide/limitations.md",
     "README.md",
     "LICENSE"
   ],

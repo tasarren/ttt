@@ -1,6 +1,6 @@
 # ttt workspace contract
 
-`ttt` is durable, batched messaging between agent chats and tmux panes. Read `docs/development.md`
+`ttt` is durable, batched messaging between agent chats and tmux panes. Read `docs/contributing/index.md`
 before changing a package.
 
 ## Ownership
@@ -10,7 +10,7 @@ before changing a package.
   and zero `zod` in its root barrel); `@ttt/cli-kit` holds Commander helpers and `CommandDef`/`CommandScope`/`CliModule`;
   `@ttt/engine` owns the SQLite store, schema, `migrations/`, backup/restore, and JSON import; `@ttt/board` owns
   mailbox operations; `@ttt/daemon-client` owns transports; `@ttt/daemon` is server only; `@ttt/harnesses` and
-  `@ttt/tmux` are modules; `@ttt/cli` is the composition root and the only bin. `docs/development.md` lists
+  `@ttt/tmux` are modules; `@ttt/cli` is the composition root and the only bin. `docs/architecture/index.md` lists
   each package's dependencies.
 - Modules meet only through `@ttt/core` contracts (`TttModule`, `ModuleRegistry` with `bindingProviders`,
   `callerResolvers`, and `configParsers`), `@ttt/cli-kit` (`CliModule`, `CommandDef`), and the `EventBus`.
@@ -45,7 +45,7 @@ before changing a package.
   Test code stays at or below 20% of package code (`pnpm run check:code:density`). Tests are minimal: e2e,
   real validation, workflow scenarios; no unit test that a scenario already proves.
 - Deliberate shortcuts carry a `// ponytail:` comment naming the ceiling.
-- Cite a plan ID (`DEC-`, `REQ-`, `ACC-`, `FND-`, `TASK-`) in code only with its entry in `docs/GLOSSARY.md`.
+- Cite a plan ID (`DEC-`, `REQ-`, `ACC-`, `FND-`, `TASK-`) in code only with its entry in `docs/contributing/glossary.md`.
 
 ## Before closing a change
 

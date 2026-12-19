@@ -23,8 +23,17 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
   `@tasarren/ttt/events` (`EventBus`, envelope types) and `@tasarren/ttt/core` (shared types and contracts; zero `commander` and zero `zod` in root barrel).
 - The `ttt` skill follows the Agent Skills layout: a short `SKILL.md` for daily mail and guardrails, with
   `references/tmux.md` and `references/admin.md` loaded only when needed.
+- Categorized documentation under `docs/` (`guide/`, `architecture/` with Mermaid diagrams, `reference/`,
+  and `contributing/`) with VitePress-ready YAML frontmatter, plus automated reference generators
+  (`pnpm run docs:gen` / `pnpm run docs:check`) covering CLI commands, Zod config schemas (`config.schema.json`),
+  EventBus events, Drizzle database schema, package DAG, and TypeDoc public API docs (`docs/reference/api/`).
 
 ### Changed
+
+- `README.md` is now a concise, human-focused overview linking into `docs/`; deep guides live in `docs/guide/`,
+  architecture in `docs/architecture/`, generated references in `docs/reference/`, and contributor docs in
+  `docs/contributing/`. Legacy flat `docs/*.md` files are retired, and the package tarball ships
+  `docs/guide/limitations.md`.
 
 - `tmux.enabled` defaults to `"auto"` instead of `true`.
 - Module config sections (`tmux`, `harnesses`) use plugin-style static `configParsers` registered at composition roots, returning strictly JSON-serializable data so `config show` and `config validate` always validate them even when tmux is disabled.
