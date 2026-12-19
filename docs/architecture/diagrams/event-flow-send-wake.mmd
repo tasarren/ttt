@@ -1,0 +1,31 @@
+sequenceDiagram
+  participant Sender as CLI (ttt send)
+  participant Daemon as Dispatcher (daemon)
+  participant Store as SQLite (Board)
+  participant DBus as EventBus (Daemon)
+  participant Sched as DeliveryScheduler
+  participant Native as @ttt/harnesses (priority 1)
+  participant Tmux as @ttt/tmux (priority 2)
+
+  Sender->>Daemon: execute send (RegistrationClaim, idempotent requestId)
+  Daemon->>Store: single writer transaction (identity, message, receipt, delivery)
+  Store-->>Daemon: committed result
+  Daemon-->>Sender: OperationReply (short refs TYYYYMMDD-N.seq)
+  Daemon->>DBus: emit daemon.mail.sent
+  DBus->>Sched: nudge()
+  Sched->>Store: claim due batch (skip wait-covered and GUI seats)
+  Sched->>Store: recheck live bindings and eligibility
+  alt Wait-covered or binding replaced
+    Sched->>Store: release to queue (no retry penalty)
+  else Eligible delivery
+    Sched->>DBus: emit daemon.delivery.attempted
+    alt Native chat binding (priority 1)
+      Sched->>Native: deliver(attempt, ctx)
+      Native-->>Sched: accepted or retry or drop
+    else Tmux pane binding (priority 2)
+      Sched->>Tmux: deliver(attempt, ctx) with quiet gate (urgent skips)
+      Tmux-->>Sched: accepted or retry or drop
+    end
+    Sched->>Store: finish (stamp notifiedAt, read if accepted as read, or backoff)
+    Sched->>DBus: emit daemon.delivery.completed
+  end

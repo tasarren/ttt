@@ -1,0 +1,28 @@
+flowchart LR
+  localCli["Local CLI (ttt)"]
+  remoteCli["Remote CLI (TTT_REMOTE_URL)"]
+  browser["Browser / Third-Party Client (WHATWG WS)"]
+  proxy["Reverse Proxy (Traefik / Nginx TLS)"]
+
+  subgraph Host["Daemon Host"]
+    unixSock["Unix Domain Socket (owner-only)"]
+    wsListener["RemoteWsServer (ws / wss, disabled by default)"]
+    authGate["Bearer Auth Gate (timingSafeEqual, 5s frame timeout)"]
+    dispatcher["Dispatcher (1 writer + 2 reader lanes)"]
+    worker["SQLite Worker (Board + EngineStore)"]
+    dBus["EventBus (DaemonEventMap)"]
+    sched["DeliveryScheduler + ClosedSeatSweep"]
+  end
+
+  localCli -- "LF-delimited JSON (<= 8 MiB frame)" --> unixSock
+  remoteCli -- "Authorization: Bearer token (upgrade)" --> proxy
+  browser -- "First-frame op: auth (no custom headers)" --> proxy
+  proxy -- "ws or wss" --> wsListener
+  wsListener --> authGate
+  unixSock --> dispatcher
+  authGate -- "WsSocketAdapter Duplex" --> dispatcher
+  dispatcher --> worker
+  dispatcher --> dBus
+  dBus -- "daemon.mail.sent" --> sched
+  dBus -- "subscribe JSON EventEnvelope" --> unixSock
+  dBus -- "subscribe JSON EventEnvelope" --> wsListener

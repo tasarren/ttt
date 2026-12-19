@@ -1,0 +1,28 @@
+sequenceDiagram
+  participant User as CLI (ttt join)
+  participant Join as cli/commands/join
+  participant Reg as ModuleRegistry
+  participant Daemon as DaemonClient and Daemon
+  participant Bus as EventBus (CLI)
+  participant Harness as @ttt/harnesses
+  participant Tmux as @ttt/tmux (if enabled)
+
+  User->>Join: join session with name and optional --replace
+  Join->>Reg: bindingProvider(harness).discoverRoute(settings, chat)
+  Reg->>Harness: adapter.discoverRoute(settings, chat)
+  Harness-->>Join: route or null
+  Join->>Reg: callerResolvers (optional session claim)
+  Reg->>Tmux: detect own TMUX_PANE and build claim
+  Tmux-->>Join: RegistrationClaim or null
+  Join->>Daemon: execute join (payload, registration)
+  Daemon-->>Join: committed (actor, changed, handoff, replacedBindings)
+  Join->>Bus: emit cli.chat.joined
+  par Harness subscriber
+    Bus->>Harness: onJoined (cleanup old files and set chat title)
+    Harness->>Bus: emit cli.chat.titled (kind, teammate, title)
+  and Tmux subscriber (reads own TMUX_PANE)
+    Bus->>Tmux: onJoined (stamp @ttt_agent only when replacing in session)
+    Bus->>Tmux: onTitled (single label owner on own pane)
+  end
+  Join->>Bus: flush()
+  Join-->>User: joined as SESSION:NAME

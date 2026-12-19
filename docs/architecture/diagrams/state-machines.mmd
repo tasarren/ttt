@@ -1,0 +1,62 @@
+stateDiagram-v2
+  state "Teammate and Binding Lifecycle" as Teammate {
+    [*] --> Unregistered
+    Unregistered --> Active: join or register
+    Active --> Active: join --replace or rename
+    Active --> Offline: sweep detects gone binding or chat SessionEnd
+    Offline --> Active: hook auto-rejoin (when leftAt is null) or explicit join
+    Active --> Left: explicit ttt leave (sets leftAt and handoff)
+    Offline --> Left: explicit ttt leave (sets leftAt and handoff)
+    Left --> Left: hook (no auto-rejoin while leftAt is set)
+    Left --> Active: explicit join or register (clears leftAt, consumes handoff)
+  }
+
+  state "Mail Receipt and Delivery Lifecycle" as Receipt {
+    [*] --> Unread: send, reply, or broadcast
+    Unread --> Cancelled: sender cancel
+    Unread --> Superseded: TTL expired or newer replaceKey
+    Unread --> Claimed: DeliveryScheduler claims due batch
+    Claimed --> Rechecked: verify live bindings and wait coverage
+    Rechecked --> Unread: wait-covered or binding replaced (0 penalty)
+    Rechecked --> Delivering: invoke ordered bindingProviders
+    Delivering --> Notified: wake or paste accepted (stamps notifiedAt)
+    Delivering --> Read: non-Claude wake accepted with read=true
+    Delivering --> Unread: refused (retry 100ms-2000ms) or dropped
+    Unread --> Warned: unread past warnSeconds without notification
+    Warned --> Read: recipient read
+    Unread --> Read: recipient read
+    Notified --> Read: recipient read
+    Read --> Acked: ack or ack-all
+    Cancelled --> [*]
+    Superseded --> [*]
+    Acked --> [*]
+  }
+
+  state "Thread Lifecycle" as Thread {
+    [*] --> Open: send or broadcast starts thread
+    Open --> Open: reply, send, add participant, or title update
+    Open --> Closed: participant close or 24h idle with no owed reply
+    Closed --> Open: participant reopen or reply with --reopen
+  }
+
+  state "Wait Lifecycle" as Wait {
+    [*] --> WaitActive: wait or send --wait opened
+    WaitActive --> WaitActive: wait-claim by new socket (bumps generation)
+    WaitActive --> Arrived: nonempty linked read (resets idle streak)
+    WaitActive --> TimedOut: wait-finish timed-out (bumps idle streak)
+    WaitActive --> Interrupted: mutual-wait or interrupt (resets idle streak)
+    Arrived --> [*]
+    TimedOut --> [*]
+    Interrupted --> [*]
+  }
+
+  state "Daemon Lifecycle" as Daemon {
+    [*] --> Stopped
+    Stopped --> Starting: guardian spawns candidate and loads config
+    Starting --> Unavailable: fatal worker error (restore or migration required)
+    Starting --> Ready: lock held, workers up, modules registered
+    Ready --> Draining: stop request, SIGTERM/SIGINT, or worker exit
+    Unavailable --> Draining: stop request or signal
+    Draining --> Stopped: scheduler/sweep/WS stopped, lock released (10s watchdog)
+    Stopped --> [*]
+  }
