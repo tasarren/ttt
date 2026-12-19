@@ -113,4 +113,12 @@ export default defineConfig(
     files: ["**/tests/**/*.ts"],
     rules: { "@typescript-eslint/no-floating-promises": "off" },
   },
+  {
+    // Root docs generators introspect workspace source packages directly.
+    files: ["scripts/docs/*.ts"],
+    rules: {
+      "import-x/no-relative-packages": "off",
+      "no-restricted-imports": "off",
+    },
+  },
 )

@@ -1,0 +1,33 @@
+flowchart BT
+  events["@ttt/events"]
+  core["@ttt/core"]
+  cli_kit["@ttt/cli-kit"]
+  engine["@ttt/engine"]
+  board["@ttt/board"]
+  cli["@ttt/cli"]
+  daemon["@ttt/daemon"]
+  daemon_client["@ttt/daemon-client"]
+  harnesses["@ttt/harnesses"]
+  tmux["@ttt/tmux"]
+
+  core --> events
+  cli_kit --> core
+  engine --> cli_kit
+  engine --> core
+  engine --> events
+  board --> core
+  board --> engine
+  board --> events
+  daemon --> board
+  daemon --> cli_kit
+  daemon --> core
+  daemon --> engine
+  daemon --> events
+  daemon_client --> core
+  daemon_client --> events
+  harnesses --> cli_kit
+  harnesses --> core
+  harnesses --> events
+  tmux --> cli_kit
+  tmux --> core
+  tmux --> events

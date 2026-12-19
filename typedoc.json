@@ -1,0 +1,28 @@
+{
+  "$schema": "https://typedoc.org/schema.json",
+  "entryPoints": [
+    "packages/daemon-client/src/index.ts",
+    "packages/events/src/index.ts",
+    "packages/core/src/index.ts"
+  ],
+  "out": "docs/reference/api",
+  "plugin": ["typedoc-plugin-markdown"],
+  "tsconfig": "tsconfig.json",
+  "readme": "none",
+  "hideGenerator": true,
+  "cleanOutputDir": true,
+  "disableSources": true,
+  "entryFileName": "index.md",
+  "useCodeBlocks": true,
+  "excludePrivate": true,
+  "excludeProtected": true,
+  "excludeInternal": true,
+  "excludeExternals": true,
+  "mergeReadme": false,
+  "indexFormat": "table",
+  "parametersFormat": "table",
+  "interfacePropertiesFormat": "table",
+  "typeAliasPropertiesFormat": "table",
+  "propertyMembersFormat": "table",
+  "name": "ttt Public API"
+}

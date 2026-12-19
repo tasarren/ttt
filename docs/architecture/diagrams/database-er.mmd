@@ -1,0 +1,222 @@
+erDiagram
+  deliveries {
+    text message_id FK
+    text recipient_id FK
+    text priority
+    integer batch_ms
+    integer retry_ms
+    integer attempts
+    text token
+    text binding_id FK
+  }
+  idle_streaks {
+    text teammate_id PK
+    integer count
+    text boot_id
+    integer uptime_ms
+    integer wall_ms
+  }
+  import_ledger {
+    integer id PK
+    text imported_at
+    text source_digest
+    text source_manifest
+    text identity_mapping
+    text report
+  }
+  layouts {
+    text name PK
+    integer version
+    integer revision
+    text content
+    text data
+    text source_session
+    text created_at
+    text updated_at
+  }
+  mailbox_sequences {
+    text teammate_id PK
+    integer next_seq
+  }
+  message_recipients {
+    text message_id FK
+    integer position
+    text teammate_id FK
+  }
+  messages {
+    integer store_seq PK
+    text id UK
+    text thread_id FK
+    text sender_id FK
+    text created_at
+    text kind
+    text priority
+    integer reply_expected
+    text in_reply_to
+    text subject
+    text replace_key
+    text expires_at
+    text body
+    integer body_bytes
+    text body_sha256
+    text source_meta
+    integer thread_seq
+  }
+  operation_result_bodies {
+    text request_id FK
+    integer position
+    text message_id FK
+  }
+  operation_results {
+    text request_id PK
+    text incarnation
+    text op
+    text actor_id FK
+    integer input_version
+    integer result_version
+    text request
+    text result
+    text previous_request_id FK
+    text committed_at
+  }
+  queued_wakes {
+    text token PK
+    text binding_id FK
+    text external_id
+    text registration
+    text refs
+    text created_at
+    integer attempts
+    integer retry_ms
+  }
+  receipts {
+    text message_id FK
+    text recipient_id FK
+    text state
+    integer mailbox_seq
+    text enqueued_at
+    text notified_at
+    text wake_warned_at
+    text read_at
+    text acked_at
+    text cancelled_at
+    text superseded_at
+    text ack_note
+    text superseded_by
+    text read_by_session
+    text read_by_window
+    text acked_by_session
+    text acked_by_window
+    text cancelled_by_session
+    text cancelled_by_window
+    text source_record
+  }
+  runtime_bindings {
+    text id PK
+    text teammate_id FK
+    text kind
+    text descriptor
+    integer active
+    text created_at
+    text route
+    text boot_id
+  }
+  session_records {
+    text session PK
+    integer version
+    integer revision
+    text content
+    text data
+    text created_at
+    text updated_at
+  }
+  sessions {
+    text id PK
+    text name
+    text name_key UK
+    text created_at
+  }
+  store_meta {
+    integer id PK
+    integer schema_version
+    integer min_reader_version
+    text schema_digest
+    text incarnation
+    text created_at
+    integer write_count
+  }
+  teammates {
+    text id PK
+    text session_id FK
+    text name
+    text name_key
+    text origin
+    text created_at
+    text previous_name
+    text previous_name_key
+    text handoff_path
+    text left_at
+  }
+  threads {
+    text id PK
+    text creator_session_id FK
+    text subject
+    text created_at
+    text state
+    text closed_at
+    text closed_by FK
+    text root_sender_id FK
+    text ref
+  }
+  tmux_session_bindings {
+    text id PK
+    text session_id FK
+    text descriptor
+    text session_object_id
+    text session_created
+    integer active
+    text created_at
+  }
+  waits {
+    text id PK
+    text actor_id FK
+    text kind
+    text thread_id FK
+    text opened_by FK
+    text audience
+    text policy
+    integer duration_ms
+    text boot_id
+    integer uptime_deadline_ms
+    integer wall_deadline_ms
+    text claim
+    integer generation
+    text state
+    text reason
+    text arrival_request_id FK
+  }
+
+  message_recipients ||--o{ receipts : "message_id,recipient_id"
+  messages ||--o{ message_recipients : "message_id"
+  messages ||--o{ operation_result_bodies : "message_id"
+  operation_results ||--o{ operation_result_bodies : "request_id"
+  operation_results ||--o{ operation_results : "previous_request_id"
+  operation_results ||--o{ waits : "arrival_request_id"
+  operation_results ||--o{ waits : "opened_by"
+  receipts ||--o{ deliveries : "message_id,recipient_id"
+  runtime_bindings ||--o{ deliveries : "binding_id"
+  runtime_bindings ||--o{ queued_wakes : "binding_id"
+  sessions ||--o{ teammates : "session_id"
+  sessions ||--o{ threads : "creator_session_id"
+  sessions ||--o{ tmux_session_bindings : "session_id"
+  teammates ||--o{ idle_streaks : "teammate_id"
+  teammates ||--o{ mailbox_sequences : "teammate_id"
+  teammates ||--o{ message_recipients : "teammate_id"
+  teammates ||--o{ messages : "sender_id"
+  teammates ||--o{ operation_results : "actor_id"
+  teammates ||--o{ runtime_bindings : "teammate_id"
+  teammates ||--o{ threads : "closed_by"
+  teammates ||--o{ threads : "root_sender_id"
+  teammates ||--o{ waits : "actor_id"
+  threads ||--o{ messages : "thread_id"
+  threads ||--o{ waits : "thread_id"

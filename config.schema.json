@@ -5,87 +5,271 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "$schema": { "type": "string", "description": "Schema location for editors; ttt ignores it." },
-    "notifySeconds": { "type": "integer", "minimum": 0, "deprecated": true, "description": "Retired and ignored: normal mail wakes at turn end after a fixed quiet window." },
-    "notifyOverrides": { "type": "object", "deprecated": true, "description": "Retired and ignored: normal mail wakes at turn end after a fixed quiet window." },
-    "notifyCooldownSeconds": { "type": "integer", "minimum": 0, "deprecated": true, "description": "Retired and ignored: normal mail wakes at turn end after a fixed quiet window." },
-    "notifyCooldownOverrides": { "type": "object", "deprecated": true, "description": "Retired and ignored: normal mail wakes at turn end after a fixed quiet window." },
-    "readMax": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 10, "description": "Default --max for ttt read and ttt threads." },
-    "staleMinutes": { "type": "integer", "minimum": 0, "maximum": 2147483, "default": 15, "description": "ttt threads marks a thread stale after this many minutes without a message; 0 disables." },
+    "$schema": {
+      "description": "Schema location for editors; ttt ignores it.",
+      "type": "string"
+    },
+    "notifySeconds": {
+      "deprecated": true,
+      "description": "Retired and ignored: normal mail wakes at turn end after a fixed quiet window.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "notifyOverrides": {
+      "deprecated": true,
+      "description": "Retired and ignored: normal mail wakes at turn end after a fixed quiet window.",
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {}
+    },
+    "notifyCooldownSeconds": {
+      "deprecated": true,
+      "description": "Retired and ignored: normal mail wakes at turn end after a fixed quiet window.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "notifyCooldownOverrides": {
+      "deprecated": true,
+      "description": "Retired and ignored: normal mail wakes at turn end after a fixed quiet window.",
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {}
+    },
+    "readMax": {
+      "default": 10,
+      "description": "Default --max for ttt read and ttt threads.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000
+    },
+    "staleMinutes": {
+      "default": 15,
+      "description": "ttt threads marks a thread stale after this many minutes without a message; 0 disables.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2147483
+    },
     "capture": {
       "type": "object",
-      "additionalProperties": false,
       "properties": {
-        "lines": { "type": "integer", "minimum": 1, "default": 40, "description": "Default --lines for ttt tmux capture." },
-        "maxLines": { "type": "integer", "minimum": 1, "default": 500, "description": "Upper bound for --lines." }
-      }
+        "lines": {
+          "default": 40,
+          "description": "Default --lines for ttt tmux capture.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "maxLines": {
+          "default": 500,
+          "description": "Upper bound for --lines.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "additionalProperties": false
     },
     "wait": {
       "type": "object",
-      "additionalProperties": false,
       "properties": {
-        "seconds": { "type": "integer", "minimum": 1, "maximum": 2147483, "default": 120, "description": "Default --timeout for --wait." },
-        "maxSeconds": { "type": "integer", "minimum": 1, "maximum": 2147483, "default": 300, "description": "Upper bound for --timeout." },
-        "maxIdle": { "type": "integer", "minimum": 1, "default": 5, "description": "Consecutive empty read --waits before the next one exits idle instead of waiting." }
-      }
+        "seconds": {
+          "default": 120,
+          "description": "Default --timeout for --wait.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483
+        },
+        "maxSeconds": {
+          "default": 300,
+          "description": "Upper bound for --timeout.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483
+        },
+        "maxIdle": {
+          "default": 5,
+          "description": "Consecutive empty read --waits before the next one exits idle instead of waiting.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "additionalProperties": false
     },
     "tmux": {
       "type": "object",
-      "additionalProperties": false,
       "properties": {
-        "enabled": { "enum": [true, false, "auto"], "default": "auto", "description": "auto detects tmux on PATH; false refuses tmux-backed command contexts before any terminal effect." },
-        "inputSettleMs": { "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 800, "description": "Pause after clearing the target's input line." },
-        "postPasteMs": { "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 500, "description": "Pause after the paste and between Enter presses." },
-        "enterPresses": { "type": "integer", "minimum": 0, "default": 3, "description": "Enter presses after a paste; slow TUIs swallow the first." },
-        "postSendMs": { "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 300, "description": "Pause after the last Enter." },
-        "badges": { "type": "boolean", "default": true, "description": "Mirror unread counts into the @ttt_unread window option after each command." }
-      }
+        "enabled": {
+          "default": "auto",
+          "description": "auto detects tmux on PATH; false refuses tmux-backed command contexts before any terminal effect.",
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "const": "auto"
+            }
+          ]
+        },
+        "inputSettleMs": {
+          "default": 800,
+          "description": "Pause after clearing the target's input line.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "postPasteMs": {
+          "default": 500,
+          "description": "Pause after the paste and between Enter presses.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "enterPresses": {
+          "default": 3,
+          "description": "Enter presses after a paste; slow TUIs swallow the first.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "postSendMs": {
+          "default": 300,
+          "description": "Pause after the last Enter.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "badges": {
+          "default": true,
+          "description": "Mirror unread counts into the @ttt_unread window option after each command.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
     },
     "wake": {
       "type": "object",
-      "additionalProperties": false,
       "properties": {
-        "enabled": { "type": "boolean", "default": true, "description": "false disables native wake and sender warnings; pane delivery and prompt hooks stay." },
-        "warnSeconds": { "type": "integer", "minimum": 10, "maximum": 86400, "default": 300, "description": "Minimum age of an unread message with no accepted wake or paste before the sender is warned." }
-      }
+        "enabled": {
+          "default": true,
+          "description": "false disables native wake and sender warnings; pane delivery and prompt hooks stay.",
+          "type": "boolean"
+        },
+        "warnSeconds": {
+          "default": 300,
+          "description": "Minimum age of an unread message with no accepted wake or paste before the sender is warned.",
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 86400
+        }
+      },
+      "additionalProperties": false
     },
     "remote": {
-      "type": "object",
-      "additionalProperties": false,
       "description": "Optional remote WebSocket transport (disabled by default).",
-      "if": { "properties": { "enabled": { "const": true } }, "required": ["enabled"] },
-      "then": { "required": ["token"] },
+      "type": "object",
       "properties": {
-        "enabled": { "type": "boolean", "default": false, "description": "true enables the remote WebSocket listener (requires remote.token)." },
-        "host": { "type": "string", "pattern": "\\S", "default": "127.0.0.1", "description": "Bind address for the remote WebSocket listener." },
-        "port": { "type": "integer", "minimum": 0, "maximum": 65535, "default": 0, "description": "Port for the remote WebSocket listener; 0 picks a free port." },
-        "token": { "type": "string", "pattern": "\\S", "description": "Required Bearer token when remote.enabled is true." },
+        "enabled": {
+          "default": false,
+          "description": "true enables the remote WebSocket listener (requires remote.token).",
+          "type": "boolean"
+        },
+        "host": {
+          "default": "127.0.0.1",
+          "description": "Bind address for the remote WebSocket listener.",
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "port": {
+          "default": 0,
+          "description": "Port for the remote WebSocket listener; 0 picks a free port.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "token": {
+          "description": "Required Bearer token when remote.enabled is true.",
+          "type": "string",
+          "pattern": "\\S"
+        },
         "tls": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["cert", "key"],
           "description": "Native TLS for the listener; both paths are required.",
+          "type": "object",
           "properties": {
-            "cert": { "type": "string", "minLength": 1, "description": "Path to PEM TLS certificate." },
-            "key": { "type": "string", "minLength": 1, "description": "Path to PEM TLS private key." }
-          }
+            "cert": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Path to PEM TLS certificate."
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Path to PEM TLS private key."
+            }
+          },
+          "required": [
+            "cert",
+            "key"
+          ],
+          "additionalProperties": false
         }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "enabled": {
+            "const": true
+          }
+        },
+        "required": [
+          "enabled"
+        ]
+      },
+      "then": {
+        "required": [
+          "token"
+        ]
       }
     },
     "harnesses": {
-      "type": "object",
-      "minProperties": 1,
       "description": "Harnesses ttt tmux create --harness may start. Absent: every shipped preset, no default. Present: only declared names; exactly one default.",
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
       "additionalProperties": {
         "type": "object",
-        "additionalProperties": false,
         "properties": {
-          "bin": { "type": "string", "minLength": 1, "description": "Launch command; default the preset's command, required without a preset." },
-          "ready": { "type": "string", "minLength": 1, "description": "Regular expression for the ready screen; default the preset's, required without a preset." },
-          "limited": { "type": "string", "minLength": 1, "description": "Placeholder regular expression for an out-of-tokens screen line; matched nowhere yet." },
-          "default": { "type": "boolean", "description": "The harness a bare --harness means; exactly one entry is true." }
-        }
-      }
+          "bin": {
+            "description": "Launch command; default the preset's command, required without a preset.",
+            "type": "string",
+            "minLength": 1
+          },
+          "ready": {
+            "description": "Regular expression for the ready screen; default the preset's, required without a preset.",
+            "type": "string",
+            "minLength": 1
+          },
+          "limited": {
+            "description": "Placeholder regular expression for an out-of-tokens screen line; matched nowhere yet.",
+            "type": "string",
+            "minLength": 1
+          },
+          "default": {
+            "description": "The harness a bare --harness means; exactly one entry is true.",
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "minProperties": 1
     }
   }
 }
