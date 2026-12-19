@@ -312,6 +312,14 @@ Superseded with DEC-172: check that FYI mail alone never wakes, rides along with
 
 Check the newest eligible overlapping thread, including group sends. Unrelated or replayed sends and unbound callers get no hint. A hint lookup failure does not block the send. Tests: `packages/cli/tests/commands.test.ts`, `packages/cli/tests/e2e.test.ts`.
 
+### ACC-80 — Optional tmux module isolation
+
+Verifies that when `tmux.enabled` is `false` or tmux is unavailable, `@ttt/tmux` never spawns tmux, and when enabled outside a tmux session it skips pane operations without breaking mail. Tests: `packages/tmux/tests/module.test.ts`.
+
+### ACC-81 — Unix and remote WebSocket Bearer auth and live subscribe
+
+Verifies that the daemon serves the same JSON framing over Unix sockets and optional remote WebSocket with constant-time Bearer auth (upgrade header and first-frame `op: "auth"`) and streams live `DaemonEvent` envelopes over `subscribe`. Tests: `packages/daemon/tests/transport.test.ts`.
+
 ## Findings (FND)
 
 ### FND-127 — Budget the whole prompt hook run
@@ -363,3 +371,7 @@ Made a self-rename from a joined chat update its verified live pane's stamp and 
 ### TASK-61 — Steer urgent Codex mail
 
 Added shared Codex app-server `turn/start` for urgent notices, with `codex queue` as the fallback when the call fails.
+
+### TASK-90 — Tmux subscribers, quiet verb, and binding provider
+
+Consolidated `@ttt/tmux` into a unified `BindingProvider`, `TmuxCliSubscribers`, `ttt tmux quiet`, `ttt tmux create-session`, and `LayoutCodec`.
