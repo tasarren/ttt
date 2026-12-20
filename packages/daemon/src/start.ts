@@ -123,8 +123,7 @@ export async function diskConfig(home: string, mode: "show" | "validate", binPat
 }
 
 async function launch(options: StartOptions, replaceInstanceId: string | null): Promise<StatusResponse> {
-  const coldStartTimeoutMs = Math.max(START_TIMEOUT_MS, 15_000)
-  const timeout = replaceInstanceId !== null ? coldStartTimeoutMs + STOP_TIMEOUT_MS : coldStartTimeoutMs
+  const timeout = replaceInstanceId !== null ? START_TIMEOUT_MS + STOP_TIMEOUT_MS : START_TIMEOUT_MS
   const deadline = performance.now() + timeout
   const home = await HomeOwnership.canonical(options.home, true)
   if (home === undefined) throw new CliError("home unavailable", 4)

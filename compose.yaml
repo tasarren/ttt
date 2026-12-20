@@ -3,6 +3,8 @@ services:
     image: tasarren/ttt:test-tmux-${TMUX_VERSION:-3.4}
     build: { context: ., target: test, args: { TMUX_VERSION: "${TMUX_VERSION:-3.4}" } }
     init: true
+    environment:
+      - CI
   verify:
     image: tasarren/ttt:verify
     build: { context: ., target: verify }
