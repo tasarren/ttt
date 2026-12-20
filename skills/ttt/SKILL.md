@@ -1,6 +1,6 @@
 ---
 name: ttt
-version: 0.2.4-rc.2
+version: 0.2.4
 description: "Teammate mail for agent chats: join TTT, read and answer wakes, reply in threads, send, inspect and recover, leave at end of session. Use for any ttt command or teammate message."
 license: MIT
 metadata:

@@ -5,7 +5,7 @@ description: Harness and scenario compatibility matrix, delivery qualifications,
 
 # TTT limitations
 
-This reference describes the v0.2.4-rc.2 candidate. Harness behavior can change between harness versions.
+This reference describes the v0.2.4 release. Harness behavior can change between harness versions.
 
 ## Harness and scenario matrix
 

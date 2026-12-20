@@ -1,6 +1,6 @@
 {
   "name": "@ttt/events",
-  "version": "0.2.4-rc.2",
+  "version": "0.2.4",
   "private": true,
   "type": "module",
   "sideEffects": false,

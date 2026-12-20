@@ -5,6 +5,8 @@ The `0.2.2`, `0.2.3`, and `0.2.4` dates record local release preparation, pendin
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-20
+
 ### Added
 
 - tmux is optional. `tmux.enabled` takes `true`, `false` or `"auto"` (the new default: on when `tmux` is on `PATH`).
