@@ -31,7 +31,7 @@ export default defineConfig({
     exclude: ["**/node_modules/**", "packages/cli/tests/load.test.ts"],
     // Real tmux servers, daemons and SQLite files: forked workers keep process state isolated per file.
     pool: "forks",
-    ...(process.env["CI"] ? { maxWorkers: 2 } : {}),
+    ...(process.env["CI"] ? { maxWorkers: 1 } : {}),
     testTimeout: 60_000,
     hookTimeout: 60_000,
   },
